@@ -1,3 +1,6 @@
-# No remote peers are enabled by default.
-# Choose community nodes or add self-hosted endpoints in the in-game EasyTier node settings.
-# Existing explicitly saved node choices take precedence.
+# Default EasyTier bootstrap nodes. Used only when starting remote play; not for LAN/IP play.
+# You can override or disable these from the in-game EasyTier node settings.
+tcp://easytier.weiai.org.cn:11010
+tcp://183.230.36.171:11010
+tcp://et1.fuis.top:11010
+wss://et.chinokou.cn

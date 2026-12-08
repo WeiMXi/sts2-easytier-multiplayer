@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Recommended = false);
+internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
 internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom);
 
@@ -39,7 +39,7 @@ internal static class EasyTierPeerCatalog
     ]);
 
     internal static IReadOnlyList<EasyTierPublicPeer> Public => Catalog;
-    internal static string[] Recommended => Catalog.Where(p => p.Recommended).Select(p => p.Endpoint).ToArray();
+    internal static string[] Defaults => Catalog.Where(p => p.Default).Select(p => p.Endpoint).ToArray();
 
     private static readonly string[] LegacyDefaults =
     [
@@ -120,14 +120,14 @@ internal static class EasyTierPeerCatalog
 
         // The old package used an all-or-nothing peers.txt. Upgrade only the exact stock list.
         // A user's hand-edited list takes priority until they explicitly save settings here.
-        if (!File.Exists(legacyPath)) return new([], []);
+        if (!File.Exists(legacyPath)) return new(Defaults, []);
         string[] legacy = ValidEndpoints(ReadSmall(legacyPath).Split('\n')
             .Select(line => line.Trim()).Where(line => line.Length != 0 && !line.StartsWith('#')));
         var legacyKeys = legacy.Select(Key).ToHashSet(StringComparer.Ordinal);
-        if (legacyKeys.SetEquals(LegacyDefaults.Select(Key)) || legacyKeys.SetEquals(Stock012.Select(Key))
+        if (legacy.Length == 0 || legacyKeys.SetEquals(LegacyDefaults.Select(Key)) || legacyKeys.SetEquals(Stock012.Select(Key))
             || legacyKeys.SetEquals(Stock013To016.Select(Key)) || legacyKeys.SetEquals(Stock017.Select(Key))
-            || legacyKeys.SetEquals(Recommended.Select(Key)))
-            return new([], []);
+            || legacyKeys.SetEquals(Defaults.Select(Key)))
+            return new(Defaults, []);
         return Validate(new(legacy, UnknownNodes(legacy)));
     }
 
