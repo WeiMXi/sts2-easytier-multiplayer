@@ -14,7 +14,7 @@ using System.Threading.Tasks;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed class EasyTierHudEndpoint(int port, string cliPath, string token, string hostname, ulong steamId, int configuredPeerCount = 0, bool latencyFirst = false)
+internal sealed class EasyTierHudEndpoint(int port, string cliPath, string token, string hostname, ulong steamId, int configuredPeerCount = 0, bool latencyFirst = false, bool recoveryGrace = false)
 {
     internal int Port { get; } = port;
     internal string CliPath { get; } = cliPath;
@@ -23,6 +23,7 @@ internal sealed class EasyTierHudEndpoint(int port, string cliPath, string token
     internal ulong SteamId { get; } = steamId;
     internal int ConfiguredPeerCount { get; } = configuredPeerCount;
     internal bool LatencyFirst { get; } = latencyFirst;
+    internal bool RecoveryGrace { get; } = recoveryGrace;
 }
 
 internal sealed record EasyTierHudPeer(

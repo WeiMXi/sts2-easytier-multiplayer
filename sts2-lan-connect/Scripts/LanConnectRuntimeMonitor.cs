@@ -37,6 +37,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
     public override void _ExitTree()
     {
         EasyTierSteamInvites.Reset();
+        EasyTierRunRecovery.Clear();
         EasyTierSession.Stop();
     }
 
@@ -67,6 +68,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
 
         _timeUntilScan = ScanIntervalSeconds;
         EasyTierSession.TickLifecycle();
+        EasyTierRunRecovery.Tick();
         EasyTierResumeLobby.Tick();
         EasyTierConnectProgress.Tick();
         EasyTierSteamInvites.Tick();

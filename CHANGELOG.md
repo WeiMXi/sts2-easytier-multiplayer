@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.35 — private test
+- Add an opt-in ENet recovery window for active EasyTier guests; preserve the host timeout, join behavior, explicit disconnect, Quick SL, and existing public nodes.
+- Show passive in-game warnings and recovery using existing round-trip game heartbeats (no extra probes). Record last game-packet age and observed EasyTier route changes without addresses or credentials.
+
 ## v0.1.34
 - Incorporate parts of [horseman314159's stability contribution (PR #1)](https://github.com/WeiMXi/sts2-easytier-multiplayer/pull/1): atomic settings writes, better UDP forwarding error handling, read-only listener detection with address checks, consistent EasyTier process encoding and environment, and reduced leaf-node scanning. Refresh the host profile immediately when a new ready identity replaces an old one.
 - Retain the four default bootstrap nodes, 2-second detailed HUD refresh, original NAT traversal defaults, and partial HUD snapshots. Do not change the EasyTier binary or nickname cadence pending live testing.

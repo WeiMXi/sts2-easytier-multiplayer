@@ -9,6 +9,7 @@ public static class Entry
     public static void Init()
     {
         EasyTierNativeDiagnostics.Install();
+        EasyTierRunRecovery.Install();
         LanQuickReloadRejoin.Install();
         LanConnectConfig.Load();
         EasyTierRememberedRooms.Load();

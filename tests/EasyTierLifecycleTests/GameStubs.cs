@@ -68,6 +68,11 @@ namespace MegaCrit.Sts2.Core.Multiplayer.Connection
 
 namespace Sts2LanConnect.Scripts
 {
+    internal static class EasyTierRunRecovery
+    {
+        internal static void ReportServiceDisconnected(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service) { }
+    }
+
     internal static class LanQuickReloadProgress
     {
         internal static bool IsGuestReconnecting(EasyTierRoom room) => false;

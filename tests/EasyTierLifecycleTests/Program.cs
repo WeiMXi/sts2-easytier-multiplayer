@@ -249,10 +249,16 @@ try
     var heldService = new FakeGameService { IsConnected = true };
     EasyTierSession.AttachGameService(held, heldService);
     var heldCallback = heldService.Handlers;
+    Check(EasyTierSession.GetRecoveryEndpointForService(heldService) is not null
+        && EasyTierSession.GetRecoveryEndpointForService(new FakeGameService()) is null,
+        "recovery monitor is limited to the exact EasyTier binding");
     Check(!EasyTierSession.TryArmQuickReload(heldService, EasyTierRoom.Create())
         && EasyTierSession.TryArmQuickReload(heldService, originalRoom)
         && !EasyTierSession.CanStartQuickReload(originalRoom, host: true),
         "only the exact connected game service can arm, and cannot be replaced while live");
+    Check(EasyTierSession.GetRecoveryEndpointForService(heldService) is null
+        && EasyTierSession.GetHudEndpointForService(heldService) is not null,
+        "arming Quick SL suspends recovery grace without affecting the native room");
     heldService.Disconnect(NetError.Quit);
     EasyTierSession.TickLifecycle();
     Check(IsAlive(heldPid) && EasyTierSession.GetHudGameService() is null && heldService.Handlers is null
@@ -279,6 +285,8 @@ try
     EasyTierSession.TryArmQuickReload(cancelService, originalRoom);
     EasyTierSession.CancelQuickReload(cancelService, originalRoom);
     Check(IsAlive(cancelPid) && cancelService.IsConnected, "cancelling a pre-Quit handoff leaves the old native game alone");
+    Check(EasyTierSession.GetRecoveryEndpointForService(cancelService) is not null,
+        "cancelling a pre-Quit handoff permits the running game grace again");
     EasyTierSession.TryArmQuickReload(cancelService, originalRoom);
     cancelService.Disconnect(NetError.Quit);
     EasyTierSession.CancelQuickReload(cancelService, originalRoom);
