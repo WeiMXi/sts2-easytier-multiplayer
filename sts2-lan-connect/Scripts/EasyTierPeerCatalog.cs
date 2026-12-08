@@ -5,7 +5,8 @@ namespace Sts2LanConnect.Scripts;
 
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = false);
+// The optional constructor default also applies when older JSON lacks RecoveryGrace.
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true);
 
 internal sealed class EasyTierNodesNotConfiguredException() : InvalidOperationException("未启用 EasyTier 节点。请先选择信任的节点并保存，然后重试。");
 

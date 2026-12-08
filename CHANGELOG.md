@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.38 — private test
+- Enable the existing in-run EasyTier guest recovery window by default for new settings and upgrades without a saved choice. Preserve explicitly saved on/off choices, node settings, and native host/join/Quick SL behavior.
+
 ## v0.1.37 — private test
 - Use a four-second refresh for network topology, connection list, compact view, dock metrics, and player badges. Tab changes, opening/closing, connection diagnostics, and recovery notices remain responsive.
 - Launch the bundled EasyTier core with multithreading. Leave the core version, worker-count defaults, NAT traversal, and P2P settings unchanged.
