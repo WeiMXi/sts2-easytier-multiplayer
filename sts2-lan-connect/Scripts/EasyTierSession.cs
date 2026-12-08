@@ -278,7 +278,7 @@ internal static class EasyTierSession
         {
             throw new InvalidOperationException("无法读取 EasyTier 节点设置。请在「EasyTier 节点设置」中检查并重新保存。", ex);
         }
-        // Fail before allocating ports or launching EasyTier when remote nodes have not been chosen.
+        // Fail before allocating ports or launching EasyTier when the player explicitly disabled all remote nodes.
         if (configuredPeers.Length == 0) throw new EasyTierNodesNotConfiguredException();
         string binary = FindBinary("easytier-core");
         string cli = FindBinary("easytier-cli");

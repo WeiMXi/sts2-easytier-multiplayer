@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.29
+- Restores the original four default community nodes for out-of-the-box remote play; preserves explicit preferences, including all nodes disabled.
+- Keeps friend-of-member discovery for fresh lobbies and original-save resumes.
+
 ## v0.1.28
 - Community nodes no longer activate by default. The first attempt to play remotely without configured peers opens node settings; local LAN play is unchanged. Explicitly saved choices and custom bootstrap files are preserved.
 - A Steam friend of a current member can discover and join a fresh Standard or Dread lobby, even without a direct friendship with the host. The host authorizes fresh joins.

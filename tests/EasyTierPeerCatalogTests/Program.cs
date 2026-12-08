@@ -15,30 +15,32 @@ try
         "all 16 bundled addresses are distinct supported public inputs");
     Check(EasyTierPeerCatalog.Public.DistinctBy(p => EasyTierPeerCatalog.Key(p.Endpoint)).Count() == 16,
         "no duplicated bundled endpoints");
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "no installed files enables no community nodes");
-    Check(EasyTierPeerCatalog.Recommended.SequenceEqual(wanted), "the preset keeps three TCP nodes and one WSS node as suggestions only");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "fresh install enables the original three TCP and one WSS nodes");
+    Check(EasyTierPeerCatalog.Defaults.SequenceEqual(wanted), "exactly the original four bootstrap nodes are default");
     File.WriteAllText(legacy, "# shipped no-peer file\n");
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "comment-only bootstrap never enables defaults");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "an old v0.1.28 comment-only bootstrap restores defaults on upgrade");
     File.WriteAllLines(legacy, ["# old file", "tcp://public.easytier.cn:11010", "tcp://225284.xyz:11010",
         "tcp://easytier.weiai.org.cn:11010", "tcp://et.sumnight.top:11010"]);
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "old unedited stock file does not opt in");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "old unedited stock file upgrades to the original four defaults");
     File.WriteAllLines(legacy, stock012);
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0,
-        "stock 0.1.12 peers do not opt in");
-    Check(EasyTierPeerCatalog.Public.Any(p => p.Endpoint == retiredDefault && !p.Recommended),
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
+        "older stock bootstrap migrates to the original four defaults");
+    Check(EasyTierPeerCatalog.Public.Any(p => p.Endpoint == retiredDefault && !p.Default),
         "Zaozhuang remains available but not enabled by default");
     File.WriteAllLines(legacy, stock013To016.Reverse());
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0,
-        "reordered 0.1.13–0.1.16 stock does not opt in");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
+        "reordered old stock upgrades without restoring the overseas default");
     File.WriteAllLines(legacy, stock017.Reverse());
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "stock 0.1.17 does not opt in");
-    Check(EasyTierPeerCatalog.Public.Where(p => !p.Recommended).Select(p => p.Endpoint).Intersect([stock013To016[3], https]).Count() == 2, "both legacy endpoints remain available as opt-in choices");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "stock 0.1.17 drops removed defaults");
+    Check(EasyTierPeerCatalog.Public.Where(p => !p.Default).Select(p => p.Endpoint).Intersect([stock013To016[3], https]).Count() == 2, "both legacy endpoints remain available as opt-in choices");
     EasyTierPeerCatalog.Save(saved, new(stock017, []));
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(stock017), "explicit 0.1.17 saved selections are not overwritten");
     File.Delete(saved);
     File.WriteAllLines(legacy, wanted);
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0,
-        "old shipped 0.1.18–0.1.27 set does not opt in");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
+        "explicitly bundled bootstrap matches the baked-in defaults");
+    Check(EasyTierPeerCatalog.Public.Count(p => p.Default) == 4 && EasyTierPeerCatalog.Public.Any(p => p.Endpoint == https && !p.Default),
+        "other community candidates remain available without being selected");
     EasyTierPeerCatalog.Save(saved, new(stock013To016, []));
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(stock013To016),
         "a saved four-node choice stays unchanged even when it matches previous defaults");
