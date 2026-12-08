@@ -272,6 +272,14 @@ internal static class EasyTierSession
     internal static async Task<Lease> StartAsync(EasyTierRoom room, bool host, bool quickReload = false)
     {
         if (quickReload && AdoptQuickReload(room, host) is { } held) return held;
+        string[] configuredPeers;
+        try { configuredPeers = EasyTierPeerCatalog.LoadCurrent(ModDirectory).Enabled; }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new InvalidOperationException("无法读取 EasyTier 节点设置。请在「EasyTier 节点设置」中检查并重新保存。", ex);
+        }
+        // Fail before allocating ports or launching EasyTier when remote nodes have not been chosen.
+        if (configuredPeers.Length == 0) throw new EasyTierNodesNotConfiguredException();
         string binary = FindBinary("easytier-core");
         string cli = FindBinary("easytier-cli");
         ushort localPort = host ? LanConnectConstants.DefaultPort : ReserveUdpPort();
@@ -303,12 +311,6 @@ internal static class EasyTierSession
         Add("--network-name", room.Name, "--no-tun", "--no-listener", "--rpc-portal", $"127.0.0.1:{rpcPort}",
             "--tcp-whitelist", "0", "--udp-whitelist", host ? LanConnectConstants.DefaultPort.ToString() : "0",
             "--peers");
-        string[] configuredPeers;
-        try { configuredPeers = EasyTierPeerCatalog.LoadCurrent(ModDirectory).Enabled; }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            throw new InvalidOperationException("无法读取 EasyTier 节点设置。请在「EasyTier 节点设置」中检查或恢复默认。", ex);
-        }
         foreach (string endpoint in configuredPeers) Add(endpoint);
         if (host)
             Add("--ipv4", $"{EasyTierRoom.HostIp}/24");

@@ -95,6 +95,11 @@ internal static class EasyTierUi
 
     internal static void ShowFailure(Exception error)
     {
+        if (error is EasyTierNodesNotConfiguredException)
+        {
+            EasyTierNodeSettings.Show(forRemotePlay: true);
+            return;
+        }
         // Do not log raw child output or include room credentials in logs/UI.
         LanConnectPopupUtil.ShowInfo(error is InvalidOperationException
             ? error.Message : "远程联机失败。请检查 EasyTier 文件存在且有执行权限。");

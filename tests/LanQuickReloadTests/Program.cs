@@ -119,6 +119,23 @@ static void Run(Assembly mod, string[] paths)
     Check(ReferenceEquals(find.Invoke(null, [marker]), syntheticRoom)
         && find.Invoke(null, [unrelatedMarker]) is null && find.Invoke(null, [encode]) is null,
         "only a known EasyTier room is discoverable through resumed Steam presence");
+    const ulong member = 76561198012345002, anotherMember = 76561198012345003;
+    var memberMarker = resume.GetMethod("MemberMarker", s)!;
+    string BMarker = (string)memberMarker.Invoke(null, [syntheticRoom, member])!;
+    string otherMember = (string)memberMarker.Invoke(null, [syntheticRoom, anotherMember])!;
+    string wrongRoom = (string)memberMarker.Invoke(null, [unrelatedRoom, member])!;
+    var findViaMember = join.GetMethod("FindRememberedRoomViaMember", s)!;
+    Check(BMarker.Length == 32 && BMarker != marker && BMarker != otherMember && BMarker != wrongRoom
+        && !encode.Contains(BMarker),
+        "member resume tag is opaque and bound to the exact room and Steam identity");
+    Check(ReferenceEquals(findViaMember.Invoke(null, [member, BMarker]), syntheticRoom),
+        "original guest finds its remembered room from B without A's Steam friendship");
+    Check(findViaMember.Invoke(null, [anotherMember, BMarker]) is null
+        && findViaMember.Invoke(null, [member, marker]) is null
+        && findViaMember.Invoke(null, [member, encode]) is null
+        && findViaMember.Invoke(null, [member, wrongRoom]) is null,
+        "wrong member, direct tag, unknown room and raw room code do not match B's item");
+
     stateProperty.SetValue(null, empty);
     var unlock = mod.GetType("Sts2LanConnect.Scripts.LanConnectHostFlow", true)!.GetMethod("DreadUnlocked", s)!;
     var dread = typeof(GameMode).Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Dread.NDreadScreen", true)!;

@@ -126,6 +126,44 @@ internal static class EasyTierDiscoveryWire
     }
 }
 
+// Member presence advertises only an opaque lobby marker. The Steam reply
+// carries a host-issued ticket for one recipient, never the actual room code.
+internal static class EasyTierMemberDiscoveryWire
+{
+    internal const string PresenceKey = "sts2_et_member_v1";
+    internal const string ModeKey = "sts2_et_member_mode_v1";
+    internal const string RequestPrefix = "STS2ETF1? ";
+    internal const string ReplyPrefix = "STS2ETF1! ";
+
+    internal static string Request(string marker, string nonce) => RequestPrefix + marker + " " + nonce;
+
+    internal static bool TryReadRequest(string message, out string marker, out string nonce)
+    {
+        marker = nonce = "";
+        return message.StartsWith(RequestPrefix, StringComparison.Ordinal)
+            && EasyTierDiscoveryWire.TryReadRequest(EasyTierDiscoveryWire.RequestPrefix
+                + message[RequestPrefix.Length..], out marker, out nonce);
+    }
+
+    internal static string Reply(string nonce, ulong host, string ticket) =>
+        ReplyPrefix + nonce + " " + host.ToString(CultureInfo.InvariantCulture) + " " + ticket;
+
+    internal static bool TryReadReply(string message, string nonce, ulong member, ulong sender, ulong local,
+        out ulong host, out string ticket)
+    {
+        host = 0; ticket = "";
+        if (member == 0 || sender != member || !EasyTierInviteWire.ValidTicket(nonce)
+            || message.Length > 110 || !message.StartsWith(ReplyPrefix + nonce + " ", StringComparison.Ordinal)) return false;
+        var pieces = message[(ReplyPrefix.Length + nonce.Length + 1)..].Split(' ');
+        if (pieces.Length != 2 || pieces[0].Length != 17
+            || !ulong.TryParse(pieces[0], NumberStyles.None, CultureInfo.InvariantCulture, out host)
+            || host == 0 || host == member || host == local || pieces[1] == nonce
+            || !EasyTierInviteWire.ValidTicket(pieces[1])) return false;
+        ticket = pieces[1];
+        return true;
+    }
+}
+
 internal sealed class EasyTierInviteGrant
 {
     private readonly ulong _recipient;

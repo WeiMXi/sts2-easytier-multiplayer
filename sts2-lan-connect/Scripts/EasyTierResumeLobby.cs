@@ -21,6 +21,7 @@ namespace Sts2LanConnect.Scripts;
 internal static class EasyTierResumeLobby
 {
     internal const string PresenceKey = "sts2_easytier_resume_v1";
+    internal const string MemberPresenceKey = "sts2_et_member_resume_v1";
     private static readonly BindingFlags Fields = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly FieldInfo? StandardLobby = typeof(NMultiplayerLoadGameScreen).GetField("_runLobby", Fields);
     private static readonly FieldInfo? CustomLobby = typeof(NCustomRunLoadScreen).GetField("_lobby", Fields);
@@ -72,6 +73,17 @@ internal static class EasyTierResumeLobby
     internal static string Marker(EasyTierRoom room) => Convert.ToHexString(
         HMACSHA256.HashData(Convert.FromHexString(room.Secret),
             Encoding.ASCII.GetBytes(PresenceKey + ":" + room.Name)).AsSpan(0, 16)).ToLowerInvariant();
+
+    // Different members have different tags for the same room, so a viewer
+    // who doesn't already know the room code cannot correlate the lists.
+    internal static string MemberMarker(EasyTierRoom room, ulong member) => Convert.ToHexString(
+        HMACSHA256.HashData(Convert.FromHexString(room.Secret),
+            Encoding.ASCII.GetBytes(MemberPresenceKey + ":" + member.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ":" + room.Name)).AsSpan(0, 16)).ToLowerInvariant();
+
+    internal static bool MatchesMember(EasyTierRoom room, ulong member, string? marker) =>
+        member != 0 && marker is not null && EasyTierInviteWire.ValidTicket(marker)
+        && string.Equals(MemberMarker(room, member), marker, StringComparison.Ordinal);
 
     internal static bool Matches(EasyTierRoom room, string? marker) =>
         marker is not null && EasyTierInviteWire.ValidTicket(marker)
