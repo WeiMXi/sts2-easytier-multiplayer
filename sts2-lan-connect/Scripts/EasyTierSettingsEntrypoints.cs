@@ -18,7 +18,7 @@ internal static class EasyTierSettingsEntrypoints
             TooltipText = "调整启用的引导地址。下一次创建或加入远程房间时生效。"
         };
         button.AddThemeFontOverride("font", EasyTierNetworkHud.CreateHudFont());
-        button.Pressed += EasyTierNodeSettings.Show;
+        button.Pressed += () => EasyTierNodeSettings.Show();
         return button;
     }
 
