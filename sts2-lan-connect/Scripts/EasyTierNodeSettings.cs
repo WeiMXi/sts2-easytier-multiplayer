@@ -52,10 +52,10 @@ internal static class EasyTierNodeSettings
         root.AddChild(latencyFirst);
         var recoveryGrace = new CheckBox
         {
-            Text = "对局短时断流时多等一会（实验）",
+            Text = "对局短时断流时多等一会（默认开启）",
             ButtonPressed = selection.RecoveryGrace,
             TooltipText = "仅延长本机作为成员时正在玩的 EasyTier 对局的 ENet 容错。房主保留原有预算。\n"
-                + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒；下次新建或加入房间生效。"
+                + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒。可取消勾选；下次新建或加入房间生效。"
         };
         root.AddChild(recoveryGrace);
         var scroll = new ScrollContainer
