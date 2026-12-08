@@ -16,6 +16,7 @@ internal static class MultiplayerSubmenuPatches
 {
     private const int DuplicateWithoutSignals = 14;
     private const string HookedMetaKey = "sts2_lan_connect_multiplayer_hooks";
+    private const string LoadFailedNotifiedMetaKey = "sts2_lan_connect_load_failed_notified";
     private static readonly FieldInfo? LoadingOverlayField = typeof(NMultiplayerSubmenu).GetField("_loadingOverlay", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? HostButtonField = typeof(NMultiplayerSubmenu).GetField("_hostButton", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? LoadButtonField = typeof(NMultiplayerSubmenu).GetField("_loadButton", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -115,12 +116,39 @@ internal static class MultiplayerSubmenuPatches
                 parent.MoveChild(lanContinueButton, loadButton.GetIndex() + 1);
             }
 
+            bool hasMultiplayerSave = loadButton.Visible && SaveManager.Instance.HasMultiplayerRunSave;
             lanContinueButton.Visible = loadButton.Visible;
-            lanContinueButton.SetEnabled(loadButton.IsEnabled);
+            lanContinueButton.SetEnabled(hasMultiplayerSave);
+            NotifyIfVanillaLoadRejectedLanSave(loadButton, hasMultiplayerSave);
         }
         catch (Exception ex)
         {
             Log.Error($"sts2_lan_connect failed to inject LAN multiplayer buttons: {ex}");
+        }
+    }
+
+    private static void NotifyIfVanillaLoadRejectedLanSave(NSubmenuButton loadButton, bool hasMultiplayerSave)
+    {
+        if (!hasMultiplayerSave || loadButton.IsEnabled)
+        {
+            if (loadButton.HasMeta(LoadFailedNotifiedMetaKey) && loadButton.GetMeta(LoadFailedNotifiedMetaKey).AsBool())
+            {
+                loadButton.SetMeta(LoadFailedNotifiedMetaKey, false);
+            }
+
+            return;
+        }
+
+        if (loadButton.HasMeta(LoadFailedNotifiedMetaKey) && loadButton.GetMeta(LoadFailedNotifiedMetaKey).AsBool())
+        {
+            return;
+        }
+
+        loadButton.SetMeta(LoadFailedNotifiedMetaKey, true);
+        var lanSave = SaveManager.Instance.LoadAndCanonicalizeMultiplayerRunSave(LanConnectConstants.LanHostNetId);
+        if (lanSave.Success && lanSave.SaveData is not null)
+        {
+            LanConnectPopupUtil.ShowInfo("检测到当前多人存档为 LAN / EasyTier 联机存档（存档未损坏）。原版「继续」按钮仅校验 Steam ID，请直接点击「继续远程联机」或「局域网继续」加载。");
         }
     }
 
@@ -157,6 +185,7 @@ internal static class MultiplayerSubmenuPatches
         const string runningMetaKey = "sts2_easytier_remote_active";
         bool active = EasyTierSession.IsRunning;
         bool continuing = loadButton.Visible;
+        bool canContinue = continuing && SaveManager.Instance.HasMultiplayerRunSave;
         int state = active ? 2 : continuing ? 1 : 0;
         if (!remote.HasMeta(runningMetaKey) || remote.GetMeta(runningMetaKey).AsInt32() != state)
         {
@@ -168,7 +197,7 @@ internal static class MultiplayerSubmenuPatches
                     : "用 EasyTier 创建标准或恐惧房间，通过 Steam 好友列表或房间码加入。";
         }
         remote.Visible = active || hostButton.Visible || continuing;
-        remote.SetEnabled(active || (continuing ? loadButton.IsEnabled : hostButton.IsEnabled));
+        remote.SetEnabled(active || (continuing ? canContinue : hostButton.IsEnabled));
     }
 
     private static void ChooseRemoteMode(NMultiplayerSubmenu submenu)

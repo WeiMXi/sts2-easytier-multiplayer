@@ -48,7 +48,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private int _tab = 2;
 
     internal const long QualityRefreshMs = 4_000;
-    private const double DetailsRefreshSeconds = 2.0;
+    private const double DetailsRefreshSeconds = 4.0;
     internal bool IsExpanded => _open && _source is not null;
     internal static Font CreateHudFont() => EasyTierOverlayFont.Regular;
 

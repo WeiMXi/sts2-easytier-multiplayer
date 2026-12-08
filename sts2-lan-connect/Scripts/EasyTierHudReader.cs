@@ -76,7 +76,7 @@ internal static class EasyTierHudReader
         lock (state)
         {
             if (state.Job is { } current && (!current.IsCompleted ||
-                Environment.TickCount64 - state.CompletedAt < 1_800)) return current;
+                (current.IsCompletedSuccessfully && Environment.TickCount64 - state.CompletedAt < 1_800))) return current;
             // Process.Start synchronously spawns the executable even in an async method;
             // put launch, pipes, and JSON work entirely off the game thread.
             state.Job = Task.Run(async () =>
@@ -100,8 +100,13 @@ internal static class EasyTierHudReader
         var info = new ProcessStartInfo
         {
             FileName = endpoint.CliPath, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
+        foreach (string key in new List<string>(info.Environment.Keys))
+            if (key.StartsWith("ET_", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, "RUST_LOG", StringComparison.OrdinalIgnoreCase))
+                info.Environment.Remove(key);
         foreach (string arg in new[] { "-p", $"127.0.0.1:{endpoint.Port}", "-o", "json" })
             info.ArgumentList.Add(arg);
         if (verbose) info.ArgumentList.Add("-v");
