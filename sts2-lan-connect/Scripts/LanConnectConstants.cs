@@ -4,7 +4,7 @@ internal static class LanConnectConstants
 {
     public const ushort DefaultPort = 33771;
 
-    public const int DefaultMaxPlayers = 9;
+    public const int DefaultMaxPlayers = 16;
 
     public const ulong LanHostNetId = 1UL;
 

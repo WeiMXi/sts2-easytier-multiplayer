@@ -45,6 +45,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private Task<EasyTierHudSnapshot>? _job;
     private double _untilPoll, _untilState, _untilQuality;
     private bool _open, _stale;
+    private string? _readFailureHint;
     private int _tab = 2;
 
     internal const long QualityRefreshMs = 4_000;
@@ -146,6 +147,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _snapshot = null;
             _graphCamera.Reset();
             _stale = false;
+            _readFailureHint = null;
             _untilPoll = 0;
             _root.Visible = endpoint is not null;
             _untilQuality = _untilDockPaint = 0;
@@ -162,6 +164,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             {
                 _snapshot = finished.Result;
                 _stale = false;
+                _readFailureHint = null;
                 if (_open && _source is not null) RequestPaint();
             }
             else if (finished.IsFaulted)
@@ -170,6 +173,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 if (ReferenceEquals(_jobSource, _source))
                 {
                     _stale = true;
+                    _readFailureHint = (finished.Exception?.GetBaseException() as EasyTierHudReadException)?.StatusHint;
                     if (_open && _source is not null) RequestPaint();
                 }
             }
@@ -186,6 +190,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             _untilDockPaint = QualityRefreshMs / 1000.0;
             PaintDock();
+            if (_open && _tab == 2 && _snapshot is null) RequestPaint();
         }
         _untilPoll -= delta;
         if (_source is null || !_open) return;
@@ -309,7 +314,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         int relays = snapshot.Peers.Count(peer => peer.Public && !peer.Local);
         string attempted = endpoint is { ConfiguredPeerCount: > 0 }
             ? $" · 本局配置 {endpoint.ConfiguredPeerCount} 个引导地址" : "";
-        return $"EasyTier · 可见 {snapshot.Peers.Count} 个节点（含本机，{relays} 个中继）{attempted}";
+        string partial = snapshot.DetailIssue != EasyTierHudIssue.None ? " · 仅基本信息，连接路径或计数暂缺"
+            : snapshot.OverviewIssue != EasyTierHudIssue.None ? " · 本机概况暂缺" : "";
+        return $"EasyTier · 可见 {snapshot.Peers.Count} 个节点（含本机，{relays} 个中继）{attempted}{partial}";
     }
 
     private void RequestPaint()
@@ -336,6 +343,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         string status = _snapshot is null
             ? (_stale ? "暂时读不到本机 EasyTier 数据，正在重试" : "正在读取本机 EasyTier 数据…")
             : (_stale ? "采集暂不可用 · 显示上次记录" : DescribeNodes(_snapshot, _source));
+        bool useGameCompact = _tab == 2 && _snapshot is null && EasyTierSession.GetHudGameService() is { IsConnected: true };
+        if (_stale && _readFailureHint is { } reason) status += $" · {reason}";
+        if (useGameCompact) status += " · 下方显示游戏实测";
         if (_status.Text != status) _status.Text = status;
         string footer = _tab switch
         {
@@ -344,12 +354,20 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _ => "优先显示游戏实测 RTT，其次是直连 RTT；未测量显示 —。"
         };
         if (_footer.Text != footer) _footer.Text = footer;
+        if (useGameCompact)
+        {
+            PaintGameCompact();
+            return;
+        }
         if (_snapshot is not { Peers.Count: > 0 } snapshot)
         {
-            if (_layouts[_tab] == "empty") return;
+            string emptyKey = _stale ? "empty-reader-error" : "empty";
+            if (_layouts[_tab] == emptyKey) return;
             ClearView(_tab);
-            _layouts[_tab] = "empty";
-            _body.AddChild(Text("联机建立后，这里会显示节点。", 15, Muted));
+            _layouts[_tab] = emptyKey;
+            _body.AddChild(Text(_stale
+                ? "这是本机网络面板读取失败，不代表游戏已断开。"
+                : "等待 EasyTier 提供节点数据。", 15, Muted));
             return;
         }
         var endpoint = _source;
@@ -408,6 +426,39 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _scroll.ScrollVertical = y;
             _scroll.ScrollHorizontal = x;
         }).CallDeferred();
+    }
+
+    private readonly List<Label> _gameCompactDelays = [];
+
+    private void PaintGameCompact()
+    {
+        if (EasyTierSession.GetHudGameService() is not { IsConnected: true } service) return;
+        var rows = new List<(ulong Id, string Name, string Delay)> { (0, LanPlayerProfileSync.ResolveLocalName(), "本机") };
+        IEnumerable<ulong> players = service switch
+        {
+            NetClientGameService client when client.HostNetId != 0 => [client.HostNetId],
+            NetHostGameService host => host.ConnectedPeers.Where(p => p.readyForBroadcasting).Select(p => p.peerId),
+            _ => []
+        };
+        foreach (ulong id in players)
+        {
+            string name = LanPlayerProfileRegistry.GetKnownName(id) ?? (service is NetClientGameService
+                ? "房主" : $"玩家 {rows.Count}");
+            rows.Add((id, name, SampleGame(service, id).Delay()));
+        }
+        string signature = "native-compact\n" + string.Join("\n", rows.Select(x => $"{x.Id}|{x.Name}"));
+        if (_layouts[2] != signature)
+        {
+            ClearView(2);
+            _layouts[2] = signature;
+            _gameCompactDelays.Clear();
+            CompactRow("玩家", "延迟", header: true);
+            foreach (var row in rows) _gameCompactDelays.Add(CompactRow(row.Name, row.Delay));
+        }
+        else
+        {
+            for (int i = 0; i < rows.Count; ++i) UpdateText(_gameCompactDelays[i], rows[i].Delay);
+        }
     }
 
     internal static void UpdateText(Label label, string text)
@@ -680,6 +731,7 @@ internal sealed partial class EasyTierTopologyView : Control
         PlaceLabel(new Rect2(Left + 302, 12, 153, 25), $"● 玩家 {_snapshot.Peers.Count(p => !p.Public && !p.Local)}", 15, Mint);
         foreach (var peer in _snapshot.Peers.Where(p => !p.Local))
         {
+            if (peer.Hops != 1 && peer.NextHop == 0) continue; // Unknown, not the synthetic local node.
             uint parent = peer.Hops == 1 ? _local?.Id ?? 0 : peer.NextHop;
             if (parent == peer.Id || !_nodes.TryGetValue(parent, out Rect2 from) ||
                 !_nodes.TryGetValue(peer.Id, out Rect2 to) || from.Position.X >= to.Position.X) continue;

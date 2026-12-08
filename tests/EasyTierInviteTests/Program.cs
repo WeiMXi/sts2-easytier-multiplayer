@@ -64,7 +64,14 @@ Assert(!EasyTierDiscoveryWire.TryReadRequest(discoveryRequest + " ", out _, out 
        && !EasyTierDiscoveryWire.TryReadRequest(discoveryRequest.Replace(discoveryNonce, epoch), out _, out _)
        && !EasyTierDiscoveryWire.TryReadRequest(EasyTierInviteWire.RequestPrefix + key, out _, out _),
        "malformed and mixed-protocol discovery requests rejected");
-Assert(EasyTierDiscoveryWire.MayShareRoom(true, true, epoch, epoch), "authenticated friend may redeem current open lobby");
+Assert(EasyTierDiscoveryWire.MayReceiveRequest(true, true, epoch)
+       && EasyTierDiscoveryWire.MayShareRoom(true, true, epoch, epoch),
+       "authenticated immediate friend can request a live room without visible game activity");
+Assert(!EasyTierDiscoveryWire.MayReceiveRequest(false, true, epoch)
+       && !EasyTierDiscoveryWire.MayReceiveRequest(true, false, epoch)
+       && !EasyTierDiscoveryWire.MayReceiveRequest(true, true, "invalid")
+       && !EasyTierDiscoveryWire.MayShareRoom(true, true, epoch, staleEpoch),
+       "transport requires a live advertised room and friendship; credentials additionally require the exact marker");
 Assert(!EasyTierDiscoveryWire.MayShareRoom(true, false, epoch, epoch), "public marker alone authorizes nobody");
 Assert(!EasyTierDiscoveryWire.MayShareRoom(false, true, epoch, epoch)
        && !EasyTierDiscoveryWire.MayShareRoom(true, true, null, epoch), "closed, full or starting room cannot advertise credentials");

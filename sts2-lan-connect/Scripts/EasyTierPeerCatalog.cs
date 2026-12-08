@@ -5,7 +5,7 @@ namespace Sts2LanConnect.Scripts;
 
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom);
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false);
 
 internal sealed class EasyTierNodesNotConfiguredException() : InvalidOperationException("未启用 EasyTier 节点。请先选择信任的节点并保存，然后重试。");
 
@@ -162,7 +162,7 @@ internal static class EasyTierPeerCatalog
         string[] custom = UnknownNodes(ValidEndpoints(selection.Custom).Concat(enabled));
         if (custom.Length > MaxCustom)
             throw new InvalidOperationException($"最多可保存 {MaxCustom} 个自定义节点。");
-        return new(enabled, custom);
+        return new(enabled, custom, selection.LatencyFirst);
     }
 
     private static string[] UnknownNodes(IEnumerable<string> input)

@@ -5,6 +5,7 @@ using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Daily;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
@@ -12,6 +13,7 @@ using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -19,7 +21,10 @@ namespace Sts2LanConnect.Scripts;
 
 internal static class LanExpandedLobby
 {
-    private const int WireBits = 4; // 0–15, enough for a count of 9 and a seat index of 8.
+    // 16 players need five bits for a count, but only four for a zero-based seat.
+    private const int RosterCountWireBits = 5;
+    private const int SeatWireBits = 4;
+    private const int CombatTargetWireBits = 32; // Match the game's actual uint combat ID.
     private const string PatchId = "sts2_lan_connect.expanded_lobby";
     private static readonly ConditionalWeakTable<INetGameService, object> Hosts = new();
     private static readonly FieldInfo RestSlots =
@@ -34,7 +39,7 @@ internal static class LanExpandedLobby
     internal static bool CheckAvailable()
     {
         if (Enabled) return true;
-        LanConnectPopupUtil.ShowInfo("当前游戏版本未能载入 9 人联机补丁，请确认全员使用受支持的游戏版本和同版 Mod。");
+        LanConnectPopupUtil.ShowInfo("当前游戏版本未能载入 16 人联机补丁，请确认全员使用受支持的游戏版本和同版 Mod。");
         return false;
     }
 
@@ -43,7 +48,7 @@ internal static class LanExpandedLobby
         try
         {
             Apply();
-            Log.Info("LAN Connect: 9-player lobby patches installed.");
+            Log.Info("LAN Connect: 16-player lobby patches installed.");
         }
         catch (Exception ex)
         {
@@ -64,6 +69,14 @@ internal static class LanExpandedLobby
                 PatchSerializer(harmony, type, "Deserialize", typeof(PacketReader));
             }
 
+            // The native, pre-lobby handshake already compares the gameplay mod's
+            // manifest ID and version. A changed packet format requires a new Mod version.
+            foreach (var action in new[] { typeof(NetPlayCardAction), typeof(NetUsePotionAction) })
+            {
+                PatchSerializer(harmony, action, "Serialize", typeof(PacketWriter), nameof(ExpandCombatTarget));
+                PatchSerializer(harmony, action, "Deserialize", typeof(PacketReader), nameof(ExpandCombatTarget));
+            }
+
             var dailyCtor = AccessTools.Constructor(typeof(StartRunLobby),
                 new[] { typeof(GameMode), typeof(bool), typeof(INetGameService), typeof(IStartRunLobbyListener),
                     typeof(TimeServerResult), typeof(int) });
@@ -72,9 +85,11 @@ internal static class LanExpandedLobby
                 || ChestLayouts?.FieldType != typeof(List<Control>))
                 throw new MissingFieldException("The rest site or treasure room layout changed.");
             harmony.Patch(AccessTools.Method(typeof(NRestSiteRoom), nameof(NRestSiteRoom._Ready)),
-                transpiler: Hook(nameof(ExpandRestSite)));
+                transpiler: Hook(nameof(ExpandRestSite)), postfix: Hook(nameof(LayoutRestSite)));
+            harmony.Patch(AccessTools.Method(typeof(NMerchantRoom), "AfterRoomIsLoaded"),
+                postfix: Hook(nameof(LayoutMerchantRoom)));
             harmony.Patch(AccessTools.Method(typeof(NTreasureRoomRelicCollection), "InitializeRelics"),
-                prefix: Hook(nameof(ExpandTreasureRoom)));
+                prefix: Hook(nameof(ExpandTreasureRoom)), postfix: Hook(nameof(LinkExpandedRelicRows)));
             Enabled = true;
         }
         catch
@@ -86,9 +101,12 @@ internal static class LanExpandedLobby
 
     private static HarmonyMethod Hook(string name) => new(AccessTools.Method(typeof(LanExpandedLobby), name));
 
-    private static void PatchSerializer(Harmony harmony, Type type, string method, Type packet)
+    private static void PatchSerializer(Harmony harmony, Type type, string method, Type packet,
+        string transpiler = nameof(ExpandWire))
     {
-        harmony.Patch(AccessTools.Method(type, method, new[] { packet }), transpiler: Hook(nameof(ExpandWire)));
+        var target = AccessTools.DeclaredMethod(type, method, new[] { packet })
+            ?? throw new MissingMethodException(type.FullName, method);
+        harmony.Patch(target, transpiler: Hook(transpiler));
     }
 
     private static IEnumerable<CodeInstruction> ExpandWire(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
@@ -116,10 +134,46 @@ internal static class LanExpandedLobby
                     || call.GetGenericArguments()[0] != typeof(StartRunLobbyPlayer)) continue;
             }
             code[i - 1].opcode = OpCodes.Ldc_I4;
-            code[i - 1].operand = WireBits;
+            code[i - 1].operand = seat ? SeatWireBits : RosterCountWireBits;
             count++;
         }
         if (count != 1) throw new InvalidOperationException($"Unexpected wire format in {__originalMethod} ({count} matches).");
+        return code;
+    }
+
+    private static IEnumerable<CodeInstruction> ExpandCombatTarget(IEnumerable<CodeInstruction> instructions,
+        MethodBase __originalMethod)
+    {
+        var code = instructions.ToList();
+        bool writer = __originalMethod.Name == "Serialize";
+        MethodInfo io = AccessTools.Method(writer ? typeof(PacketWriter) : typeof(PacketReader),
+            writer ? nameof(PacketWriter.WriteUInt) : nameof(PacketReader.ReadUInt),
+            writer ? new[] { typeof(uint), typeof(int) } : new[] { typeof(int) });
+        FieldInfo? target = AccessTools.DeclaredField(__originalMethod.DeclaringType, "targetId");
+        if (target?.FieldType != typeof(uint?))
+            throw new MissingFieldException(__originalMethod.DeclaringType?.FullName, "targetId");
+
+        int count = 0;
+        for (int i = 3; i < code.Count; ++i)
+        {
+            if (!code[i].Calls(io) || code[i - 1].opcode != OpCodes.Ldc_I4_6) continue;
+            if (writer)
+            {
+                if (code[i - 3].opcode != OpCodes.Ldflda || !Equals(code[i - 3].operand, target)
+                    || code[i - 2].operand is not MethodInfo unwrap || unwrap.DeclaringType != typeof(uint?)
+                    || unwrap.Name != nameof(Nullable<uint>.GetValueOrDefault)) continue;
+            }
+            else if (i + 2 >= code.Count || code[i + 1].opcode != OpCodes.Newobj || code[i + 1].operand is not ConstructorInfo ctor
+                || ctor.DeclaringType != typeof(uint?)
+                || code[i + 2].opcode != OpCodes.Stfld || !Equals(code[i + 2].operand, target)) continue;
+
+            // A long encounter can exhaust six bits even after earlier creatures have died.
+            code[i - 1].opcode = OpCodes.Ldc_I4;
+            code[i - 1].operand = CombatTargetWireBits;
+            count++;
+        }
+        if (count != 1)
+            throw new InvalidOperationException($"Unexpected targetId wire format in {__originalMethod} ({count} matches).");
         return code;
     }
 
@@ -155,32 +209,69 @@ internal static class LanExpandedLobby
 
     private static Control GetRestSlot(List<Control> slots, int index, NRestSiteRoom room)
     {
-        // Look up the total once, before the vanilla code adds any characters.
+        // The native method fills Characters, initializes its hitboxes and
+        // hooks the player's synchronized choices. Only add slots it needs.
         if (index == 0 && RestState.GetValue(room) is IRunState state && state.Players.Count > slots.Count)
         {
-            int total = state.Players.Count;
             var template = slots[^1];
             var parent = template.GetParent();
-            var min = slots.Min(x => x.Position.X);
-            var max = slots.Max(x => x.Position.X);
-            var y = template.Position.Y;
-            var size = template.Size;
-            while (slots.Count < total)
+            while (slots.Count < state.Players.Count)
             {
-                var slot = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
+                var slot = new Control
+                {
+                    Name = $"LanConnectRestSeat{slots.Count + 1}",
+                    MouseFilter = Control.MouseFilterEnum.Ignore,
+                    Scale = template.Scale
+                };
                 parent.AddChild(slot);
                 slots.Add(slot);
             }
-            for (int i = 0; i < total; ++i)
-            {
-                var slot = slots[i];
-                slot.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
-                slot.Size = size;
-                slot.Position = new Vector2(Mathf.Lerp(min, max, (float)i / (total - 1)), y + (i % 2) * 70f);
-                slot.Scale = Vector2.One * 0.76f;
-            }
         }
         return slots[index];
+    }
+
+    private const string RestResizeHook = "sts2_lan_rest_resize";
+    private const string MerchantResizeHook = "sts2_lan_shop_resize";
+    private sealed record MerchantOriginalScale(Vector2 Value);
+    private static readonly ConditionalWeakTable<NMerchantCharacter, MerchantOriginalScale> MerchantScales = new();
+
+    private static void LayoutRestSite(NRestSiteRoom __instance)
+    {
+        if (__instance.Characters.Count <= LanLargeRoomLayout.VanillaParty
+            || RestSlots.GetValue(__instance) is not List<Control> slots) return;
+
+        // Reorder scenery only, not the list native selection uses. Moving
+        // the first (nearer) half after the back row keeps their native art
+        // in front without letting it draw over the later ChoicesScreen.
+        int near = (__instance.Characters.Count + 1) / 2;
+        for (int i = 0; i < near; i++)
+        {
+            var parent = slots[i].GetParent();
+            parent.MoveChild(slots[i], parent.GetChildCount() - 1);
+        }
+
+        void Layout() => LanLargeRoomLayout.LayoutRest(__instance, slots);
+        Layout();
+        if (__instance.HasMeta(RestResizeHook)) return;
+        __instance.SetMeta(RestResizeHook, true);
+        __instance.Resized += Layout;
+    }
+
+    private static void LayoutMerchantRoom(NMerchantRoom __instance)
+    {
+        var visuals = __instance.PlayerVisuals;
+        if (visuals.Count <= LanLargeRoomLayout.VanillaParty) return;
+        void Layout()
+        {
+            var active = __instance.PlayerVisuals;
+            var baseScales = active.Select(visual =>
+                MerchantScales.GetValue(visual, key => new MerchantOriginalScale(key.Scale)).Value).ToArray();
+            LanLargeRoomLayout.LayoutMerchant(__instance, active, baseScales);
+        }
+        Layout();
+        if (__instance.HasMeta(MerchantResizeHook)) return;
+        __instance.SetMeta(MerchantResizeHook, true);
+        __instance.Resized += Layout;
     }
 
     private static void ExpandTreasureRoom(NTreasureRoomRelicCollection __instance)
@@ -199,29 +290,60 @@ internal static class LanExpandedLobby
 
     private static Control BuildRelicLayout(Control parent, NTreasureRoomRelicHolder template, int count)
     {
-        var layout = new Control { Name = $"LanConnectRelics{count}", MouseFilter = Control.MouseFilterEnum.Ignore };
+        var layout = new Control
+        {
+            Name = $"LanConnectRelics{count}",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false
+        };
         parent.AddChild(layout);
         layout.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 
+        var holders = new List<NTreasureRoomRelicHolder>(count);
         for (int i = 0; i < count; i++)
         {
-            // Keep the scripted scene, but let vanilla InitializeRelics own all signal hookups.
+            // Keep the scripted scene, but let vanilla InitializeRelics own
+            // relic binding, click handling, votes and release callbacks.
             var holder = (NTreasureRoomRelicHolder)template.Duplicate(14);
             layout.AddChild(holder);
             holder.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
-            holder.PivotOffset = template.Size / 2f;
-            holder.Scale = Vector2.One * 0.78f;
-            var anchor = new Vector2(0.14f + i % 5 * 0.18f, i < 5 ? 0.36f : 0.68f);
-            holder.SetAnchor(Side.Left, anchor.X);
-            holder.SetAnchor(Side.Right, anchor.X);
-            holder.SetAnchor(Side.Top, anchor.Y);
-            holder.SetAnchor(Side.Bottom, anchor.Y);
-            holder.OffsetLeft = -holder.PivotOffset.X;
-            holder.OffsetRight = holder.PivotOffset.X;
-            holder.OffsetTop = -holder.PivotOffset.Y;
-            holder.OffsetBottom = holder.PivotOffset.Y;
+            holders.Add(holder);
         }
 
+        void Layout()
+        {
+            Vector2 size = layout.Size;
+            if (size.X <= 0 || size.Y <= 0) size = new Vector2(900, 580);
+            var seats = LanLargeRoomLayout.RelicSeats(count, size);
+            for (int i = 0; i < seats.Length; i++)
+            {
+                var holder = holders[i];
+                var cell = seats[i].Bounds;
+                holder.Size = template.Size;
+                holder.PivotOffset = holder.Size / 2f;
+                holder.Scale = Vector2.One * LanLargeRoomLayout.FitScale(cell.Size * .87f, holder.Size, .90f);
+                holder.Position = cell.GetCenter() - holder.PivotOffset;
+            }
+        }
+
+        Layout();
+        layout.Resized += Layout;
         return layout;
+    }
+
+    private static void LinkExpandedRelicRows(NTreasureRoomRelicCollection __instance)
+    {
+        var holders = __instance.HoldersInUse;
+        if (holders.Count == 0 || holders[0].GetParent() is not Control layout
+            || !layout.Name.ToString().StartsWith("LanConnectRelics", StringComparison.Ordinal))
+            return;
+
+        var seats = LanLargeRoomLayout.RelicSeats(holders.Count, new Vector2(900, 580));
+        for (int i = 0; i < seats.Length; i++)
+        {
+            var holder = holders[i];
+            holder.FocusNeighborTop = holders[LanLargeRoomLayout.Neighbor(seats, i, -1)].GetPath();
+            holder.FocusNeighborBottom = holders[LanLargeRoomLayout.Neighbor(seats, i, 1)].GetPath();
+        }
     }
 }

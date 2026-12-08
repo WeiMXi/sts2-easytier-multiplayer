@@ -69,6 +69,19 @@ Check(LanServiceSelection.Choose(stale, joining, run, stale, Eligible) is null, 
 host.Connected = false;
 Check(LanServiceSelection.Choose(host, null, null, null, Eligible) is null, "a disconnected service can be detached");
 
+var ready = new LanReadyPeerTracker();
+ready.Add(10); ready.Add(20);
+Check(ready.Finish() && ready.Count == 2, "ready identities trigger initial host name broadcast");
+ready.Add(10); ready.Add(30);
+Check(ready.Finish() && ready.Count == 2, "same-count seat replacement gets host name immediately");
+ready.Add(30);
+Check(!ready.Finish() && ready.Count == 1, "departure alone does not request another broadcast");
+ready.Add(30);
+Check(!ready.Finish(), "unchanged ready IDs do not request another broadcast");
+ready.Clear();
+ready.Add(30);
+Check(ready.Finish() && ready.Count == 1, "new Quick SL binding treats retained IDs as newly ready");
+
 sealed class FakeService(bool connected)
 {
     internal bool Connected { get; set; } = connected;

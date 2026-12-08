@@ -3,6 +3,7 @@ using Godot;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Multiplayer;
+using MegaCrit.Sts2.Core.Nodes.Screens.Dread;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.PauseMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
@@ -67,6 +68,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         _timeUntilScan = ScanIntervalSeconds;
         EasyTierSession.TickLifecycle();
         EasyTierResumeLobby.Tick();
+        EasyTierConnectProgress.Tick();
         EasyTierSteamInvites.Tick();
         ScanTree();
     }
@@ -108,6 +110,10 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         if (node is NJoinFriendScreen joinScreen)
         {
             JoinFriendScreenPatches.ScheduleEnsureLanJoinControls(joinScreen, "runtime_monitor");
+        }
+        else if (node is NDreadScreen dreadScreen)
+        {
+            EasyTierDreadLobbyPresentation.Refresh(dreadScreen);
         }
         else if (node is NMultiplayerSubmenu multiplayerSubmenu)
         {
@@ -155,6 +161,8 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             LanPlayerProfileSync.ApplyDisplayName(multiplayerPlayerState);
             EasyTierRunRosterQuality.Refresh(multiplayerPlayerState);
         }
+
+        if (node.GetChildCount() == 0) return;
 
         foreach (Node child in node.GetChildren())
         {

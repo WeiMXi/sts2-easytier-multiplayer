@@ -61,7 +61,7 @@ internal static class EasyTierNativeDiagnostics
         }
     }
 
-    private static void ObserveBoundary(MethodBase __originalMethod)
+    private static void ObserveBoundary(MethodBase __originalMethod, object __instance)
     {
         try
         {
@@ -80,6 +80,8 @@ internal static class EasyTierNativeDiagnostics
                 ("JoinFlow", "HandleRejoinResponseMessage") => "game.lobby.rejoin_response",
                 _ => null
             };
+            if (stage is "game.enet.guest_ack_received" or "game.version.guest_ok")
+                EasyTierSession.ObserveNativeGuest(__instance, stage == "game.version.guest_ok");
             if (stage is not null) EasyTierDiagnostics.Boundary(stage);
         }
         catch { /* Diagnostics cannot affect original methods. */ }
@@ -89,6 +91,11 @@ internal static class EasyTierNativeDiagnostics
     {
         try
         {
+            if (message.StartsWith("GameAction ", StringComparison.Ordinal))
+            {
+                EasyTierDiagnostics.NativeCombatAction(message, frame);
+                return;
+            }
             if (message.Length == 0 || message[0] != '[') return;
             int end = message.IndexOf(']');
             if (end < 2 || end > 24) return;

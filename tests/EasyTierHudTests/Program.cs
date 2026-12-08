@@ -20,6 +20,15 @@ if (args is ["tags"])
     Console.WriteLine(localToken);
     return;
 }
+if (args is ["windows-capture", var winOverview, var winDetails, ..])
+{
+    var snapshot = EasyTierHudReader.Parse(File.ReadAllText(winOverview), File.ReadAllText(winDetails));
+    Check(snapshot.Peers.Any(p => p.Local) &&
+        snapshot.Peers.Any(p => !p.Local && !p.Public && p.Hops > 0) &&
+        (args.Length < 4 || snapshot.Peers.Any(p => p.Name.Any(c => c > 127))),
+        "real bundled Windows CLI captured via redirected UTF-8 pipes");
+    return;
+}
 if (args is [var summaryPath, var verbosePath])
 {
     var actual = EasyTierHudReader.Parse(File.ReadAllText(summaryPath), File.ReadAllText(verbosePath));
@@ -38,6 +47,11 @@ Check(!EasyTierHudIdentity.IsToken("s2hud-abcdef") && !EasyTierHudIdentity.IsTok
     "malformed token rejected");
 Check(EasyTierHudIdentity.Clean("relay\u202Ex\n", 55) == "relayx", "untrusted hostname sanitized");
 Check(EasyTierHudIdentity.ReadMember(remoteToken,"guest","123",1) is null, "invalid Steam ID rejected");
+
+Check(new EasyTierHudReadException(EasyTierHudIssue.TimedOut, EasyTierHudIssue.TimedOut).StatusHint
+        == "本机查询超时", "same HUD failure displays one localized reason");
+Check(new EasyTierHudReadException(EasyTierHudIssue.RpcFailed, EasyTierHudIssue.OutputInvalid).StatusHint
+        == "概况：本机查询返回错误；详情：返回格式异常", "distinct HUD failures display only safe categories");
 
 string summary = JsonSerializer.Serialize(new object[] {
     new { id = "11", ipv4 = "10.0.0.2", hostname = localToken, cost = "Local" },
@@ -117,3 +131,67 @@ camera.Pan(new System.Numerics.Vector2(100000, 100000));
 Check(camera.Offset.X < 600 && camera.Offset.Y < 400, "graph cannot be dragged entirely out of view");
 camera.Reset();
 Check(camera.Zoom is > .70f and < .73f, "graph fit resets");
+
+string actualPolicyDetails = """
+[{"route":{"peer_id":33,"hostname":"s2hud-00000000000000000002","cost":2,"next_hop_peer_id":22,
+"cost_latency_first":3,"next_hop_peer_id_latency_first":44}}]
+""";
+var fastEndpoint = new EasyTierHudEndpoint(99, "test", localToken, "本机", localId, latencyFirst:true);
+var fastPath = EasyTierHudReader.Parse(summary, actualPolicyDetails, fastEndpoint).Peers.Single(p => p.Id == 33);
+Check(fastPath.Hops == 3 && fastPath.NextHop == 44 && fastPath.Ip == "10.0.0.1", "latency-priority uses active path and retains valid IP");
+Check(EasyTierHudReader.Parse(summary, actualPolicyDetails).Peers.Single(p => p.Id == 33).Hops == 2,
+    "normal policy keeps least-hop route");
+Check(EasyTierHudReader.Parse("\uFEFF\r\n" + summary, verbose).Peers.Count == 3, "accept BOM with Windows line endings");
+
+if (!OperatingSystem.IsWindows())
+{
+    string scratch = Path.Combine(Path.GetTempPath(), "sts2-hud-read-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(scratch);
+    try
+    {
+        const string brief = """
+[{"id":"11", "hostname":"s2hud-00000000000000000001","cost":"Local","ipv4":"10.0.0.2"},
+ {"id":"22", "hostname":"PublicServer_中继","cost":"p2p","ipv4":"0.0.0.0","lat_ms":"1.20","loss_rate":"2.3%","tunnel_proto":"tcp"},
+ {"id":"33", "hostname":"s2hud-00000000000000000002","cost":"relay(2)","ipv4":"10.0.0.1","lat_ms":"99","loss_rate":"0.0%"}]
+""";
+        File.WriteAllText(Path.Combine(scratch, "summary"), brief);
+        File.WriteAllText(Path.Combine(scratch, "details"), verbose);
+        string cli = Path.Combine(scratch, "easytier-cli");
+        File.WriteAllText(cli,
+            "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\n" +
+            "case \"$2\" in\n" +
+            "127.0.0.1:1) if [ \"$5\" = -v ]; then printf 'bad JSON'; else cat summary; fi;;\n" +
+            "127.0.0.1:2) if [ \"$5\" = -v ]; then cat details; else exit 1; fi;;\n" +
+            "127.0.0.1:3) if [ \"$5\" = -v ]; then printf 'bad JSON'; else exit 1; fi;;\n" +
+            "*) exit 2;;\nesac\n");
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        EasyTierHudEndpoint Make(int port, bool latencyFirst = false) =>
+            new(port, cli, localToken, "本机", localId, latencyFirst: latencyFirst);
+        var summaryOnly = await EasyTierHudReader.ReadAsync(Make(1));
+        var relay = summaryOnly.Peers.Single(p => p.Public);
+        var relayed = summaryOnly.Peers.Single(x => x.Id == 33);
+        Check(relay.Ip is null && relay.Name == "中继" && relay.LinkMs == 1.20 && relay.LinkLoss == .023
+            && relay.RxPackets is null && relayed.Hops == 2 && relayed.NextHop == 0
+            && relayed.LinkMs is null && relayed.LinkLoss is null
+            && summaryOnly.DetailIssue == EasyTierHudIssue.OutputInvalid,
+            "broken verbose keeps useful overview without faking missing counters, routes or RTT");
+        var early = await EasyTierHudReader.ReadAsync(Make(1, latencyFirst:true));
+        Check(early.Peers.Single(x => x.Id == 33).Hops == -1, "overview must not claim least-hop as active latency-first path");
+        var detailOnly = await EasyTierHudReader.ReadAsync(Make(2));
+        var localFallback = detailOnly.Peers.Single(p => p.Local);
+        Check(localFallback.Id == 0 && localFallback.Token == localToken &&
+            detailOnly.Peers.Single(p => p.Public).RxPackets == 5 && detailOnly.OverviewIssue == EasyTierHudIssue.RpcFailed,
+            "broken overview keeps real verbose path and counters, plus known local identity");
+        try
+        {
+            _ = await EasyTierHudReader.ReadAsync(Make(3));
+            throw new Exception("two broken CLI queries must not report success");
+        }
+        catch (EasyTierHudReadException e)
+        {
+            Check(e.Overview == EasyTierHudIssue.RpcFailed && e.Detail == EasyTierHudIssue.OutputInvalid,
+                "two broken queries are reported separately without raw output");
+        }
+    }
+    finally { Directory.Delete(scratch, recursive: true); }
+}

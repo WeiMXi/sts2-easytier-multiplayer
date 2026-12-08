@@ -13,9 +13,11 @@ public static class Entry
         LanConnectConfig.Load();
         EasyTierRememberedRooms.Load();
         LanExpandedLobby.Install();
+        MultiplayerSubmenuPatches.InstallNativeLoadGuard();
         LanChatSync.Reset();
         LanCombatLog.Reset();
         LanPlayerProfileSync.Reset();
+        EasyTierPlayerNameBridge.Install();
         LanConnectRuntimeMonitor.Install();
         Log.Info("sts2_lan_connect initialized with runtime monitor.");
     }
