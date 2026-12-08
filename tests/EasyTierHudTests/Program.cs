@@ -42,6 +42,23 @@ if (args is [var summaryPath, var verbosePath])
     return;
 }
 
+var poll = new EasyTierHudPollCadence();
+Check(!poll.TryTake(expanded: false, pending: false) && poll.TryTake(expanded: true, pending: false),
+    "collapsed network panel does not start a CLI query, but first open is immediate");
+poll.Advance(2);
+Check(!poll.TryTake(expanded: true, pending: false), "changing detail tabs inside the old two-second interval does not schedule another query");
+poll.Advance(1.75);
+Check(!poll.TryTake(expanded: true, pending: false), "all network panel views wait for the four-second sample interval");
+poll.Advance(.25);
+Check(!poll.TryTake(expanded: true, pending: true) && poll.TryTake(expanded: true, pending: false),
+    "four-second deadline queues one query once the prior request completes");
+poll.Advance(10);
+Check(!poll.TryTake(expanded: false, pending: false) && poll.TryTake(expanded: true, pending: false),
+    "reopening after the cooldown refreshes immediately without polling while closed");
+poll.Reset();
+Check(poll.TryTake(expanded: true, pending: false) && EasyTierHudPollCadence.RefreshMs == 4000,
+    "a replacement room gets an initial refresh rather than waiting for the old room's timer");
+
 Check(EasyTierHudIdentity.IsToken(EasyTierHudIdentity.NewToken()), "hostname token fits format and EasyTier limit");
 Check(!EasyTierHudIdentity.IsToken("s2hud-abcdef") && !EasyTierHudIdentity.IsToken("random"),
     "malformed token rejected");
