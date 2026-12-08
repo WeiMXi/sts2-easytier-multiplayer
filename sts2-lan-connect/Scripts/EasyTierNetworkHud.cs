@@ -44,13 +44,13 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private EasyTierHudEndpoint? _jobSource;
     private EasyTierHudSnapshot? _snapshot;
     private Task<EasyTierHudSnapshot>? _job;
-    private double _untilPoll, _untilState, _untilQuality;
+    private readonly EasyTierHudPollCadence _poll = new();
+    private double _untilState, _untilQuality;
     private bool _open, _stale;
     private string? _readFailureHint;
     private int _tab = 2;
 
-    internal const long QualityRefreshMs = 4_000;
-    private const double DetailsRefreshSeconds = 2.0;
+    internal const long QualityRefreshMs = EasyTierHudPollCadence.RefreshMs;
     internal bool IsExpanded => _open && _source is not null;
     internal static Font CreateHudFont() => EasyTierOverlayFont.Regular;
 
@@ -158,7 +158,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _graphCamera.Reset();
             _stale = false;
             _readFailureHint = null;
-            _untilPoll = 0;
+            _poll.Reset();
             _root.Visible = endpoint is not null;
             _untilQuality = _untilDockPaint = 0;
             // Never show another room's cached controls after changing the connection.
@@ -198,20 +198,19 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         }
         if (_source is not null && _untilDockPaint <= 0)
         {
-            _untilDockPaint = QualityRefreshMs / 1000.0;
+            _untilDockPaint = EasyTierHudPollCadence.RefreshSeconds;
             PaintDock();
             if (_open && _tab == 2 && _snapshot is null) RequestPaint();
         }
-        _untilPoll -= delta;
-        if (_source is null || !_open) return;
-        if (_paintAfter >= 0 && (_paintAfter -= delta) <= 0)
+        _poll.Advance(delta);
+        if (_source is null) return;
+        if (_open && _paintAfter >= 0 && (_paintAfter -= delta) <= 0)
         {
             _paintAfter = -1;
             Render();
         }
-        if (_job is null && _untilPoll <= 0)
+        if (_poll.TryTake(_open, pending: _job is not null))
         {
-            _untilPoll = _tab == 2 ? QualityRefreshMs / 1000.0 : DetailsRefreshSeconds;
             _jobSource = _source;
             _job = EasyTierHudReader.ReadAsync(_source);
         }
@@ -229,7 +228,6 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     {
         if (_tab == index) { SyncTabs(); return; }
         _tab = index;
-        if (_tab != 2) _untilPoll = Math.Min(_untilPoll, DetailsRefreshSeconds);
         _body = _views[index];
         _scroll.ScrollVertical = 0;
         _scroll.ScrollHorizontal = 0;
