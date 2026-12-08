@@ -3,7 +3,7 @@
   "name": "STS2 LAN Connect",
   "author": "Slay-the-Spire-2-multiplayer-LAN-mod",
   "description": "Adds LAN and experimental Steam-invited EasyTier multiplayer.",
-  "version": "0.1.36",
+  "version": "0.1.37",
   "has_pck": true,
   "has_dll": true,
   "dependencies": [],
