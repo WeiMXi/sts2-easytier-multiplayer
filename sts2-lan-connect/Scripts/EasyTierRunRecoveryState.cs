@@ -43,3 +43,40 @@ internal sealed class EasyTierRunRecoveryState(long since)
     // Unlike a validated round trip, it may be evidence of only one-way connectivity.
     internal long GamePacketAge(long now) => _lastGamePacket < 0 ? -1 : now - _lastGamePacket;
 }
+
+// This is a UI/check cadence only. It never creates another ENet peer or sends an extra probe.
+internal sealed class EasyTierGuestRecoveryWait
+{
+    internal const long CheckIntervalMs = 1_000;
+    internal const long CancelDelayMs = 5_000;
+    internal const long TerminalNoticeMs = 12_000;
+    private long _checkAt;
+    private long? _waitingSince;
+
+    internal bool ShouldCheck(long now)
+    {
+        if (now < _checkAt) return false;
+        _checkAt = now + CheckIntervalMs; // never run catch-up checks after a long frame
+        return true;
+    }
+
+    internal void SetWaiting(bool waiting, long now)
+    {
+        if (waiting) _waitingSince ??= now;
+        else _waitingSince = null;
+    }
+
+    internal long? ElapsedSeconds(long now) => _waitingSince is long since ? (now - since) / 1000 : null;
+    internal long? SecondsUntilCancel(long now) =>
+        _waitingSince is long since ? Math.Max(0, (since + CancelDelayMs - now + 999) / 1000) : null;
+
+    internal bool CanCancel(long now, long? lastHeartbeat) =>
+        SecondsUntilCancel(now) == 0 &&
+        (lastHeartbeat is not long last || last > now || now - last >= EasyTierRunRecoveryState.HeartbeatSilenceMs);
+
+    internal void Clear()
+    {
+        _checkAt = 0;
+        _waitingSince = null;
+    }
+}

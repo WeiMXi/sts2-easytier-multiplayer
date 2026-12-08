@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.39 — private test
+- During in-run EasyTier guest grace, check existing game heartbeats once a second, display elapsed recovery time, and offer native exit after five seconds of waiting. Existing EasyTier and ENet peers stay alive unless the game times out or the member leaves.
+- Keep native timeout, original-roster validation, Quick SL and opt-out behavior. After native teardown, show a manual rejoin hint; do not automatically enter a lobby, load saves or replay combat.
+
 ## v0.1.38 — private test
 - Enable the existing in-run EasyTier guest recovery window by default for new settings and upgrades without a saved choice. Preserve explicitly saved on/off choices, node settings, and native host/join/Quick SL behavior.
 

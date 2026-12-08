@@ -212,6 +212,8 @@ try
     var firstService = new FakeGameService { IsConnected = true };
     EasyTierSession.AttachGameService(first, firstService);
     Check(EasyTierSession.GetHudEndpointForService(firstService) is not null, "service attached to live child");
+    Check(!EasyTierSession.CancelGuestRecovery(firstService, EasyTierSession.GetHudEndpoint()!),
+        "recovery cancellation never owns the host session");
     bool rejected = false;
     try { await EasyTierSession.StartAsync(EasyTierRoom.Create(), host: true); }
     catch (InvalidOperationException) { rejected = true; }
@@ -373,6 +375,25 @@ try
         try { await optedOut; } catch (OperationCanceledException) { }
     }
     finally { File.Delete(EasyTierPeerCatalog.PreferencesPath()); }
+
+    var recoveryRoom = EasyTierRoom.Create();
+    var pendingRecovery = EasyTierSession.StartAsync(recoveryRoom, host: false);
+    int recoveryPid = CurrentProcess().Id;
+    var recoveryLease = (EasyTierSession.Lease)typeof(EasyTierSession)
+        .GetField("_lease", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+    var recoveryService = new FakeGameService { IsConnected = true };
+    var recoveryEndpoint = EasyTierSession.GetHudEndpoint()!;
+    EasyTierSession.AttachGameService(recoveryLease, recoveryService);
+    Check(!EasyTierSession.CancelGuestRecovery(new FakeGameService { IsConnected = true }, recoveryEndpoint)
+        && IsAlive(recoveryPid), "cancelling with a stale service cannot close the real guest lease");
+    Check(EasyTierSession.TryArmQuickReload(recoveryService, recoveryRoom)
+        && !EasyTierSession.CancelGuestRecovery(recoveryService, recoveryEndpoint)
+        && IsAlive(recoveryPid), "recovery cancel cannot interrupt an intentional Quick SL hold");
+    EasyTierSession.CancelQuickReload(recoveryService, recoveryRoom);
+    Check(EasyTierSession.CancelGuestRecovery(recoveryService, recoveryEndpoint)
+        && recoveryService.Disconnects == 1 && !IsAlive(recoveryPid),
+        "exact guest recovery cancellation uses one native disconnect and reaps only its real child");
+    try { await pendingRecovery; } catch (OperationCanceledException) { }
 }
 finally
 {

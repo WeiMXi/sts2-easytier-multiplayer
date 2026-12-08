@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Transport;
@@ -24,6 +25,14 @@ internal static class EasyTierRunRecovery
     private static long _sampleAfter;
     private static long _recoveredUntil;
     private static int _waiting;
+    private static readonly EasyTierGuestRecoveryWait GuestWait = new();
+    private static long _terminalUntil;
+
+    private static bool ActiveGuestGrace => _active is NetClientGameService && _extended is not null;
+    internal static string? TerminalNotice => Now < _terminalUntil
+        ? "原连接已断开。可尝试「重联上次房间」；若无法加入，请等房主开启原存档续局。" : null;
+    internal static bool ShowCancel => ActiveGuestGrace && _waiting != 0;
+    internal static long? SecondsUntilCancel => ShowCancel ? GuestWait.SecondsUntilCancel(Now) : null;
 
     internal static string? Notice
     {
@@ -31,9 +40,13 @@ internal static class EasyTierRunRecovery
         {
             if (_active is null) return null;
             if (_waiting != 0)
+            {
+                if (ActiveGuestGrace && GuestWait.ElapsedSeconds(Now) is long elapsed)
+                    return $"正在尝试恢复原连接 · {elapsed} 秒";
                 return _active is NetHostGameService
                     ? $"暂时未收到 {_waiting} 位队友的心跳回应，等待网络恢复"
                     : "暂时未收到房主的心跳回应，等待网络恢复";
+            }
             return Now < _recoveredUntil ? "游戏连接已恢复" : null;
         }
     }
@@ -104,20 +117,45 @@ internal static class EasyTierRunRecovery
         }
     }
 
-    internal static void ReportServiceDisconnected(INetGameService service)
+    internal static void ReportServiceDisconnected(INetGameService service, NetErrorInfo reason)
     {
         if (ReferenceEquals(service, _active) && _endpoint is { } endpoint)
         {
             long now = Now;
             long age = Peers.Values.Select(p => p.GamePacketAge(now)).Where(a => a >= 0).DefaultIfEmpty(-1).Min();
             EasyTierDiagnostics.RecoveryEvent(endpoint, $"service_ended waiting={_waiting} last_game_packet_age_ms={age}");
+            if (ActiveGuestGrace && _waiting != 0 && !reason.SelfInitiated &&
+                ReferenceEquals(endpoint, EasyTierSession.GetRecoveryEndpointForService(service)) &&
+                (reason.GetReason() is NetError.Timeout or NetError.UnknownNetworkError))
+            {
+                _terminalUntil = now + EasyTierGuestRecoveryWait.TerminalNoticeMs;
+                EasyTierDiagnostics.RecoveryEvent(endpoint, "native_timeout_rejoin_manually");
+            }
         }
+    }
+
+    private static INetGameService? ActiveRunService()
+    {
+        var run = RunManager.Instance;
+        return run is { IsInProgress: true, HasRunEnded: false, IsCleaningUp: false } ? run.NetService : null;
+    }
+
+    internal static void CancelGuestRecovery(EasyTierHudEndpoint? endpoint)
+    {
+        if (endpoint is null || !ReferenceEquals(endpoint, _endpoint) || !ShowCancel ||
+            _active is not NetClientGameService client || !ReferenceEquals(client, ActiveRunService()) ||
+            !client.IsConnected || client.HostNetId == 0) return;
+
+        // Equipping the button doesn't lock the player into leaving; check the newest
+        // validated round trip at click time, which may have arrived since the HUD tick.
+        var heartbeat = client.GetStatsForPeer(client.HostNetId)?.LastReceivedTime;
+        if (!GuestWait.CanCancel(Now, heartbeat is ulong received ? (long)received : null)) return;
+        EasyTierSession.CancelGuestRecovery(client, endpoint);
     }
 
     private static void TickCore()
     {
-        var run = RunManager.Instance;
-        var service = run is { IsInProgress: true, HasRunEnded: false, IsCleaningUp: false } ? run.NetService : null;
+        var service = ActiveRunService();
         // A Quick SL hold belongs to intentional teardown, not a transient lost route.
         var endpoint = service is { IsConnected: true } ? EasyTierSession.GetRecoveryEndpointForService(service) : null;
         if (endpoint is null || service is not (NetClientGameService or NetHostGameService))
@@ -132,6 +170,7 @@ internal static class EasyTierRunRecovery
             Clear();
             _active = service;
             _endpoint = endpoint;
+            _terminalUntil = 0;
             EasyTierDiagnostics.RecoveryEvent(endpoint, "monitor_armed");
             EasyTierDiagnostics.RecoverySnapshot(endpoint);
         }
@@ -145,7 +184,9 @@ internal static class EasyTierRunRecovery
         bool recovered = false, peerDropped = false;
         if (service is NetClientGameService guest)
         {
+            if (ActiveGuestGrace && !GuestWait.ShouldCheck(now)) return;
             if (guest.HostNetId != 0) Sample(guest.HostNetId);
+            if (ActiveGuestGrace) GuestWait.SetWaiting(waiting != 0, now);
         }
         else if (service is NetHostGameService host)
         {
@@ -238,6 +279,7 @@ internal static class EasyTierRunRecovery
         _extensionTried = false;
         _waiting = 0;
         _sampleAfter = _recoveredUntil = 0;
+        GuestWait.Clear();
         Peers.Clear();
     }
 }
