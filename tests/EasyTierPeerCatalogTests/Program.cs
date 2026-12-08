@@ -19,6 +19,7 @@ try
     Check(EasyTierPeerCatalog.Public.DistinctBy(p => EasyTierPeerCatalog.Key(p.Endpoint)).Count() == 16,
         "no duplicated bundled endpoints");
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "fresh install enables the three retained TCP nodes and the new Shanghai Telecom default");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).RecoveryGrace, "fresh settings enable the in-run guest recovery window by default");
     Check(EasyTierPeerCatalog.Defaults.SequenceEqual(wanted), "exactly four approved bootstrap nodes are default");
     File.WriteAllText(legacy, "# shipped no-peer file\n");
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "an old v0.1.28 comment-only bootstrap uses current defaults on upgrade");
@@ -91,8 +92,8 @@ try
         "limits active choices to 16");
     // Old JSON has no optional routing setting; migration must not affect enabled nodes.
     File.WriteAllText(saved, """{"Enabled":["tcp://127.0.0.1:29001"],"Custom":["tcp://127.0.0.1:29001"]}""");
-    Check(EasyTierPeerCatalog.Load(saved, legacy) is { LatencyFirst: false, RecoveryGrace: false, Enabled.Length: 1, Custom.Length: 1 },
-        "legacy JSON stays on shortest-hop routing and preserves existing node choices");
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { LatencyFirst: false, RecoveryGrace: true, Enabled.Length: 1, Custom.Length: 1 },
+        "legacy JSON with no recovery preference enables it without altering nodes or route policy");
     EasyTierPeerCatalog.Save(saved, new([custom], [custom], LatencyFirst: true));
     Check(EasyTierPeerCatalog.Load(saved, legacy) is { LatencyFirst: true, Enabled.Length: 1, Custom.Length: 1 },
         "opt-in latency-first routing survives normalization and reload without changing node choices");
@@ -100,7 +101,13 @@ try
     Check(!EasyTierPeerCatalog.Load(saved, legacy).LatencyFirst, "latency-first can be switched off again");
     EasyTierPeerCatalog.Save(saved, new([custom], [custom], RecoveryGrace: true));
     Check(EasyTierPeerCatalog.Load(saved, legacy) is { RecoveryGrace: true, LatencyFirst: false, Enabled.Length: 1, Custom.Length: 1 },
-        "opt-in recovery grace round-trips independently of route preference and node choices");
+        "explicitly enabled grace round-trips independently of route preference and node choices");
+    EasyTierPeerCatalog.Save(saved, new([custom], [custom], LatencyFirst: true, RecoveryGrace: false));
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { RecoveryGrace: false, LatencyFirst: true, Enabled.Length: 1, Custom.Length: 1 },
+        "a saved recovery opt-out remains off with custom nodes and latency-first enabled");
+    File.WriteAllText(saved, """{"Enabled":[],"Custom":["tcp://127.0.0.1:29001"],"RecoveryGrace":false}""");
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { RecoveryGrace: false, Enabled.Length: 0, Custom.Length: 1 },
+        "upgrading preserves both an explicit opt-out and a manually emptied node selection");
     File.WriteAllText(saved, "{bad");
     try { EasyTierPeerCatalog.Load(saved, legacy); throw new Exception("corrupt settings unexpectedly ignored"); }
     catch (System.Text.Json.JsonException) { Console.WriteLine("PASS reports malformed saved settings instead of silently connecting elsewhere"); }

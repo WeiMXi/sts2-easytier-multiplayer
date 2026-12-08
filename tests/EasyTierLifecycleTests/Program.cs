@@ -347,6 +347,8 @@ try
 
     var cancelled = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false);
     int cancellingPid = CurrentProcess().Id;
+    Check(EasyTierSession.GetHudEndpoint() is { RecoveryGrace: true },
+        "the actual guest launch passes on-by-default grace into the live session endpoint");
     var guestArgs = CurrentProcess().StartInfo.ArgumentList;
     Check(guestArgs.Count(a => a == "--multi-thread") == 1 && !guestArgs.Contains("--multi-thread-count")
         && guestArgs.Contains("--port-forward") && guestArgs.Contains("--no-tun")
@@ -360,6 +362,17 @@ try
     Check(cancelledCorrectly && EasyTierSession.IsRunning, "cancelled asynchronous startup cannot kill recreated room");
     EasyTierSession.Stop(final);
     Check(!EasyTierSession.IsRunning, "gameloop shutdown leaves no managed process");
+
+    try
+    {
+        EasyTierPeerCatalog.SaveCurrent(new(["tcp://127.0.0.1:2"], [], RecoveryGrace: false));
+        var optedOut = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false);
+        Check(EasyTierSession.GetHudEndpoint() is { RecoveryGrace: false },
+            "a saved opt-out reaches the actual guest session endpoint");
+        EasyTierSession.DisconnectAndStop();
+        try { await optedOut; } catch (OperationCanceledException) { }
+    }
+    finally { File.Delete(EasyTierPeerCatalog.PreferencesPath()); }
 }
 finally
 {
