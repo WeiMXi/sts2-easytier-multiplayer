@@ -15,27 +15,30 @@ try
         "all 16 bundled addresses are distinct supported public inputs");
     Check(EasyTierPeerCatalog.Public.DistinctBy(p => EasyTierPeerCatalog.Key(p.Endpoint)).Count() == 16,
         "no duplicated bundled endpoints");
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "no installed files selects three TCP defaults and the WSS relay");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "no installed files enables no community nodes");
+    Check(EasyTierPeerCatalog.Recommended.SequenceEqual(wanted), "the preset keeps three TCP nodes and one WSS node as suggestions only");
+    File.WriteAllText(legacy, "# shipped no-peer file\n");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "comment-only bootstrap never enables defaults");
     File.WriteAllLines(legacy, ["# old file", "tcp://public.easytier.cn:11010", "tcp://225284.xyz:11010",
         "tcp://easytier.weiai.org.cn:11010", "tcp://et.sumnight.top:11010"]);
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "old unedited stock file upgrades to the current four defaults");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "old unedited stock file does not opt in");
     File.WriteAllLines(legacy, stock012);
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
-        "stock 0.1.12 peers upgrade from Zaozhuang to Shanghai TCP");
-    Check(EasyTierPeerCatalog.Public.Any(p => p.Endpoint == retiredDefault && !p.Default),
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0,
+        "stock 0.1.12 peers do not opt in");
+    Check(EasyTierPeerCatalog.Public.Any(p => p.Endpoint == retiredDefault && !p.Recommended),
         "Zaozhuang remains available but not enabled by default");
     File.WriteAllLines(legacy, stock013To016.Reverse());
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
-        "unedited 0.1.13–0.1.16 stock drops overseas default even if reordered");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0,
+        "reordered 0.1.13–0.1.16 stock does not opt in");
     File.WriteAllLines(legacy, stock017.Reverse());
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "0.1.17 unedited bootstrap migrates to WSS and drops legacy defaults");
-    Check(EasyTierPeerCatalog.Public.Where(p => !p.Default).Select(p => p.Endpoint).Intersect([stock013To016[3], https]).Count() == 2, "both legacy endpoints remain available as opt-in choices");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0, "stock 0.1.17 does not opt in");
+    Check(EasyTierPeerCatalog.Public.Where(p => !p.Recommended).Select(p => p.Endpoint).Intersect([stock013To016[3], https]).Count() == 2, "both legacy endpoints remain available as opt-in choices");
     EasyTierPeerCatalog.Save(saved, new(stock017, []));
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(stock017), "explicit 0.1.17 saved selections are not overwritten");
     File.Delete(saved);
     File.WriteAllLines(legacy, wanted);
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
-        "bundled new defaults are read at startup");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.Length == 0,
+        "old shipped 0.1.18–0.1.27 set does not opt in");
     EasyTierPeerCatalog.Save(saved, new(stock013To016, []));
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(stock013To016),
         "a saved four-node choice stays unchanged even when it matches previous defaults");
@@ -62,7 +65,9 @@ try
         "--no-encryption", "file:///etc/passwd", "wss://a.invalid/path?token=x", "wss://a.invalid/path#frag", "tcp://a.invalid:11010/log",
         "udp://test.invalid:99999", "txt://192.0.2.1", "https://a.invalid\\evil", "https://a.invalid/\na" })
         Check(!EasyTierPeerCatalog.TryEndpoint(unsafeInput, out _), "rejects " + unsafeInput.Replace("\n", "\\n"));
-    Throws(() => EasyTierPeerCatalog.Save(saved, new([], [])), "rejects zero active nodes");
+    EasyTierPeerCatalog.Save(saved, new([], [custom]));
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { Enabled.Length: 0, Custom.Length: 1 },
+        "an explicit opt-out persists without forgetting custom nodes");
     Throws(() => EasyTierPeerCatalog.Save(saved, new(Enumerable.Range(1, 17).Select(p => $"tcp://localhost:{10000 + p}").ToArray(), [])),
         "limits active choices to 16");
     File.WriteAllText(saved, "{bad");

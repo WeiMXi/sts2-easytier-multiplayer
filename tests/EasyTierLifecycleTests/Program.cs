@@ -49,6 +49,23 @@ if (OperatingSystem.IsLinux())
     }
     finally { Directory.Delete(scratch, recursive: true); }
 }
+string peerPath = Path.Combine(AppContext.BaseDirectory, "easytier", "peers.txt");
+string fixturePeers = File.ReadAllText(peerPath);
+try
+{
+    File.WriteAllText(peerPath, "# no peers until opt-in\n");
+    foreach (bool host in new[] { true, false })
+    {
+        bool rejected = false;
+        try { await EasyTierSession.StartAsync(EasyTierRoom.Create(), host); }
+        catch (EasyTierNodesNotConfiguredException) { rejected = true; }
+        Check(rejected && !EasyTierSession.IsRunning, host
+            ? "unconfigured remote host does not launch an EasyTier process"
+            : "unconfigured remote guest does not launch an EasyTier process");
+    }
+}
+finally { File.WriteAllText(peerPath, fixturePeers); }
+
 var connect = new byte[52];
 connect[0] = 0x8f; connect[1] = 0xff; connect[4] = 0x82; connect[5] = 0xff;
 System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(connect.AsSpan(12, 4), 1400);

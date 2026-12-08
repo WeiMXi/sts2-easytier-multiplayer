@@ -1,8 +1,3 @@
-# Initial EasyTier bootstrap endpoints. No credentials.
-# The in-game EasyTier settings list all 16 bundled choices and supports custom peers.
-# Once saved, the in-game settings override this legacy/bootstrap file.
-# Snapshot: https://ruixuan.online/uptime/easytier (2026-12-05)
-tcp://easytier.weiai.org.cn:11010
-tcp://183.230.36.171:11010
-tcp://et1.fuis.top:11010
-wss://et.chinokou.cn
+# No remote peers are enabled by default.
+# Choose community nodes or add self-hosted endpoints in the in-game EasyTier node settings.
+# Existing explicitly saved node choices take precedence.

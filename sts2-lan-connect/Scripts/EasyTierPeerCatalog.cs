@@ -3,9 +3,11 @@ using System.Text.Json;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
+internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Recommended = false);
 
 internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom);
+
+internal sealed class EasyTierNodesNotConfiguredException() : InvalidOperationException("未启用 EasyTier 节点。请先选择信任的节点并保存，然后重试。");
 
 internal static class EasyTierPeerCatalog
 {
@@ -37,7 +39,7 @@ internal static class EasyTierPeerCatalog
     ]);
 
     internal static IReadOnlyList<EasyTierPublicPeer> Public => Catalog;
-    internal static string[] Defaults => Catalog.Where(p => p.Default).Select(p => p.Endpoint).ToArray();
+    internal static string[] Recommended => Catalog.Where(p => p.Recommended).Select(p => p.Endpoint).ToArray();
 
     private static readonly string[] LegacyDefaults =
     [
@@ -118,13 +120,14 @@ internal static class EasyTierPeerCatalog
 
         // The old package used an all-or-nothing peers.txt. Upgrade only the exact stock list.
         // A user's hand-edited list takes priority until they explicitly save settings here.
-        if (!File.Exists(legacyPath)) return new(Defaults, []);
+        if (!File.Exists(legacyPath)) return new([], []);
         string[] legacy = ValidEndpoints(ReadSmall(legacyPath).Split('\n')
             .Select(line => line.Trim()).Where(line => line.Length != 0 && !line.StartsWith('#')));
         var legacyKeys = legacy.Select(Key).ToHashSet(StringComparer.Ordinal);
         if (legacyKeys.SetEquals(LegacyDefaults.Select(Key)) || legacyKeys.SetEquals(Stock012.Select(Key))
-            || legacyKeys.SetEquals(Stock013To016.Select(Key)) || legacyKeys.SetEquals(Stock017.Select(Key)))
-            return new(Defaults, []);
+            || legacyKeys.SetEquals(Stock013To016.Select(Key)) || legacyKeys.SetEquals(Stock017.Select(Key))
+            || legacyKeys.SetEquals(Recommended.Select(Key)))
+            return new([], []);
         return Validate(new(legacy, UnknownNodes(legacy)));
     }
 
@@ -154,8 +157,8 @@ internal static class EasyTierPeerCatalog
         if (selection.Enabled is null || selection.Custom is null)
             throw new InvalidOperationException("节点设置文件不完整。");
         string[] enabled = ValidEndpoints(selection.Enabled);
-        if (enabled.Length is 0 or > MaxEnabled)
-            throw new InvalidOperationException($"请启用 1 至 {MaxEnabled} 个节点。");
+        if (enabled.Length > MaxEnabled)
+            throw new InvalidOperationException($"最多可启用 {MaxEnabled} 个节点。");
         string[] custom = UnknownNodes(ValidEndpoints(selection.Custom).Concat(enabled));
         if (custom.Length > MaxCustom)
             throw new InvalidOperationException($"最多可保存 {MaxCustom} 个自定义节点。");

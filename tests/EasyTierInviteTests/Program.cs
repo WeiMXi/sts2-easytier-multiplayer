@@ -86,3 +86,28 @@ Assert(!EasyTierDiscoveryWire.TryReadReply(discoveryReply, false, true, host, ho
        && !EasyTierDiscoveryWire.TryReadReply(discoveryReply, true, true, host, host, discoveryNonce, 100, 100, out _)
        && !EasyTierDiscoveryWire.TryReadReply(discoveryReply + " ", true, true, host, host, discoveryNonce, 10, 100, out _),
        "screen exit, friendship change, expiration and malformed size prevent autojoin");
+
+{
+    const ulong a = 76561198012345001, b = 76561198012345002, c = 76561198012345003;
+    const string memberMarker = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nonce = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    var gate = new EasyTierDelegatedInvites();
+    bool InLobby(ulong p) => p == b;
+    string packet = EasyTierMemberDiscoveryWire.Request(memberMarker, nonce);
+    Assert(EasyTierMemberDiscoveryWire.TryReadRequest(packet, out var shown, out var requested)
+        && shown == memberMarker && requested == nonce
+        && !EasyTierMemberDiscoveryWire.TryReadRequest(packet + " extra", out _, out _),
+        "C selects B using an opaque member marker and independent nonce");
+    string issued = gate.Issue(b, c, 0, InLobby)!;
+    string answer = EasyTierMemberDiscoveryWire.Reply(nonce, a, issued);
+    Assert(EasyTierMemberDiscoveryWire.TryReadReply(answer, nonce, b, b, c, out var target, out var claim)
+        && target == a && claim == issued && answer.Length < EasyTierInviteWire.MaxPacket
+        && !answer.Contains(roomCodeFixture), "B returns A's one-recipient ticket, not the room code");
+    Assert(!EasyTierMemberDiscoveryWire.TryReadReply(answer, nonce, b, a, c, out _, out _)
+        && !EasyTierMemberDiscoveryWire.TryReadReply(answer, memberMarker, b, b, c, out _, out _)
+        && !EasyTierMemberDiscoveryWire.TryReadReply(EasyTierMemberDiscoveryWire.Reply(nonce, c, issued), nonce, b, b, c, out _, out _),
+        "wrong sender, stale request, and destination that loops to C are rejected");
+    Assert(!gate.MayReply(a, issued, 10, InLobby) && gate.MayReply(c, issued, 10, InLobby),
+        "only C's authenticated Steam identity can redeem B's ticket with A");
+    gate.RevokePeer(b);
+    Assert(!gate.MayReply(c, issued, 11, InLobby), "B leaving revokes the pending join");
+}

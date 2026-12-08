@@ -77,11 +77,13 @@ internal static class JoinFriendScreenPatches
                     Select.Clear();
                     Select.AddItem(!online ? "EasyTier 好友房间（Steam 未在线）" :
                         rooms.Count == 0 ? "暂无可加入的 EasyTier 好友房间" : "选择 EasyTier 好友房间");
-                    foreach (var room in rooms) Select.AddItem(room.Name + (room.Resume ? " · EasyTier 续局" : room.Dread ? " · EasyTier 恐惧" : " · EasyTier"));
+                    foreach (var room in rooms)
+                        Select.AddItem(room.Name + (room.Resume ? " · EasyTier 续局" : room.Dread ? " · EasyTier 恐惧" : " · EasyTier")
+                            + (room.ViaMember ? "（经好友加入）" : ""));
                     int selection = previouslySelected is null ? -1
-                        : rooms.FindIndex(r => r.Host == previouslySelected.Host && r.Marker == previouslySelected.Marker && r.Resume == previouslySelected.Resume);
+                        : rooms.FindIndex(r => r.Host == previouslySelected.Host && r.Marker == previouslySelected.Marker && r.Resume == previouslySelected.Resume && r.ViaMember == previouslySelected.ViaMember);
                     Select.Select(selection + 1);
-                    Select.TooltipText = "这里列出等待玩家的 Steam 好友房间；续局仅在本机已加入过该远程房间时显示。";
+                    Select.TooltipText = "这里列出等待玩家的 Steam 好友房间；续局可从房主或已回房的好友加入，仅显示本机记住的房间。";
                 }
             }
             UpdateButtons();
@@ -101,6 +103,8 @@ internal static class JoinFriendScreenPatches
 
     // Only successful joins are stored locally. Never log or publish credentials.
     internal static void RememberJoinedRoom(EasyTierRoom room) => EasyTierRememberedRooms.RememberGuest(room);
+    internal static EasyTierRoom? FindRememberedRoomViaMember(ulong member, string? marker) =>
+        EasyTierRememberedRooms.Current.Guests.FirstOrDefault(room => EasyTierResumeLobby.MatchesMember(room, member, marker));
     internal static EasyTierRoom? FindRememberedRoom(string? marker) =>
         EasyTierRememberedRooms.Current.Guests.FirstOrDefault(room => EasyTierResumeLobby.Matches(room, marker));
 

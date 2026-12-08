@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.28
+- Community nodes no longer activate by default. The first attempt to play remotely without configured peers opens node settings; local LAN play is unchanged. Explicitly saved choices and custom bootstrap files are preserved.
+- A Steam friend of a current member can discover and join a fresh Standard or Dread lobby, even without a direct friendship with the host. The host authorizes fresh joins.
+- Original save members can discover a resumed lobby through a current Steam friend with the remembered room code. Joins still use the host's EasyTier connection and the original save roster.
+
 ## v0.1.25 — initial public release
 
 - LAN/IP and bundled no-adapter EasyTier, Steam friend discovery and invitations.
