@@ -204,6 +204,11 @@ try
     Check(!recorded.Contains(originalRoom.Name) && !recorded.Contains(originalRoom.Secret) && !recorded.Contains(sensitive),
         "room name, secret and raw input omitted");
     int firstPid = CurrentProcess().Id;
+    var hostArgs = CurrentProcess().StartInfo.ArgumentList;
+    Check(hostArgs.Count(a => a == "--multi-thread") == 1
+        && !hostArgs.Contains("--multi-thread-count")
+        && !hostArgs.Any(a => a.Contains("hole-punch") || a.Contains("p2p")),
+        "real packaged host starts in multithreaded mode with default workers and unchanged NAT/P2P flags");
     var firstService = new FakeGameService { IsConnected = true };
     EasyTierSession.AttachGameService(first, firstService);
     Check(EasyTierSession.GetHudEndpointForService(firstService) is not null, "service attached to live child");
@@ -342,6 +347,11 @@ try
 
     var cancelled = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false);
     int cancellingPid = CurrentProcess().Id;
+    var guestArgs = CurrentProcess().StartInfo.ArgumentList;
+    Check(guestArgs.Count(a => a == "--multi-thread") == 1 && !guestArgs.Contains("--multi-thread-count")
+        && guestArgs.Contains("--port-forward") && guestArgs.Contains("--no-tun")
+        && !guestArgs.Any(a => a.Contains("hole-punch") || a.Contains("p2p")),
+        "real packaged guest starts multithreaded without altering its no-TUN port forward or NAT/P2P flags");
     Check(EasyTierSession.DisconnectAndStop() && !IsAlive(cancellingPid), "startup can be cancelled from menu");
     var final = await EasyTierSession.StartAsync(EasyTierRoom.Create(), host: true);
     bool cancelledCorrectly = false;

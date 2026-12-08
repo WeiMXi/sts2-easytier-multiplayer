@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.37 — private test
+- Launch the bundled EasyTier core with multithreading. Leave the core version, worker-count defaults, NAT traversal, and P2P settings unchanged.
+- Replace the default EdgeOne WSS bootstrap with the existing Shanghai Telecom TCP relay entry. Keep EdgeOne WSS as an option, and retain saved choices and custom lists.
+
 ## v0.1.36 — private test
 - Adopt the steady-state player-profile changes from PR #1: send a reliable refresh every 60 seconds, retain HUD identity for up to 180 seconds, and coalesce immediate guest replies for newly seen players or replacement tokens.
 - Preserve immediate host broadcasts for newly ready identities, local name-cache checks and nickname priority. Clear cached profile/HUD identity on a new LAN service, actual disconnect, or Quick SL rebind.
