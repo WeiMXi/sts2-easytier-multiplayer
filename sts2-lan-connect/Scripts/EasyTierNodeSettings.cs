@@ -50,6 +50,14 @@ internal static class EasyTierNodeSettings
             TooltipText = "默认优先较少跳数。开启后按 EasyTier 的路径延迟估计选路，不保证降低丢包。\n仅在下次新开或加入 EasyTier 房间生效，当前对局和复用原连接的快速 SL 不换路由策略。"
         };
         root.AddChild(latencyFirst);
+        var recoveryGrace = new CheckBox
+        {
+            Text = "对局短时断流时多等一会（实验）",
+            ButtonPressed = selection.RecoveryGrace,
+            TooltipText = "仅延长本机作为成员时正在玩的 EasyTier 对局的 ENet 容错。房主保留原有预算。\n"
+                + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒；下次新建或加入房间生效。"
+        };
+        root.AddChild(recoveryGrace);
         var scroll = new ScrollContainer
         {
             FollowFocus = true,
@@ -197,7 +205,7 @@ internal static class EasyTierNodeSettings
             {
                 string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
-                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed));
+                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed, recoveryGrace.ButtonPressed));
                 dialog.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

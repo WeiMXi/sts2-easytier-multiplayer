@@ -115,6 +115,7 @@ internal static class EasyTierSession
                 {
                     if (!ReferenceEquals(lease, _lease) || !ReferenceEquals(service, _hudService)) return;
                     string reasonName = reason.GetReason().ToString();
+                    EasyTierRunRecovery.ReportServiceDisconnected(service);
                     EasyTierDiagnostics.Disconnected(lease.Diagnostic, reasonName, reason.SelfInitiated);
                     if (!lease.Host) lease.Progress?.NoteNativeFailure(reasonName);
                     if (!_stopping && _quickHold is { Detached: false } hold && ReferenceEquals(hold.Lease, lease)
@@ -283,6 +284,14 @@ internal static class EasyTierSession
                 _process is not null && !_process.HasExited ? _hudEndpoint : null;
     }
 
+    internal static EasyTierHudEndpoint? GetRecoveryEndpointForService(INetGameService service)
+    {
+        lock (Gate)
+            return ReferenceEquals(service, _hudService) && _process is { HasExited: false } && !_stopping
+                && !(_quickHold is { } hold && ReferenceEquals(service, hold.Service)
+                    && !hold.Expired(Environment.TickCount64)) ? _hudEndpoint : null;
+    }
+
     internal static EasyTierRoom? GetRoomForService(INetGameService service, bool host)
     {
         lock (Gate)
@@ -361,7 +370,7 @@ internal static class EasyTierSession
                 if (!child.Start()) throw new InvalidOperationException("未能启动 EasyTier。");
                 _process = child;
                 _lease = lease;
-                _hudEndpoint = new EasyTierHudEndpoint(rpcPort, cli, token, hostname, steamId, configuredPeers.Length, selection.LatencyFirst);
+                _hudEndpoint = new EasyTierHudEndpoint(rpcPort, cli, token, hostname, steamId, configuredPeers.Length, selection.LatencyFirst, selection.RecoveryGrace);
                 _hudService = null;
                 EasyTierDiagnostics.Attach(lease.Diagnostic, _hudEndpoint);
                 child.BeginOutputReadLine();
