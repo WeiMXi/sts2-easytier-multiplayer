@@ -70,7 +70,7 @@ namespace Sts2LanConnect.Scripts
 {
     internal static class EasyTierRunRecovery
     {
-        internal static void ReportServiceDisconnected(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service) { }
+        internal static void ReportServiceDisconnected(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service, MegaCrit.Sts2.Core.Entities.Multiplayer.NetErrorInfo reason) { }
     }
 
     internal static class LanQuickReloadProgress

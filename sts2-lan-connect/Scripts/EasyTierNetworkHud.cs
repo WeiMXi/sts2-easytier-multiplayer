@@ -29,6 +29,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private PanelContainer _panel = null!;
     private Label _status = null!;
     private Label _recovery = null!;
+    private Button _cancelRecovery = null!;
+    private HBoxContainer _dockButtons = null!;
     private Label _hostQuality = null!;
     private Label _footer = null!;
     private ScrollContainer _scroll = null!;
@@ -70,6 +72,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _dock.AnchorRight = 1;
 
         var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _dockButtons = row;
         _toggle = Action("网络 · F9", Toggle);
         _invite = Action("邀请好友", EasyTierUi.ShowSteamFriends);
         _invite.Visible = false;
@@ -82,6 +85,12 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _recovery.MouseFilter = Control.MouseFilterEnum.Ignore;
         _recovery.Visible = false;
         _dock.AddChild(_recovery);
+        _cancelRecovery = Action("取消重连并离开对局", () => EasyTierRunRecovery.CancelGuestRecovery(_source));
+        _cancelRecovery.FocusMode = Control.FocusModeEnum.None;
+        _cancelRecovery.TooltipText = "结束这次等待，以原版退出流程离开当前对局。";
+        _cancelRecovery.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+        _cancelRecovery.Visible = false;
+        _dock.AddChild(_cancelRecovery);
 
         _panel = new PanelContainer { Visible = false };
         _panel.AddThemeStyleboxOverride("panel", Box(Surface, new Color("#3e646c"), 12, 12));
@@ -147,9 +156,20 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             _untilState = 0.25;
             endpoint = EasyTierSession.GetHudEndpoint();
-            var notice = endpoint is null ? null : EasyTierRunRecovery.Notice;
+            var notice = endpoint is null ? EasyTierRunRecovery.TerminalNotice : EasyTierRunRecovery.Notice;
+            bool show = endpoint is not null || notice is not null;
+            if (_root.Visible != show) _root.Visible = show;
+            if (_dockButtons.Visible != (endpoint is not null)) _dockButtons.Visible = endpoint is not null;
             if (_recovery.Visible != (notice is not null)) _recovery.Visible = notice is not null;
             if (notice is not null && _recovery.Text != notice) _recovery.Text = notice;
+            long? cancelIn = endpoint is not null ? EasyTierRunRecovery.SecondsUntilCancel : null;
+            if (_cancelRecovery.Visible != cancelIn.HasValue) _cancelRecovery.Visible = cancelIn.HasValue;
+            if (cancelIn is long seconds)
+            {
+                string title = seconds > 0 ? $"取消重连（{seconds} 秒后可用）" : "取消重连并离开对局";
+                if (_cancelRecovery.Text != title) _cancelRecovery.Text = title;
+                if (_cancelRecovery.Disabled != (seconds > 0)) _cancelRecovery.Disabled = seconds > 0;
+            }
         }
         if (!ReferenceEquals(_source, endpoint))
         {
@@ -159,7 +179,6 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _stale = false;
             _readFailureHint = null;
             _poll.Reset();
-            _root.Visible = endpoint is not null;
             _untilQuality = _untilDockPaint = 0;
             // Never show another room's cached controls after changing the connection.
             for (int i = 0; i < _views.Length; i++) ClearView(i);
