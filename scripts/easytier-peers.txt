@@ -3,4 +3,3 @@
 tcp://easytier.weiai.org.cn:11010
 tcp://183.230.36.171:11010
 tcp://et1.fuis.top:11010
-wss://et.chinokou.cn
