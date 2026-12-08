@@ -1,7 +1,7 @@
 <Project Sdk="Godot.NET.Sdk">
   <PropertyGroup>
     <AssemblyName>sts2_lan_connect</AssemblyName>
-    <Version>0.1.38</Version>
+    <Version>0.1.39</Version>
     <TargetFramework>net9.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <ImplicitUsings>enable</ImplicitUsings>

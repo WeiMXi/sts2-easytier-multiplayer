@@ -115,7 +115,7 @@ internal static class EasyTierSession
                 {
                     if (!ReferenceEquals(lease, _lease) || !ReferenceEquals(service, _hudService)) return;
                     string reasonName = reason.GetReason().ToString();
-                    EasyTierRunRecovery.ReportServiceDisconnected(service);
+                    EasyTierRunRecovery.ReportServiceDisconnected(service, reason);
                     EasyTierDiagnostics.Disconnected(lease.Diagnostic, reasonName, reason.SelfInitiated);
                     if (!lease.Host) lease.Progress?.NoteNativeFailure(reasonName);
                     if (!_stopping && _quickHold is { Detached: false } hold && ReferenceEquals(hold.Lease, lease)
@@ -476,6 +476,22 @@ internal static class EasyTierSession
         lock (Gate)
             if (ReferenceEquals(_lease, lease))
                 StopCore();
+    }
+
+    internal static bool CancelGuestRecovery(INetGameService expectedService, EasyTierHudEndpoint expectedEndpoint)
+    {
+        Lease lease;
+        lock (Gate)
+        {
+            if (_lease is not { Host: false } current || !expectedEndpoint.RecoveryGrace ||
+                !ReferenceEquals(expectedService, _hudService) ||
+                !ReferenceEquals(expectedEndpoint, GetRecoveryEndpointForService(expectedService)) ||
+                !expectedService.IsConnected) return false;
+            lease = current;
+            _stopping = true; // fence the short window before native Quit enters our existing cleanup path
+            EasyTierDiagnostics.Note(lease.Diagnostic, "game.recovery.cancelled_by_guest");
+        }
+        return DisconnectAndStop(lease);
     }
 
     internal static bool DisconnectAndStop(Lease? expected = null)
