@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.1.34
+- Incorporate parts of [horseman314159's stability contribution (PR #1)](https://github.com/WeiMXi/sts2-easytier-multiplayer/pull/1): atomic settings writes, better UDP forwarding error handling, read-only listener detection with address checks, consistent EasyTier process encoding and environment, and reduced leaf-node scanning. Refresh the host profile immediately when a new ready identity replaces an old one.
+- Retain the four default bootstrap nodes, 2-second detailed HUD refresh, original NAT traversal defaults, and partial HUD snapshots. Do not change the EasyTier binary or nickname cadence pending live testing.
+- Includes the tested 16-player expansion, room layouts and the resume, discovery and HUD improvements from v0.1.30 through v0.1.33.
+
+## v0.1.33 — private test
+- Raise the LAN/EasyTier room ceiling to 16, including the host. This is a new multiplayer wire format; every client and host must run the same version.
+- Reflow big groups in rest sites and shops, and add safe relic layouts for larger treasure rooms, without changing the native small-room layouts.
+- Use the installed game’s native enemy HP, block and power scaling with the actual large-party roster, without stacking custom multipliers or changing profiles.
+
+## v0.1.32 — private test
+- Do not use the requesting Steam friend's visible in-game presence to authorize an otherwise valid EasyTier room request. Keep the existing live-room, verified friend, and join-token checks.
+- Show categorized local EasyTier reader errors in F9; the error does not by itself mean the game disconnected.
+
+## v0.1.31 — private test
+- Show EasyTier friend rooms alongside native room controls in the middle of the join screen, with EasyTier markers and distinct resume labels. Hide unused placeholder text in remote Dread lobbies.
+- Show opening and joining stages; allow one bounded, cancellable extension while looking for a host route. Never replay a failed version or original-roster handshake.
+- Add timestamped, credential-free connection, disconnect and combat-action diagnostics. These events can be correlated but do not prove the cause of a disconnect.
+- Share known EasyTier names through the same game display-name API queried by DamageMeter; do not replace game, save, or Steam IDs.
+- Add an opt-in latency-first EasyTier route preference for new sessions, off by default. The game still uses ENet/UDP and does not use EasyTier's TCP-only KCP proxy.
+
+## v0.1.30 — private test
+- Decouple LAN and EasyTier continue buttons from the original Steam button. This preserves the game's original save/roster validation and avoids a Steam-ID mismatch locking all three buttons for a LAN save.
+
 ## v0.1.29
 - Restores the original four default community nodes for out-of-the-box remote play; preserves explicit preferences, including all nodes disabled.
 - Keeps friend-of-member discovery for fresh lobbies and original-save resumes.

@@ -72,5 +72,6 @@ namespace Sts2LanConnect.Scripts
     {
         internal static bool IsGuestReconnecting(EasyTierRoom room) => false;
         internal static void NoteGuestRoute(EasyTierRoom room, bool localReady, bool enteringHandshake) { }
+        internal static void NoteGuestRoster(EasyTierRoom room) { }
     }
 }

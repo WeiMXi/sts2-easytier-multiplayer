@@ -10,5 +10,6 @@
     <Compile Include="../../sts2-lan-connect/Scripts/LanPlayerDisplayName.cs" Link="LanPlayerDisplayName.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/LanPlayerProfileRegistry.cs" Link="LanPlayerProfileRegistry.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/LanServiceSelection.cs" Link="LanServiceSelection.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanReadyPeerTracker.cs" Link="LanReadyPeerTracker.cs"/>
   </ItemGroup>
 </Project>

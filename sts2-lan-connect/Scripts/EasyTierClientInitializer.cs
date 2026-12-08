@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -23,19 +24,25 @@ internal sealed class EasyTierClientInitializer(ulong netId, EasyTierSession.Lea
             EasyTierDiagnostics.Note(lease.Diagnostic, "game.connect.begin");
             NetErrorInfo? error = await _original.Connect(netService, cancelToken);
             EasyTierDiagnostics.Note(lease.Diagnostic, error.HasValue ? $"game.connect.failed reason={error.Value.GetReason()}" : "game.connect.ok");
-            if (error.HasValue) EasyTierSession.Stop(lease);
+            if (error.HasValue)
+            {
+                lease.Progress?.NoteNativeFailure(error.Value.GetReason().ToString());
+                EasyTierSession.Stop(lease);
+            }
             else
             {
                 // The ENet initializer returns after the transport ACK. The native
                 // service is not IsConnected until its separate version handshake wins.
                 EasyTierSession.EnsureCurrent(lease);
+                lease.Progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestVersion);
                 EasyTierDiagnostics.Note(lease.Diagnostic, "game.transport.ready");
             }
             return error;
         }
         catch (System.Exception ex)
         {
-            EasyTierDiagnostics.Note(lease.Diagnostic, ex is System.OperationCanceledException ? "game.connect.cancelled" : "game.connect.exception");
+            if (ex is OperationCanceledException) lease.Progress?.FinishCancelled();
+            EasyTierDiagnostics.Note(lease.Diagnostic, ex is OperationCanceledException ? "game.connect.cancelled" : "game.connect.exception");
             EasyTierSession.DisconnectAndStop(lease);
             throw;
         }

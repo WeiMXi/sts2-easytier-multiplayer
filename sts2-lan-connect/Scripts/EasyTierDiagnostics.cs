@@ -39,6 +39,54 @@ internal static class EasyTierDiagnostics
         internal long LastSnapshot = -3000;
         internal readonly QualityWindow Quality = new();
         internal long LastQualityRouteSnapshot = -30_000;
+        internal int LastRelayCount = -1;
+        internal int LastHostHops = -1;
+        internal int CombatRound = -1;
+        internal LastQualitySample? RecentQuality;
+    }
+
+    internal sealed record LastQualitySample(long At, int Players, int Rtt, int LossBp);
+
+    internal static bool HasConnectedRelay(Attempt? attempt) =>
+        attempt is not null && Volatile.Read(ref attempt.LastRelayCount) > 0;
+
+    internal static void Disconnected(Attempt? attempt, string reason, bool selfInitiated)
+    {
+        if (attempt is null) return;
+        var last = Volatile.Read(ref attempt.RecentQuality);
+        Note(attempt, $"game.service.disconnected reason={reason} self={selfInitiated} combat_round={Volatile.Read(ref attempt.CombatRound)}"
+            + $" last_relays={Volatile.Read(ref attempt.LastRelayCount)} last_host_hops={Volatile.Read(ref attempt.LastHostHops)}"
+            + $" sample_age_ms={(last is null ? -1 : attempt.Age.ElapsedMilliseconds - last.At)}"
+            + $" sampled_players={last?.Players ?? -1} sampled_max_rtt_ms={last?.Rtt ?? -1} sampled_max_loss_bp={last?.LossBp ?? -1}");
+    }
+
+    internal static void CombatPhase(string label, int round)
+    {
+        if (Volatile.Read(ref _active) is not { } attempt) return;
+        // A boundary provides context for later action cancellation/disconnect without including models, IDs or game text.
+        if (Interlocked.Exchange(ref attempt.CombatRound, round) != round)
+            Note(attempt, $"game.combat.{label} round={round}");
+    }
+
+    internal static int CombatCancellationIndex(string message)
+    {
+        if (!message.StartsWith("GameAction PlayCardAction ", StringComparison.Ordinal)
+            || !message.Contains(" finished execution, but was in state Canceled!", StringComparison.Ordinal))
+            return -1;
+        const string marker = " index: ";
+        int at = message.IndexOf(marker, StringComparison.Ordinal);
+        if (at < 0) return -1;
+        var rest = message.AsSpan(at + marker.Length);
+        int len = rest.IndexOf(' ');
+        return len is > 0 and <= 9 && int.TryParse(rest[..len], out int n) && n >= 0 ? n : -1;
+    }
+
+    internal static void NativeCombatAction(string message, int frame)
+    {
+        if (Volatile.Read(ref _active) is not { } attempt) return;
+        int sequence = CombatCancellationIndex(message);
+        if (sequence >= 0)
+            Note(attempt, $"game.combat.action_cancelled type=play_card sequence={sequence} frame={frame} round={Volatile.Read(ref attempt.CombatRound)}");
     }
 
     internal static Attempt Begin(bool host)
@@ -153,6 +201,15 @@ internal static class EasyTierDiagnostics
         if (_path is null || Volatile.Read(ref _active) is not { } a || !ReferenceEquals(a.Endpoint, endpoint))
             return;
         var now = a.Age.ElapsedMilliseconds;
+        if (players > 0)
+        {
+            int recentRtt = rtt is double ms && double.IsFinite(ms) && ms > 0 && ms <= 60000
+                ? (int)Math.Round(ms) : -1;
+            int recentLoss = loss is double fraction && double.IsFinite(fraction) && fraction >= 0 && fraction <= 1
+                ? (int)Math.Round(fraction * 10000) : -1;
+            if (recentRtt >= 0 || recentLoss >= 0)
+                Volatile.Write(ref a.RecentQuality, new LastQualitySample(now, players, recentRtt, recentLoss));
+        }
         if (a.Quality.Add(now, players, rtt, loss) is not { } row) return;
         Note(a, $"game.quality players={row.Players} observations={row.Observations} min_rtt_ms={row.MinRtt} max_rtt_ms={row.MaxRtt} max_loss_bp={row.MaxLossBp}");
         if (row.MaxRtt >= 250 && now - a.LastQualityRouteSnapshot >= 30_000)
@@ -219,13 +276,21 @@ internal static class EasyTierDiagnostics
                 var links = snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
                 var target = snapshot.Peers.FirstOrDefault(p => !p.Local && p.Ip == EasyTierRoom.HostIp);
                 if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
+                int publicCount = links.Count(p => p.Public);
+                Volatile.Write(ref a.LastRelayCount, publicCount);
+                Volatile.Write(ref a.LastHostHops, target?.Hops ?? -1);
                 string kinds = string.Join(",", links.Select(p => Protocol(p.Tunnel)).Distinct().Order());
                 int directPlayers = snapshot.Peers.Count(p => !p.Local && p.Token is not null && p.Hops == 1);
                 int relayedPlayers = snapshot.Peers.Count(p => !p.Local && p.Token is not null && p.Hops > 1);
                 ulong rx = links.Aggregate(0UL, (sum, p) => sum + (p.RxPackets ?? 0));
                 ulong tx = links.Aggregate(0UL, (sum, p) => sum + (p.TxPackets ?? 0));
                 int rtt = target?.LinkMs is double ms && ms >= 0 && ms <= 60000 ? (int)Math.Round(ms) : -1;
-                Note(a, $"easy.snapshot peers={snapshot.Peers.Count} relays={snapshot.Peers.Count(p => p.Public)} direct_links={links.Length} links={kinds} direct_players={directPlayers} relayed_players={relayedPlayers} host_hops={target?.Hops ?? -1} host_link_rtt_ms={rtt} link_rx_packets={rx} link_tx_packets={tx}");
+                Note(a, $"easy.snapshot peers={snapshot.Peers.Count} relays={snapshot.Peers.Count(p => p.Public)} direct_links={links.Length} links={kinds} direct_players={directPlayers} relayed_players={relayedPlayers} host_hops={target?.Hops ?? -1} host_link_rtt_ms={rtt} link_rx_packets={rx} link_tx_packets={tx} overview={snapshot.OverviewIssue} detail={snapshot.DetailIssue}");
+            }
+            catch (EasyTierHudReadException e)
+            {
+                if (ReferenceEquals(Volatile.Read(ref _active), a))
+                    Note(a, $"easy.snapshot.unavailable overview={e.Overview} detail={e.Detail}");
             }
             catch
             {
