@@ -6,13 +6,13 @@ for project in EasyTierHudTests EasyTierInviteTests EasyTierPeerCatalogTests Lan
 done
 if [[ -n "${1:-}" ]]; then
     data="$(cd "$1" && pwd)"
-    for project in EasyTierInviteGameWireTests LanPlayerProfileGameWireTests; do
+    for project in EasyTierInviteGameWireTests LanPlayerProfileGameWireTests LanLargeRoomScalingTests; do
         dotnet build "tests/$project" -c Release "-p:Sts2DataDir=$data"
         dotnet "tests/$project/bin/Release/net9.0/$project.dll" "$data"
     done
     if [[ -n "${2:-}" ]]; then
         mod="$(realpath "$2")"
-        for project in LanExpandedLobbyTests LanQuickReloadTests LanCombatLogTests; do
+        for project in LanExpandedLobbyTests LanQuickReloadTests LanCombatLogTests EasyTierPlayerNameBridgeTests; do
             dotnet build "tests/$project" -c Release "-p:Sts2DataDir=$data"
             dotnet "tests/$project/bin/Release/net9.0/$project.dll" "$data" "$mod"
         done

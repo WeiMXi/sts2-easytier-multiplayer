@@ -2,6 +2,10 @@ using System;
 using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Platform.Steam;
+using MegaCrit.Sts2.Core.Saves.Managers;
+using Steamworks;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
@@ -20,6 +24,61 @@ internal static class MultiplayerSubmenuPatches
     private static readonly FieldInfo? HostButtonField = typeof(NMultiplayerSubmenu).GetField("_hostButton", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? LoadButtonField = typeof(NMultiplayerSubmenu).GetField("_loadButton", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? StackField = typeof(NSubmenu).GetField("_stack", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    private static readonly FieldInfo? RunSaveManagerField = typeof(SaveManager).GetField(
+        "_runSaveManager", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    internal static void InstallNativeLoadGuard()
+    {
+        try
+        {
+            var startLoad = AccessTools.Method(typeof(NMultiplayerSubmenu), "StartLoad", new[] { typeof(NButton) });
+            if (RunSaveManagerField is null || startLoad is null) return;
+            new Harmony("sts2_lan_connect.native_load_guard").Patch(startLoad,
+                prefix: new HarmonyMethod(typeof(MultiplayerSubmenuPatches), nameof(GuideWrongSteamLoad)));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"sts2_lan_connect native load hint unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    // Native Steam load validates a Steam ID. LAN/ENet saves instead use the
+    // reserved local host ID, independent of the number of original guests.
+    internal static bool IsLanRosterForSteamLoad(IEnumerable<ulong> ids, ulong steamLocal)
+    {
+        ulong[] roster = ids.ToArray();
+        return steamLocal > LanConnectConstants.LanHostNetId
+            && roster.Count(p => p == LanConnectConstants.LanHostNetId) == 1
+            && !roster.Contains(steamLocal) && !roster.Contains(0UL)
+            && roster.Distinct().Count() == roster.Length;
+    }
+
+    private static bool GuideWrongSteamLoad()
+    {
+        try
+        {
+            if (!SteamInitializer.Initialized || !SaveManager.Instance.HasMultiplayerRunSave
+                || RunSaveManagerField?.GetValue(SaveManager.Instance) is not RunSaveManager saves)
+                return true;
+            var result = saves.LoadMultiplayerRunSave();
+            if (!result.Success || result.SaveData?.Players is not { } players
+                || !IsLanRosterForSteamLoad(players.Select(p => p.NetId), SteamUser.GetSteamID().m_SteamID))
+                return true;
+            LanConnectPopupUtil.ShowInfo("这是 LAN / EasyTier 多人存档，不适用原版 Steam 读档。请原房主选择「继续远程联机」或「局域网继续」。");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"sts2_lan_connect native load hint failed: {ex.GetType().Name}");
+            return true;
+        }
+    }
+
+    // Basic file presence is independent of the native Steam button. Only the
+    // existing LAN host flow validates the save after the player selects Continue.
+    internal static bool CanUseRemoteSlot(bool active, bool hasSave, bool nativeHostEnabled)
+        => active || hasSave || nativeHostEnabled;
 
     internal static void ScheduleEnsureLanCreateButton(NMultiplayerSubmenu submenu, string source)
     {
@@ -95,7 +154,7 @@ internal static class MultiplayerSubmenuPatches
 
             lanButton.Visible = hostButton.Visible;
             lanButton.SetEnabled(hostButton.IsEnabled);
-            EnsureRemoteButtons(submenu, hostButton, loadButton);
+            EnsureRemoteButtons(submenu, hostButton);
 
             NSubmenuButton? lanContinueButton = FindLanContinueButton(submenu);
             if (lanContinueButton == null)
@@ -115,8 +174,9 @@ internal static class MultiplayerSubmenuPatches
                 parent.MoveChild(lanContinueButton, loadButton.GetIndex() + 1);
             }
 
-            lanContinueButton.Visible = loadButton.Visible;
-            lanContinueButton.SetEnabled(loadButton.IsEnabled);
+            bool hasSave = SaveManager.Instance.HasMultiplayerRunSave;
+            lanContinueButton.Visible = hasSave;
+            lanContinueButton.SetEnabled(hasSave);
         }
         catch (Exception ex)
         {
@@ -124,7 +184,7 @@ internal static class MultiplayerSubmenuPatches
         }
     }
 
-    private static void EnsureRemoteButtons(NMultiplayerSubmenu submenu, NSubmenuButton hostButton, NSubmenuButton loadButton)
+    private static void EnsureRemoteButtons(NMultiplayerSubmenu submenu, NSubmenuButton hostButton)
     {
         Node parent = hostButton.GetParent();
         NSubmenuButton? remote = parent.GetNodeOrNull<NSubmenuButton>("EasyTierHostButton");
@@ -136,14 +196,14 @@ internal static class MultiplayerSubmenuPatches
             {
                 if (!EasyTierSession.IsRunning)
                 {
-                    if (loadButton.Visible) OnLanContinuePressed(submenu, remote: true);
+                    if (SaveManager.Instance.HasMultiplayerRunSave) OnLanContinuePressed(submenu, remote: true);
                     else ChooseRemoteMode(submenu);
                     return;
                 }
 
                 EasyTierSteamInvites.ClearHost();
                 bool stopped = EasyTierSession.DisconnectAndStop();
-                EnsureRemoteButtons(submenu, hostButton, loadButton);
+                EnsureRemoteButtons(submenu, hostButton);
                 if (!stopped)
                     LanConnectPopupUtil.ShowInfo("正在关闭本机的 EasyTier 联机进程。关闭后可重新创建远程房间。");
             }));
@@ -156,7 +216,7 @@ internal static class MultiplayerSubmenuPatches
         // of the native game's list is easy to miss and may be outside the focus/visible area.
         const string runningMetaKey = "sts2_easytier_remote_active";
         bool active = EasyTierSession.IsRunning;
-        bool continuing = loadButton.Visible;
+        bool continuing = SaveManager.Instance.HasMultiplayerRunSave;
         int state = active ? 2 : continuing ? 1 : 0;
         if (!remote.HasMeta(runningMetaKey) || remote.GetMeta(runningMetaKey).AsInt32() != state)
         {
@@ -168,7 +228,7 @@ internal static class MultiplayerSubmenuPatches
                     : "用 EasyTier 创建标准或恐惧房间，通过 Steam 好友列表或房间码加入。";
         }
         remote.Visible = active || hostButton.Visible || continuing;
-        remote.SetEnabled(active || (continuing ? loadButton.IsEnabled : hostButton.IsEnabled));
+        remote.SetEnabled(CanUseRemoteSlot(active, continuing, hostButton.IsEnabled));
     }
 
     private static void ChooseRemoteMode(NMultiplayerSubmenu submenu)

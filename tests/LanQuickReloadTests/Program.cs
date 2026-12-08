@@ -151,6 +151,23 @@ static void Run(Assembly mod, string[] paths)
         && !Full([1, 2, 3], [1, 2, 2]) && !Full([1, 2, 3], [1, 2, 4]),
         "auto-ready host requires exactly the saved roster");
 
+    var loadMenu = mod.GetType("Sts2LanConnect.Scripts.MultiplayerSubmenuPatches", true)!;
+    var guide = loadMenu.GetMethod("IsLanRosterForSteamLoad", s)!;
+    var remoteSlot = loadMenu.GetMethod("CanUseRemoteSlot", s)!;
+    const ulong steamLocal = 76561198000000101UL;
+    ulong[] sixLan = [1, ulong.MaxValue - 11, ulong.MaxValue - 22, 8391164, 8011567, 9051001];
+    bool Guides(ulong[] ids, ulong local) => (bool)guide.Invoke(null, [ids, local])!;
+    bool RemoteEnabled(bool active, bool save, bool host) => (bool)remoteSlot.Invoke(null, [active, save, host])!;
+    Check(Guides(sixLan, steamLocal) && !Guides([steamLocal, steamLocal+1, steamLocal+2], steamLocal)
+        && !Guides([1, steamLocal], steamLocal) && !Guides([1, 1, 2], steamLocal)
+        && !Guides(sixLan, 0), "only a distinct LAN roster, including six players, gets the correct resume instruction");
+    Check(RemoteEnabled(false, true, false) && RemoteEnabled(true, false, false)
+        && !RemoteEnabled(false, false, false), "saved remote run remains clickable when native buttons are disabled");
+    Check(loadMenu.GetField("RunSaveManagerField", s)!.GetValue(null) is FieldInfo
+        && typeof(GameMode).Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMultiplayerSubmenu", true)!
+            .GetMethod("StartLoad", BindingFlags.Instance | BindingFlags.NonPublic) is not null,
+        "native load guard has the actual v0.114.0 load target and save-manager field");
+
     typeof(ModelDb).GetMethod("Init", s, new[] { typeof(Type[]) })!.Invoke(null, new object[] { new[] { typeof(Ironclad) } });
     var id = ModelDb.GetId<Ironclad>();
     var cache = typeof(ModelIdSerializationCache);
@@ -159,9 +176,14 @@ static void Run(Assembly mod, string[] paths)
     cache.GetField("_initialized", s)!.SetValue(null, true);
     typeof(ModelDb).GetMethod("InitIds", s)!.Invoke(null, null);
 
-    foreach (int n in new[] { 2, 9 })
+    var sixteen = Enumerable.Range(1, 16).Select(x => x == 1 ? 1UL : ulong.MaxValue - (ulong)x).ToArray();
+    Check(Full(sixteen, sixteen.Reverse().ToArray()) && !Full(sixteen, sixteen[..^1])
+        && !Full(sixteen, sixteen[..^1].Append(sixteen[0]).ToArray())
+        && !Full(sixteen, sixteen[..^1].Append(666UL).ToArray()),
+        "16 players: Quick SL only starts with every original player, no duplicate or replacement");
+    foreach (int n in new[] { 2, 6, 9, 16 })
     {
-        ulong[] ids = Enumerable.Range(1, n).Select(i => (ulong)i).ToArray();
+        ulong[] ids = sixteen[..n]; // exercise 64-bit peer IDs, not just tiny test integers
         var save = new SerializableRun
         {
             StartTime = 117, SerializableRng = new() { Seed = "ABC123", Rngs = [] },
@@ -212,7 +234,21 @@ static void Run(Assembly mod, string[] paths)
             received.serializableRun.SerializableRng.Seed == "ABC123" &&
             received.serializableRun.Players.Select(p => (p.NetId, p.CurrentHp)).SequenceEqual(ids.Select(i => (i, 21))) &&
             received.playersAlreadyConnected!.Select(p => (p.id, p.isReady)).SequenceEqual(ids.Select(i => (i, i == 1))),
-            $"{n} players: native resume packet preserves full checkpoint roster, readiness and HP");
+            $"{n} players: native resume packet preserves full checkpoint roster, readiness and HP ({writer.BytePosition} bytes)");
+        if (n == 16)
+        {
+            var rejoinPacket = new ClientRejoinResponseMessage { serializableRun = save };
+            var rejoinWriter = new PacketWriter();
+            typeof(PacketWriter).GetProperty("Buffer", fields)!.SetValue(rejoinWriter, new byte[64 * 1024]);
+            rejoinPacket.Serialize(rejoinWriter);
+            var rejoinReader = new PacketReader();
+            rejoinReader.Reset(rejoinWriter.Buffer.AsSpan(0, rejoinWriter.BytePosition).ToArray());
+            var decoded = new ClientRejoinResponseMessage();
+            decoded.Deserialize(rejoinReader);
+            Check(rejoinReader.BitPosition == rejoinWriter.BitPosition
+                && decoded.serializableRun!.Players.Select(p => p.NetId).SequenceEqual(ids),
+                "16 players: native rejoin response preserves full checkpoint roster");
+        }
     }
 
     string directory = Path.Combine(Path.GetTempPath(), "sts2-room-test-" + Guid.NewGuid().ToString("N"));

@@ -19,86 +19,23 @@ internal static class JoinFriendScreenPatches
     private const string RejoinButtonName = "Sts2RejoinLastEasyTierRoom";
     private static EasyTierRoom? LastJoinedRoom => EasyTierRememberedRooms.Current.Guests.FirstOrDefault();
     private static bool _joiningRemote;
-    private static readonly ConditionalWeakTable<NJoinFriendScreen, FriendRoomControls> FriendRoomRows = new();
+    private static readonly ConditionalWeakTable<NJoinFriendScreen, EasyTierFriendRoomBrowser> FriendRoomRows = new();
 
-    private sealed class FriendRoomControls
+    private static bool RoomJoinBusy => _joiningRemote || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
+
+    private static void JoinDiscoveredRoom(NJoinFriendScreen screen, EasyTierSteamInvites.FriendRoom room)
     {
-        internal readonly OptionButton Select = new()
+        if (RoomJoinBusy || !LanExpandedLobby.CheckAvailable()) return;
+        SaveCurrentPlayerName(screen);
+        if (room.Resume)
         {
-            Name = "EasyTierFriendRooms",
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 32),
-            FitToLongestItem = false,
-            ClipText = true
-        };
-        internal readonly Button Join = new()
-        {
-            Name = "EasyTierJoinFriendRoom", Text = "加入好友房间", CustomMinimumSize = new Vector2(0, 32)
-        };
-        private List<EasyTierSteamInvites.FriendRoom> _rooms = new();
-        private long _refreshAt;
-        private bool? _wasSteamOnline;
-
-        internal FriendRoomControls(NJoinFriendScreen screen, VBoxContainer container)
-        {
-            container.AddChild(new Label { Text = "EasyTier 好友房间" });
-            container.AddChild(Select);
-            container.AddChild(Join);
-            Select.ItemSelected += _ => UpdateButtons();
-            Join.Pressed += () =>
-            {
-                if (Join.Disabled || !LanExpandedLobby.CheckAvailable() || SelectedRoom() is not { } room) return;
-                SaveCurrentPlayerName(screen);
-                if (room.Resume)
-                {
-                    if (EasyTierSteamInvites.ResolveFriendResume(room) is { } known)
-                        TaskHelper.RunSafely(JoinRemoteAsync(screen, null, null, known));
-                    else
-                        LanConnectPopupUtil.ShowInfo("该好友续局已变化或关闭，请重新选择。");
-                }
-                else EasyTierSteamInvites.JoinFriendRoom(screen, room);
-                UpdateButtons();
-            };
+            if (EasyTierSteamInvites.ResolveFriendResume(room) is { } known)
+                TaskHelper.RunSafely(JoinRemoteAsync(screen, null, null, known));
+            else
+                LanConnectPopupUtil.ShowInfo("该好友续局已变化或关闭，请重新选择。");
         }
-
-        internal void Refresh()
-        {
-            long now = System.Environment.TickCount64;
-            if (now >= _refreshAt)
-            {
-                _refreshAt = now + 1000;
-                bool online = EasyTierSteamInvites.SteamAvailable;
-                var rooms = EasyTierSteamInvites.GetFriendRooms();
-                if (_wasSteamOnline != online || !_rooms.SequenceEqual(rooms))
-                {
-                    _wasSteamOnline = online;
-                    var previouslySelected = SelectedRoom();
-                    _rooms = rooms;
-                    Select.Clear();
-                    Select.AddItem(!online ? "EasyTier 好友房间（Steam 未在线）" :
-                        rooms.Count == 0 ? "暂无可加入的 EasyTier 好友房间" : "选择 EasyTier 好友房间");
-                    foreach (var room in rooms)
-                        Select.AddItem(room.Name + (room.Resume ? " · EasyTier 续局" : room.Dread ? " · EasyTier 恐惧" : " · EasyTier")
-                            + (room.ViaMember ? "（经好友加入）" : ""));
-                    int selection = previouslySelected is null ? -1
-                        : rooms.FindIndex(r => r.Host == previouslySelected.Host && r.Marker == previouslySelected.Marker && r.Resume == previouslySelected.Resume && r.ViaMember == previouslySelected.ViaMember);
-                    Select.Select(selection + 1);
-                    Select.TooltipText = "这里列出等待玩家的 Steam 好友房间；续局可从房主或已回房的好友加入，仅显示本机记住的房间。";
-                }
-            }
-            UpdateButtons();
-        }
-
-        private EasyTierSteamInvites.FriendRoom? SelectedRoom()
-            => Select.Selected > 0 && Select.Selected <= _rooms.Count ? _rooms[Select.Selected - 1] : null;
-
-        private void UpdateButtons()
-        {
-            bool busy = _joiningRemote || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
-            Select.Disabled = busy || _rooms.Count == 0;
-            Join.Disabled = busy || SelectedRoom() is null;
-            Join.Text = EasyTierSteamInvites.IsBusy ? "连接中…" : "加入好友房间";
-        }
+        else EasyTierSteamInvites.JoinFriendRoom(screen, room);
+        if (FriendRoomRows.TryGetValue(screen, out var browser)) browser.Refresh(RoomJoinBusy);
     }
 
     // Only successful joins are stored locally. Never log or publish credentials.
@@ -119,7 +56,7 @@ internal static class JoinFriendScreenPatches
             RefreshStoredEndpoint(screen);
             RefreshStoredPlayerName(screen);
             if (screen.IsVisibleInTree() && FriendRoomRows.TryGetValue(screen, out var discovery))
-                discovery.Refresh();
+                discovery.Refresh(RoomJoinBusy);
             if (FindJoinContainer(screen)?.GetNodeOrNull<Button>(RejoinButtonName) is { } recent)
             {
                 recent.Visible = LastJoinedRoom is not null;
@@ -258,12 +195,15 @@ internal static class JoinFriendScreenPatches
             CustomMinimumSize = new Vector2(0, 32),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
-        Button remoteJoin = new() { Text = "用房间码加入", CustomMinimumSize = new Vector2(0, 32) };
+        Button remoteJoin = new()
+        {
+            Text = "用房间码加入",
+            TooltipText = "直接通过 EasyTier 连接，不需要切换 Steam 隐身状态。请向房主私下索取房间码。",
+            CustomMinimumSize = new Vector2(0, 32)
+        };
         remoteJoin.Pressed += () => TaskHelper.RunSafely(JoinRemoteAsync(screen, roomCode, remoteJoin));
         roomCode.TextSubmitted += _ => TaskHelper.RunSafely(JoinRemoteAsync(screen, roomCode, remoteJoin));
         container.AddThemeConstantOverride("separation", 7);
-        FriendRoomRows.Add(screen, new FriendRoomControls(screen, container));
-        container.AddChild(new HSeparator());
         container.AddChild(new Label { Text = "远程房间码" });
         container.AddChild(roomCode);
         container.AddChild(remoteJoin);
@@ -283,7 +223,7 @@ internal static class JoinFriendScreenPatches
 
         sidebar.AddChild(container);
         EasyTierOverlayFont.Apply(sidebar);
-        // Existing Steam rows remain all the way inside the game's native panel.
+        // Only the manual room code, direct LAN and nickname fields go in the sidebar.
         screen.AddChild(sidebar);
         screen.MoveChild(sidebar, nativePanel.GetIndex() + 1);
         var narrowButton = new Button
@@ -296,6 +236,8 @@ internal static class JoinFriendScreenPatches
         EasyTierOverlayFont.Apply(narrowButton);
         screen.AddChild(narrowButton);
         screen.MoveChild(narrowButton, sidebar.GetIndex() + 1);
+        FriendRoomRows.Add(screen, new EasyTierFriendRoomBrowser(screen, nativePanel,
+            room => JoinDiscoveredRoom(screen, room)));
         narrowButton.Pressed += () =>
         {
             sidebar.SetMeta("narrow_expanded", !sidebar.Visible);
@@ -402,13 +344,17 @@ internal static class JoinFriendScreenPatches
             || button?.Disabled == true || (knownRoom is null && input is null) || !LanExpandedLobby.CheckAvailable()) return;
         _joiningRemote = true;
         if (button is not null) button.Disabled = true;
+        bool OnJoinScreen() => GodotObject.IsInstanceValid(screen) && screen.IsInsideTree() && screen.IsVisibleInTree();
+        using var progress = quickReload ? null : EasyTierConnectProgress.Begin(false,
+            EasyTierConnectProgress.Stage.GuestLocal, OnJoinScreen);
         EasyTierSession.Lease? lease = null;
         try
         {
             EasyTierRoom room = knownRoom ?? EasyTierRoom.Decode(input!.Text);
             SaveCurrentPlayerName(screen);
-            lease = await EasyTierSession.StartAsync(room, host: false, quickReload: quickReload);
-            if (!GodotObject.IsInstanceValid(screen) || !screen.IsInsideTree() || !screen.IsVisibleInTree())
+            lease = await EasyTierSession.StartAsync(room, host: false, quickReload: quickReload, progress: progress);
+            progress?.Token.ThrowIfCancellationRequested();
+            if (!OnJoinScreen())
             {
                 EasyTierSession.Stop(lease);
                 return;
@@ -417,18 +363,23 @@ internal static class JoinFriendScreenPatches
             // ENet owns the actual peer handshake; room codes are never saved as LAN addresses.
             if (input is not null) input.Text = "";
             EasyTierClientInitializer initializer = new(LanConnectConfig.ClientNetId, lease);
+            progress?.MarkNativeEntry();
             await screen.JoinGameAsync(initializer);
-            if (!GodotObject.IsInstanceValid(screen) || screen.IsVisibleInTree()) EasyTierSession.Stop(lease);
-            else if (EasyTierSession.GetHudGameService() is { IsConnected: true } service
-                && ReferenceEquals(room, EasyTierSession.GetRoomForService(service, host: false)))
-                RememberJoinedRoom(room);
+            bool joined = GodotObject.IsInstanceValid(screen) && !screen.IsVisibleInTree()
+                && EasyTierSession.GetHudGameService() is { IsConnected: true } service
+                && ReferenceEquals(room, EasyTierSession.GetRoomForService(service, host: false));
+            progress?.FinishJoin(joined);
+            if (joined) RememberJoinedRoom(room);
+            else EasyTierSession.Stop(lease);
         }
         catch (OperationCanceledException)
         {
+            progress?.FinishCancelled();
             if (lease is not null) EasyTierSession.DisconnectAndStop(lease);
         }
         catch (Exception ex)
         {
+            progress?.FinishJoin(false);
             if (lease is not null) EasyTierSession.DisconnectAndStop(lease);
             EasyTierUi.ShowFailure(ex);
         }

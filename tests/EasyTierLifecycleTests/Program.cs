@@ -29,6 +29,25 @@ static bool IsAlive(int pid)
     catch (ArgumentException) { return false; }
 }
 
+var startInfo = new ProcessStartInfo();
+startInfo.Environment["ET_TEST"] = "must not leak";
+startInfo.Environment["RUST_LOG"] = "debug";
+startInfo.Environment["KEEP_ENV_TEST"] = "keep";
+EasyTierProcessEnvironment.Clean(startInfo);
+Check(!startInfo.Environment.ContainsKey("ET_TEST") && !startInfo.Environment.ContainsKey("RUST_LOG")
+    && startInfo.Environment["KEEP_ENV_TEST"] == "keep", "child filters EasyTier and Rust overrides only");
+using (var wrong = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
+    System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+{
+    wrong.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("127.0.0.2"), 0));
+    ushort port = (ushort)((System.Net.IPEndPoint)wrong.LocalEndPoint!).Port;
+    Check(!EasyTierSession.UdpListenerExists(port), "wrong loopback alias is not a ready EasyTier forwarder");
+    using var expected = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
+        System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+    expected.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, port));
+    Check(EasyTierSession.UdpListenerExists(port), "correct loopback detects the existing forwarder");
+}
+
 if (OperatingSystem.IsLinux())
 {
     string scratch = Path.Combine(Path.GetTempPath(), "sts2-snapshot-test-" + Guid.NewGuid().ToString("N"));
@@ -46,6 +65,28 @@ if (OperatingSystem.IsLinux())
         await Task.WhenAll(one, two);
         Check(ReferenceEquals(one, EasyTierHudReader.ReadAsync(endpoint))
             && File.ReadAllText(trace) == "xx", "finished snapshot reused without another CLI spawn");
+        string bad = Path.Combine(scratch, "fake-recovering-cli");
+        string permit = Path.Combine(scratch, "ready");
+        await File.WriteAllTextAsync(bad, $$"""
+            #!/bin/sh
+            if [ ! -f '{{permit}}' ]; then exit 1; fi
+            for arg in "$@"; do
+                if [ "$arg" = "-v" ]; then exit 1; fi
+            done
+            printf '%s' '[{"id":"22","hostname":"PublicServer_厦门节点","cost":"p2p"}]'
+            """);
+        File.SetUnixFileMode(bad, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var recovering = new EasyTierHudEndpoint(1, bad, "", "", 0);
+        bool failed = false;
+        try { await EasyTierHudReader.ReadAsync(recovering); }
+        catch (EasyTierHudReadException) { failed = true; }
+        Check(failed, "total CLI failure yields a categorized error");
+        await File.WriteAllTextAsync(permit, "ok");
+        await Task.Delay(500);
+        var partial = await EasyTierHudReader.ReadAsync(recovering);
+        Check(partial.DetailIssue == EasyTierHudIssue.RpcFailed
+            && partial.Peers.Any(p => p.Public && p.Name == "厦门节点"),
+            "a partial UTF-8 snapshot can recover after only the brief failure cooldown");
     }
     finally { Directory.Delete(scratch, recursive: true); }
 }
@@ -98,6 +139,31 @@ Check(EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 3
     && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 0, 6_000, quickReload: true),
     "only quick reload uses the earlier fallback; confirmed missing routes still wait");
 
+Check(EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, true, EasyTierSession.RouteProbe.Missing)
+    && EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, true, EasyTierSession.RouteProbe.OutputInvalid)
+    && !EasyTierSession.ShouldExtendGuestRoute(false, false, true, true, true, EasyTierSession.RouteProbe.Missing)
+    && !EasyTierSession.ShouldExtendGuestRoute(false, true, false, true, true, EasyTierSession.RouteProbe.Missing)
+    && !EasyTierSession.ShouldExtendGuestRoute(true, false, false, true, true, EasyTierSession.RouteProbe.Missing)
+    && !EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, false, EasyTierSession.RouteProbe.Missing)
+    && !EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, true, EasyTierSession.RouteProbe.Found),
+    "only one normal guest route grace period, never for a ready route, host, failed local start or Quick SL");
+using (var op = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Stage.GuestLocal))
+{
+    op.ShowRouteRetry(Environment.TickCount64 + 6000);
+    Check(op.CanCancel && op.Text(Environment.TickCount64).Contains("秒"), "guest route grace exposes countdown and cancellation");
+    op.Cancel();
+    Check(op.Token.IsCancellationRequested && !op.IsVisible(Environment.TickCount64), "cancellation stops and hides route progress");
+}
+using (var op = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Stage.GuestLocal))
+{
+    op.MarkNativeEntry();
+    op.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRoster);
+    op.AdvanceGuest(EasyTierConnectProgress.Stage.GuestVersion);
+    op.FinishJoin(false);
+    Check(op.Current == EasyTierConnectProgress.Stage.GuestRosterFailed && !op.CanCancel,
+        "late transport milestones cannot overwrite roster validation or retry the native join");
+}
+
 string log = Path.Combine(Path.GetTempPath(), "sts2-diag-" + Guid.NewGuid(), EasyTierDiagnostics.FileName);
 EasyTierDiagnostics.Initialize(log);
 const string sensitive = "SYNTHETIC-PRIVATE-DATA";
@@ -126,11 +192,15 @@ try
     EasyTierDiagnostics.CoreLine(first.Diagnostic!, "get txt record: " + sensitive + originalRoom.Encode());
     EasyTierDiagnostics.Native("ENetHost", "Acknowledging handshake for peer with ID " + sensitive);
     EasyTierDiagnostics.Boundary("game.version.begin");
+    EasyTierDiagnostics.CombatPhase("round", 4);
+    EasyTierDiagnostics.NativeCombatAction($"GameAction PlayCardAction card: {sensitive} (99999) index: 133 targetid: {sensitive} finished execution, but was in state Canceled!", 120);
     await EasyTierDiagnostics.FlushAsync();
     string recorded = File.ReadAllText(log);
     Check(recorded.Contains("easy.ready") && recorded.Contains("core.txt.answer") &&
         recorded.Contains("game.enet.host_ack_attempt") && recorded.Contains("game.version.begin"),
         "real process and simulated game phases reach separate diagnostic file");
+    Check(recorded.Contains("game.combat.action_cancelled type=play_card sequence=133 frame=120 round=4"),
+        "combat cancellation records a sequence number and round, not action payload");
     Check(!recorded.Contains(originalRoom.Name) && !recorded.Contains(originalRoom.Secret) && !recorded.Contains(sensitive),
         "room name, secret and raw input omitted");
     int firstPid = CurrentProcess().Id;
@@ -250,6 +320,17 @@ try
     ENetClientConnectionInitializer.Result = null;
     Check(timeoutResult?.GetReason() == NetError.Timeout && !IsAlive(timingOutPid),
         "genuine transport timeout still stops and reaps the real EasyTier child");
+
+    using (var progress = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Stage.GuestLocal))
+    {
+        var pending = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false, progress: progress);
+        progress.Cancel();
+        bool cancelledByProgress = false;
+        try { await pending; }
+        catch (OperationCanceledException) { cancelledByProgress = true; }
+        Check(cancelledByProgress && !EasyTierSession.IsRunning && EasyTierSession.GetHudEndpoint() is null,
+            "progress cancellation aborts a real guest startup and reaps the EasyTier child");
+    }
 
     var cancelled = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false);
     int cancellingPid = CurrentProcess().Id;

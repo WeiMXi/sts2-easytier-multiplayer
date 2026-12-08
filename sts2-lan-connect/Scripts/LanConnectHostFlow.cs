@@ -47,6 +47,7 @@ internal static class LanConnectHostFlow
             return;
         }
         loadingOverlay.Visible = true;
+        using var progress = remote ? EasyTierConnectProgress.Begin(true, EasyTierConnectProgress.Stage.HostLocal) : null;
 
         EasyTierSession.Lease? lease = null;
         try
@@ -55,7 +56,7 @@ internal static class LanConnectHostFlow
             if (room is not null)
             {
                 NSubmenu? from = stack.Peek();
-                lease = await EasyTierSession.StartAsync(room, host: true);
+                lease = await EasyTierSession.StartAsync(room, host: true, progress: progress);
                 if (!GodotObject.IsInstanceValid(stack) || !stack.IsInsideTree()
                     || !ReferenceEquals(stack.Peek(), from))
                 {
@@ -64,6 +65,7 @@ internal static class LanConnectHostFlow
                 }
             }
 
+            progress?.Set(EasyTierConnectProgress.Stage.HostLobby);
             NetHostGameService? netService = TryStartLanHost();
             if (netService == null)
             {
@@ -84,6 +86,8 @@ internal static class LanConnectHostFlow
                 EasyTierSession.EnsureCurrent(lease!);
                 if (stack.Peek() is { } lobbyScreen)
                     EasyTierSteamInvites.BindHost(room, lobbyScreen);
+                progress?.Finish(EasyTierConnectProgress.Stage.HostReady);
+                EasyTierDiagnostics.Note(lease!.Diagnostic, "game.host.lobby_ready");
                 EasyTierUi.ShowRoomCode(room, dread: gameMode == GameMode.Dread);
                 return;
             }
@@ -99,6 +103,7 @@ internal static class LanConnectHostFlow
         catch (Exception ex) when (remote)
         {
             if (lease is not null) EasyTierSession.DisconnectAndStop(lease);
+            progress?.Finish(EasyTierConnectProgress.Stage.HostFailed);
             EasyTierUi.ShowFailure(ex);
         }
         catch
@@ -122,6 +127,8 @@ internal static class LanConnectHostFlow
     {
         if (!LanExpandedLobby.CheckAvailable() || loadingOverlay.Visible) return;
         loadingOverlay.Visible = true;
+        using var progress = remote && !autoReady
+            ? EasyTierConnectProgress.Begin(true, EasyTierConnectProgress.Stage.HostSave) : null;
         EasyTierSession.Lease? lease = null;
         NetHostGameService? netService = null;
         try
@@ -131,7 +138,15 @@ internal static class LanConnectHostFlow
             SerializableRun? run = checkpoint ?? loadResult?.SaveData;
             if (run is null || (loadResult is not null && !loadResult.Success))
             {
+                progress?.Finish(EasyTierConnectProgress.Stage.HostFailed);
                 LanConnectPopupUtil.ShowInfo("没有可继续的 LAN / EasyTier 多人存档。请用原房主和原存档槽；原版 Steam 存档不能用此入口。");
+                return;
+            }
+
+            if (run.Players.Count > LanConnectConstants.DefaultMaxPlayers)
+            {
+                progress?.Finish(EasyTierConnectProgress.Stage.HostFailed);
+                LanConnectPopupUtil.ShowInfo($"此存档有 {run.Players.Count} 人，超过本版支持的 {LanConnectConstants.DefaultMaxPlayers} 人，无法用此入口续局。");
                 return;
             }
 
@@ -140,7 +155,9 @@ internal static class LanConnectHostFlow
             if (room is not null)
             {
                 NSubmenu? from = stack.Peek();
-                lease = await EasyTierSession.StartAsync(room, host: true, quickReload: previousRoom is not null && checkpoint is not null);
+                progress?.Set(EasyTierConnectProgress.Stage.HostLocal);
+                lease = await EasyTierSession.StartAsync(room, host: true,
+                    quickReload: previousRoom is not null && checkpoint is not null, progress: progress);
                 if (!GodotObject.IsInstanceValid(stack) || !stack.IsInsideTree()
                     || !ReferenceEquals(stack.Peek(), from))
                 {
@@ -149,6 +166,7 @@ internal static class LanConnectHostFlow
                 }
             }
 
+            progress?.Set(EasyTierConnectProgress.Stage.HostLobby);
             netService = TryStartLanHost();
             if (netService is null)
             {
@@ -160,6 +178,8 @@ internal static class LanConnectHostFlow
 
             if (room is not null)
             {
+                progress?.Finish(EasyTierConnectProgress.Stage.HostReady);
+                EasyTierDiagnostics.Note(lease?.Diagnostic, "game.host.lobby_ready");
                 EasyTierDiagnostics.Boundary(reusableRoom is not null ? "game.room.host.reused" : "game.room.host.new");
                 EasyTierResumeLobby.RememberHostedRoom(room, run, SaveManager.Instance.CurrentProfileId);
                 if (stack.Peek() is { } loaded)
@@ -186,6 +206,7 @@ internal static class LanConnectHostFlow
         catch (Exception ex)
         {
             if (lease is not null) EasyTierSession.DisconnectAndStop(lease);
+            progress?.Finish(EasyTierConnectProgress.Stage.HostFailed);
             if (netService?.IsConnected == true) netService.Disconnect(NetError.Quit, now: true);
             MegaCrit.Sts2.Core.Logging.Log.Warn($"sts2_lan_connect resume failed: {ex.GetType().Name}");
             LanConnectPopupUtil.ShowInfo("未能打开续局大厅。你的存档仍可从多人菜单继续。");

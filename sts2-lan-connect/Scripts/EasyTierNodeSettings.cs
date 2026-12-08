@@ -43,6 +43,13 @@ internal static class EasyTierNodeSettings
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
 
+        var latencyFirst = new CheckBox
+        {
+            Text = "优先选择低延迟路径（实验）",
+            ButtonPressed = selection.LatencyFirst,
+            TooltipText = "默认优先较少跳数。开启后按 EasyTier 的路径延迟估计选路，不保证降低丢包。\n仅在下次新开或加入 EasyTier 房间生效，当前对局和复用原连接的快速 SL 不换路由策略。"
+        };
+        root.AddChild(latencyFirst);
         var scroll = new ScrollContainer
         {
             FollowFocus = true,
@@ -190,7 +197,7 @@ internal static class EasyTierNodeSettings
             {
                 string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
-                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray()));
+                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed));
                 dialog.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -204,6 +211,6 @@ internal static class EasyTierNodeSettings
         Status(readFailed ? "无法读取原设置；当前未勾选任何节点。点击保存才会替换。" : null);
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(dialog);
-        dialog.PopupCentered(new Vector2I(750, 640));
+        dialog.PopupCentered(new Vector2I(750, 675));
     }
 }

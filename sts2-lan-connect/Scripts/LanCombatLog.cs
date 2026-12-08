@@ -96,6 +96,7 @@ internal static class LanCombatLog
 
         DetachCreatures();
         _combat = combat;
+        EasyTierDiagnostics.CombatPhase("start", combat.RoundNumber);
         Add("战斗开始。");
         ObserveCreatures(combat);
     }
@@ -142,7 +143,10 @@ internal static class LanCombatLog
     private static void OnCombatEnded(MegaCrit.Sts2.Core.Rooms.CombatRoom _)
     {
         if (_combat is { } combat && IsCurrentRun(combat))
+        {
+            EasyTierDiagnostics.CombatPhase("end", -1);
             Add("战斗结束。");
+        }
         DetachCreatures();
     }
 
@@ -185,7 +189,10 @@ internal static class LanCombatLog
 
         _lastSeen = entry;
         if (entry != null && _combat is { } combat && IsCurrentRun(combat))
+        {
+            EasyTierDiagnostics.CombatPhase("round", combat.RoundNumber);
             Capture(combat.RoundNumber, () => Describe(entry));
+        }
     }
 
     private static bool IsCurrentRun(CombatState combat) =>

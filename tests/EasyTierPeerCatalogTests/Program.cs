@@ -72,6 +72,15 @@ try
         "an explicit opt-out persists without forgetting custom nodes");
     Throws(() => EasyTierPeerCatalog.Save(saved, new(Enumerable.Range(1, 17).Select(p => $"tcp://localhost:{10000 + p}").ToArray(), [])),
         "limits active choices to 16");
+    // Old JSON has no optional routing setting; migration must not affect enabled nodes.
+    File.WriteAllText(saved, """{"Enabled":["tcp://127.0.0.1:29001"],"Custom":["tcp://127.0.0.1:29001"]}""");
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { LatencyFirst: false, Enabled.Length: 1, Custom.Length: 1 },
+        "legacy JSON stays on shortest-hop routing and preserves existing node choices");
+    EasyTierPeerCatalog.Save(saved, new([custom], [custom], LatencyFirst: true));
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { LatencyFirst: true, Enabled.Length: 1, Custom.Length: 1 },
+        "opt-in latency-first routing survives normalization and reload without changing node choices");
+    EasyTierPeerCatalog.Save(saved, new([custom], [custom]));
+    Check(!EasyTierPeerCatalog.Load(saved, legacy).LatencyFirst, "latency-first can be switched off again");
     File.WriteAllText(saved, "{bad");
     try { EasyTierPeerCatalog.Load(saved, legacy); throw new Exception("corrupt settings unexpectedly ignored"); }
     catch (System.Text.Json.JsonException) { Console.WriteLine("PASS reports malformed saved settings instead of silently connecting elsewhere"); }

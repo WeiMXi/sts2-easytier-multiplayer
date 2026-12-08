@@ -11,7 +11,7 @@ internal static class LanQuickReloadProgress
     internal enum Stage
     {
         HostNotice, HostRestore, HostWait, HostFailed,
-        GuestWait, GuestOpen, GuestFind, GuestHandshake, GuestReady, GuestFailed
+        GuestWait, GuestOpen, GuestFind, GuestHandshake, GuestRoster, GuestReady, GuestFailed
     }
 
     private sealed class Operation(EasyTierRoom room, bool host, Stage stage, long now)
@@ -69,6 +69,12 @@ internal static class LanQuickReloadProgress
     internal static bool IsGuestReconnecting(EasyTierRoom room) =>
         Matches(room, false) is { Current: Stage.GuestOpen or Stage.GuestFind or Stage.GuestHandshake };
 
+    internal static void NoteGuestRoster(EasyTierRoom room)
+    {
+        if (Matches(room, false) is { Current: Stage.GuestHandshake } state)
+            state.Current = Stage.GuestRoster;
+    }
+
     internal static void NoteGuestReady(EasyTierRoom room)
     {
         if (Matches(room, false) is { Current: not (Stage.GuestReady or Stage.GuestFailed) } state)
@@ -120,8 +126,8 @@ internal static class LanQuickReloadProgress
             string step = state.Current switch
             {
                 Stage.HostNotice => "1/3", Stage.HostRestore => "2/3", Stage.HostWait => "3/3",
-                Stage.GuestWait => "1/4", Stage.GuestOpen => "2/4", Stage.GuestFind => "3/4",
-                Stage.GuestHandshake => "4/4", _ => ""
+                Stage.GuestWait => "1/5", Stage.GuestOpen => "2/5", Stage.GuestFind => "3/5",
+                Stage.GuestHandshake => "4/5", Stage.GuestRoster => "5/5", _ => ""
             };
             string status = step.Length == 0 ? TextFor(state.Current) : step + "  ·  " + TextFor(state.Current);
             if (state.Current is not (Stage.HostWait or Stage.HostFailed or Stage.GuestReady or Stage.GuestFailed))
@@ -144,7 +150,8 @@ internal static class LanQuickReloadProgress
         Stage.GuestWait => "等待房主打开续局大厅…",
         Stage.GuestOpen => "正在启动 EasyTier…",
         Stage.GuestFind => "EasyTier 已启动，正在查找续局房主…",
-        Stage.GuestHandshake => "正在与续局房主握手并读取存档…",
+        Stage.GuestHandshake => "正在与续局房主连接并校验版本…",
+        Stage.GuestRoster => "版本已校验，正在读取续局存档成员…",
         Stage.GuestReady => "已重连并准备。",
         Stage.GuestFailed => "未自动重连，可在多人菜单尝试重进上次房间。",
         _ => ""

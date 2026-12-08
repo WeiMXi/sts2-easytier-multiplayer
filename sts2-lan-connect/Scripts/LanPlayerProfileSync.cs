@@ -30,7 +30,7 @@ internal static class LanPlayerProfileSync
     private static Action<NetErrorInfo>? _onDisconnected;
     private static double _secondsUntilResend;
     private static bool _localProfileDirty = true;
-    private static int _lastReadyPeers;
+    private static readonly LanReadyPeerTracker ReadyPeers = new();
     private static readonly Dictionary<ulong, RemoteProfile> RemoteProfiles = new();
     private readonly record struct RemoteProfile(string Custom, string Persona, ulong SteamId);
 
@@ -42,7 +42,7 @@ internal static class LanPlayerProfileSync
         _registeredService = null;
         _secondsUntilResend = 0d;
         _localProfileDirty = true;
-        _lastReadyPeers = 0;
+        ReadyPeers.Clear();
     }
 
     public static void MarkLocalProfileDirty()
@@ -61,11 +61,9 @@ internal static class LanPlayerProfileSync
         // Stay silent in an empty host lobby, and send at once when a new peer becomes ready.
         if (service is NetHostGameService host)
         {
-            int readyPeers = 0;
             foreach (var peer in host.ConnectedPeers)
-                if (peer.readyForBroadcasting) readyPeers++;
-            if (readyPeers > _lastReadyPeers) _localProfileDirty = true;
-            _lastReadyPeers = readyPeers;
+                if (peer.readyForBroadcasting) ReadyPeers.Add(peer.peerId);
+            if (ReadyPeers.Finish()) _localProfileDirty = true;
         }
 
         if (!_localProfileDirty && _secondsUntilResend > 0d) return;
@@ -74,7 +72,7 @@ internal static class LanPlayerProfileSync
         LanPlayerProfileRegistry.Set(service.NetId, LanPlayerDisplayName.Prefer(custom, localPersona));
         foreach (var remote in RemoteProfiles) ApplyRemoteProfile(remote.Key, remote.Value);
 
-        if (service is not NetHostGameService || _lastReadyPeers > 0)
+        if (service is not NetHostGameService || ReadyPeers.Count > 0)
         {
             var hud = EasyTierSession.GetHudEndpointForService(service);
             // Preserve the existing scope of the EasyTier identity hint. Do not

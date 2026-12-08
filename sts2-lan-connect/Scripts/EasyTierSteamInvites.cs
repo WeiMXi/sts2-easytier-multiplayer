@@ -234,10 +234,22 @@ internal static class EasyTierSteamInvites
             : JoinFriendScreenPatches.FindRememberedRoom(marker);
     }
 
+    // Presence is an advertiser-side discovery filter, not authentication for the
+    // person asking to join. Steam Invisible hides game activity without removing friendship.
     private static bool SameGameFriend(CSteamID friend)
         => friend.IsValid() && SteamFriends.HasFriend(friend, FriendFlag)
             && SteamFriends.GetFriendGamePlayed(friend, out FriendGameInfo_t game)
             && game.m_gameID.AppID() == SteamUtils.GetAppID();
+
+    // SteamNetworkingMessages already identifies the sender. Still require a current,
+    // unblocked direct friendship, and verify the request's exact live marker before replying.
+    private static bool IsDiscoveryRequester(ulong authenticatedSender)
+    {
+        CSteamID friend = new(authenticatedSender);
+        return SteamAvailable && friend.IsValid() && SteamFriends.HasFriend(friend, FriendFlag)
+            && !SteamFriends.HasFriend(friend, EFriendFlags.k_EFriendFlagBlocked
+                | EFriendFlags.k_EFriendFlagIgnored | EFriendFlags.k_EFriendFlagIgnoredFriend);
+    }
 
     private static string? FriendDiscoveryMarker(CSteamID friend)
     {
@@ -585,7 +597,7 @@ internal static class EasyTierSteamInvites
                     _guest = null;
                     LanConnectPopupUtil.ShowInfo(guest.DiscoveryScreen is null
                         ? "Steam 邀请已超时。请让邀请人重新发送，或向房主要房间码。"
-                        : "未收到房主确认。房间可能已关闭、已满，或 Steam 暂时未连通。");
+                        : "未收到 Steam 好友房间的确认。请确认大厅仍开放；也可以向房主私下索取房间码，在加入页输入，不用更改隐身状态。读档请选带「续局」的房间。");
                 }
                 else if (now >= guest.RetryAt && ReadyMenu() is not null)
                 {
@@ -641,11 +653,18 @@ internal static class EasyTierSteamInvites
                 && (g.DiscoveryScreen is null || DiscoveryScreenCurrent(g.DiscoveryScreen)))
             || (CanHostInvite && ((Grants.TryGetValue(sender, out var grant) && grant.CanAccept(sender, now))
                 || DelegatedGrants.CanAccept(sender, now, IsCurrentLobbyPeer)))
-            || (SteamAvailable && _memberMarker is not null && ReferenceEquals(OpenMemberLobby(), _memberService)
-                && SameGameFriend(new CSteamID(sender)))
-            || (SteamAvailable && _discoveryMarker is not null && IsDiscoveryOpen()
-                && SameGameFriend(new CSteamID(sender))))
+            || MayAcceptDiscoverySession(sender))
             SteamNetworkingMessages.AcceptSessionWithUser(ref identity);
+    }
+
+    private static bool MayAcceptDiscoverySession(ulong sender)
+    {
+        bool memberOpen = _memberMarker is not null && _memberService is { } observed
+            && ReferenceEquals(OpenMemberLobby(), observed);
+        bool hostOpen = _discoveryMarker is not null && IsDiscoveryOpen();
+        if ((!memberOpen && !hostOpen) || !IsDiscoveryRequester(sender)) return false;
+        return EasyTierDiscoveryWire.MayReceiveRequest(memberOpen, true, _memberMarker)
+            || EasyTierDiscoveryWire.MayReceiveRequest(hostOpen, true, _discoveryMarker);
     }
 
     private static void Send(ulong id, string value)
@@ -698,7 +717,7 @@ internal static class EasyTierSteamInvites
         {
             if (!EasyTierMemberDiscoveryWire.TryReadRequest(message, out string marker, out string nonce)
                 || OpenMemberLobby() is not { } member || !ReferenceEquals(member, _memberService)
-                || !EasyTierDiscoveryWire.MayShareRoom(true, SteamAvailable && SameGameFriend(new CSteamID(sender)), _memberMarker, marker))
+                || !EasyTierDiscoveryWire.MayShareRoom(true, IsDiscoveryRequester(sender), _memberMarker, marker))
                 return;
             if (MemberReplies.TryGetValue(sender, out var known) && known.Expires > now)
             {
@@ -708,8 +727,8 @@ internal static class EasyTierSteamInvites
             if (_pendingInvite is not null || MemberReplies.Count >= 8) return;
             RequestDelegated(member, sender, now, _ => { }, (host, ticket) =>
             {
-                if (!SteamAvailable || !ReferenceEquals(member, OpenMemberLobby())
-                    || _memberMarker != marker || !SameGameFriend(new CSteamID(sender))) return;
+                if (!EasyTierDiscoveryWire.MayShareRoom(ReferenceEquals(member, OpenMemberLobby()),
+                    IsDiscoveryRequester(sender), _memberMarker, marker)) return;
                 string reply = EasyTierMemberDiscoveryWire.Reply(nonce, host, ticket);
                 MemberReplies[sender] = (nonce, reply, System.Environment.TickCount64 + 12_000);
                 Send(sender, reply);
@@ -721,7 +740,7 @@ internal static class EasyTierSteamInvites
             if (EasyTierDiscoveryWire.TryReadRequest(message, out string marker, out string nonce)
                 && _hostRoom is { } openRoom
                 && EasyTierDiscoveryWire.MayShareRoom(IsDiscoveryOpen(),
-                    SteamAvailable && SameGameFriend(new CSteamID(sender)), _discoveryMarker, marker))
+                    IsDiscoveryRequester(sender), _discoveryMarker, marker))
                 Send(sender, EasyTierDiscoveryWire.ReplyPrefix + nonce + " " + openRoom.Encode());
             return;
         }
@@ -789,6 +808,10 @@ internal static class EasyTierSteamInvites
     private static async Task JoinAcceptedAsync(EasyTierRoom room, GuestAttempt? discovery)
     {
         NJoinFriendScreen? discoveryScreen = discovery?.DiscoveryScreen;
+        bool CanContinue() => discoveryScreen is { } source
+            ? !discovery!.Cancelled && DiscoveryScreenCurrent(source)
+            : ReadyMenu() is not null;
+        using var progress = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Stage.GuestLocal, CanContinue);
         EasyTierSession.Lease? lease = null;
         try
         {
@@ -796,7 +819,8 @@ internal static class EasyTierSteamInvites
             if (discoveryScreen is { } source && (discovery!.Cancelled || !DiscoveryScreenCurrent(source))) return;
             if (ReadyMenu() is null)
                 throw new InvalidOperationException("请回到主菜单，再接受 Steam 邀请。");
-            lease = await EasyTierSession.StartAsync(room, host: false);
+            lease = await EasyTierSession.StartAsync(room, host: false, progress: progress);
+            progress.Token.ThrowIfCancellationRequested();
             if (discoveryScreen is { } from && (discovery!.Cancelled || !DiscoveryScreenCurrent(from)))
             {
                 EasyTierSession.Stop(lease);
@@ -807,18 +831,23 @@ internal static class EasyTierSteamInvites
             NJoinFriendScreen screen = discoveryScreen ?? menu.SubmenuStack.GetSubmenuType<NJoinFriendScreen>();
             if (!screen.IsVisibleInTree()) menu.SubmenuStack.Push(screen);
             var initializer = new EasyTierClientInitializer(LanConnectConfig.ClientNetId, lease);
+            progress.MarkNativeEntry();
             await screen.JoinGameAsync(initializer);
-            if (!GodotObject.IsInstanceValid(screen) || screen.IsVisibleInTree()) EasyTierSession.Stop(lease);
-            else if (EasyTierSession.GetHudGameService() is { IsConnected: true } service
-                && ReferenceEquals(room, EasyTierSession.GetRoomForService(service, host: false)))
-                JoinFriendScreenPatches.RememberJoinedRoom(room);
+            bool joined = GodotObject.IsInstanceValid(screen) && !screen.IsVisibleInTree()
+                && EasyTierSession.GetHudGameService() is { IsConnected: true } service
+                && ReferenceEquals(room, EasyTierSession.GetRoomForService(service, host: false));
+            progress.FinishJoin(joined);
+            if (joined) JoinFriendScreenPatches.RememberJoinedRoom(room);
+            else EasyTierSession.Stop(lease);
         }
         catch (OperationCanceledException)
         {
+            progress.FinishCancelled();
             if (lease is not null) EasyTierSession.DisconnectAndStop(lease);
         }
         catch (Exception ex)
         {
+            progress.FinishJoin(false);
             if (lease is not null) EasyTierSession.DisconnectAndStop(lease);
             EasyTierUi.ShowFailure(ex);
         }

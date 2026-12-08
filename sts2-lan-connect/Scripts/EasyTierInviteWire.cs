@@ -71,9 +71,9 @@ internal static class EasyTierInviteWire
         return true;
     }
 
-    internal static bool ValidTicket(string ticket)
+    internal static bool ValidTicket(string? ticket)
     {
-        if (ticket.Length != 32) return false;
+        if (ticket is null || ticket.Length != 32) return false;
         foreach (char c in ticket)
             if (c is not (>= '0' and <= '9') and not (>= 'a' and <= 'f')) return false;
         return true;
@@ -107,8 +107,13 @@ internal static class EasyTierDiscoveryWire
         return true;
     }
 
+    // A transport session must be accepted before Steam will deliver the request.
+    // This is only the transport gate. No credentials are sent without the exact live marker.
+    internal static bool MayReceiveRequest(bool open, bool authenticatedFriend, string? currentMarker)
+        => open && authenticatedFriend && EasyTierInviteWire.ValidTicket(currentMarker);
+
     internal static bool MayShareRoom(bool open, bool authenticatedFriend, string? currentMarker, string requestMarker)
-        => open && authenticatedFriend && currentMarker is not null
+        => MayReceiveRequest(open, authenticatedFriend, currentMarker)
             && string.Equals(currentMarker, requestMarker, StringComparison.Ordinal);
 
     internal static bool TryReadReply(string packet, bool stillOnJoinScreen, bool stillFriend,
