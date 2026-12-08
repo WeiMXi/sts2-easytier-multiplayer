@@ -1,6 +1,7 @@
 # Changelog
 
 ## v0.1.37 — private test
+- Use a four-second refresh for network topology, connection list, compact view, dock metrics, and player badges. Tab changes, opening/closing, connection diagnostics, and recovery notices remain responsive.
 - Launch the bundled EasyTier core with multithreading. Leave the core version, worker-count defaults, NAT traversal, and P2P settings unchanged.
 - Replace the default EdgeOne WSS bootstrap with the existing Shanghai Telecom TCP relay entry. Keep EdgeOne WSS as an option, and retain saved choices and custom lists.
 
