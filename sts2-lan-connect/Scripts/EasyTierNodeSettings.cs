@@ -1,0 +1,196 @@
+using System.IO;
+using System.Text.Json;
+using Godot;
+
+namespace Sts2LanConnect.Scripts;
+
+internal static class EasyTierNodeSettings
+{
+    private static ConfirmationDialog? _open;
+
+    internal static void Show()
+    {
+        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root)) return;
+        if (GodotObject.IsInstanceValid(_open)) return;
+
+        EasyTierPeerSelection selection;
+        bool readFailed = false;
+        try { selection = EasyTierPeerCatalog.LoadCurrent(); }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            readFailed = true;
+            selection = new(EasyTierPeerCatalog.Defaults, []);
+        }
+
+        var enabled = selection.Enabled.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
+        var custom = selection.Custom.ToList();
+        var dialog = new ConfirmationDialog
+        {
+            Title = "EasyTier 节点设置",
+            OkButtonText = "保存",
+            CancelButtonText = "取消",
+            DialogHideOnOk = false
+        };
+        _open = dialog;
+        var root = new VBoxContainer { CustomMinimumSize = new Vector2(730, 0) };
+        root.AddThemeConstantOverride("separation", 10);
+        root.Theme = new Theme { DefaultFont = EasyTierNetworkHud.CreateHudFont(), DefaultFontSize = 18 };
+        root.AddChild(new Label
+        {
+            Text = "勾选开房或加入时使用的节点。设置在下一次启动 EasyTier 时生效。\n自定义后请确保全队至少启用一个相同且可达的节点。",
+        });
+
+        var scroll = new ScrollContainer
+        {
+            FollowFocus = true,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            CustomMinimumSize = new Vector2(0, 370),
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill
+        };
+        var rows = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        rows.AddThemeConstantOverride("separation", 5);
+        scroll.AddChild(rows);
+        root.AddChild(scroll);
+
+        var editor = new HBoxContainer();
+        var input = new LineEdit
+        {
+            PlaceholderText = "输入自定义地址，例如 tcp://127.0.0.1:11010",
+            MaxLength = EasyTierPeerCatalog.MaxEndpointLength,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        var add = new Button { Text = "添加节点" };
+        var reset = new Button { Text = "恢复默认勾选" };
+        editor.AddChild(input);
+        editor.AddChild(add);
+        editor.AddChild(reset);
+        root.AddChild(editor);
+
+        var status = new Label();
+        root.AddChild(status);
+        root.AddChild(new Label
+        {
+            Text = "公共节点与地区来自社区监控快照，不保证实时可达。只添加你信任的节点。",
+        });
+        dialog.AddChild(root);
+
+        void Status(string? detail = null)
+        {
+            status.Text = $"已勾选 {enabled.Count} / {EasyTierPeerCatalog.MaxEnabled}"
+                + (detail is null ? "" : $"  ·  {detail}");
+        }
+
+        void RefreshRows()
+        {
+            foreach (Node child in rows.GetChildren())
+            {
+                rows.RemoveChild(child);
+                child.QueueFree();
+            }
+
+            void AddRow(string endpoint, string label, bool builtIn, bool isDefault)
+            {
+                string key = EasyTierPeerCatalog.Key(endpoint);
+                var row = new HBoxContainer();
+                var toggle = new CheckBox
+                {
+                    Text = endpoint,
+                    TooltipText = $"{endpoint}\n{label}",
+                    ButtonPressed = enabled.Contains(key),
+                    SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                    TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+                };
+                toggle.Toggled += selected =>
+                {
+                    if (selected) enabled.Add(key);
+                    else enabled.Remove(key);
+                    Status();
+                };
+                row.AddChild(toggle);
+                row.AddChild(new Label
+                {
+                    Text = (isDefault ? "默认 · " : "") + label,
+                    CustomMinimumSize = new Vector2(270, 0),
+                    HorizontalAlignment = HorizontalAlignment.Right
+                });
+                if (!builtIn)
+                {
+                    var remove = new Button { Text = "移除" };
+                    remove.Pressed += () =>
+                    {
+                        custom.Remove(endpoint);
+                        enabled.Remove(key);
+                        RefreshRows();
+                        Status();
+                        input.GrabFocus();
+                    };
+                    row.AddChild(remove);
+                }
+                rows.AddChild(row);
+            }
+
+            if (custom.Count != 0)
+            {
+                rows.AddChild(new Label { Text = "自定义" });
+                foreach (string endpoint in custom) AddRow(endpoint, "自定义节点", false, false);
+            }
+            rows.AddChild(new Label { Text = $"内置节点（{EasyTierPeerCatalog.Public.Count} 个）" });
+            foreach (EasyTierPublicPeer peer in EasyTierPeerCatalog.Public)
+                AddRow(peer.Endpoint, peer.Label, true, peer.Default);
+        }
+
+        void AddCustom()
+        {
+            if (!EasyTierPeerCatalog.TryEndpoint(input.Text, out string endpoint))
+            {
+                Status("地址无效，请使用 tcp、udp、ws、wss、https 或 txt。");
+                return;
+            }
+            string key = EasyTierPeerCatalog.Key(endpoint);
+            bool known = EasyTierPeerCatalog.Public.Any(p => EasyTierPeerCatalog.Key(p.Endpoint) == key)
+                || custom.Any(p => EasyTierPeerCatalog.Key(p) == key);
+            if (!known && custom.Count >= EasyTierPeerCatalog.MaxCustom)
+            {
+                Status($"最多可保存 {EasyTierPeerCatalog.MaxCustom} 个自定义节点。");
+                return;
+            }
+            if (!known) custom.Insert(0, endpoint);
+            bool atLimit = enabled.Count >= EasyTierPeerCatalog.MaxEnabled && !enabled.Contains(key);
+            if (!atLimit) enabled.Add(key);
+            RefreshRows();
+            if (!known) scroll.ScrollVertical = 0;
+            input.Clear();
+            input.GrabFocus();
+            Status(atLimit ? "该节点未启用；可取消其他节点再勾选。" : known ? "已勾选该节点。" : "已添加，保存后生效。");
+        }
+        add.Pressed += AddCustom;
+        input.TextSubmitted += _ => AddCustom();
+        reset.Pressed += () =>
+        {
+            enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
+            RefreshRows();
+            Status("恢复默认勾选；自定义节点仍保留。");
+        };
+        dialog.Confirmed += () =>
+        {
+            try
+            {
+                string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
+                    .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
+                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray()));
+                dialog.QueueFree();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                Status(ex is InvalidOperationException ? ex.Message : "未能保存节点设置，请检查用户目录权限。");
+            }
+        };
+        dialog.Canceled += dialog.QueueFree;
+        dialog.CloseRequested += dialog.QueueFree;
+        RefreshRows();
+        Status(readFailed ? "无法读取原设置；已显示默认勾选。点击保存才会替换。" : null);
+        tree.Root.AddChild(dialog);
+        EasyTierOverlayFont.Apply(dialog);
+        dialog.PopupCentered(new Vector2I(750, 570));
+    }
+}

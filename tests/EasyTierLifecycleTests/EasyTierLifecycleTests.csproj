@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierClientInitializer.cs" Link="EasyTierClientInitializer.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierDiagnostics.cs" Link="EasyTierDiagnostics.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierEnetMtu.cs" Link="EasyTierEnetMtu.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierSession.cs" Link="EasyTierSession.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierPeerCatalog.cs" Link="EasyTierPeerCatalog.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudIdentity.cs" Link="EasyTierHudIdentity.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudReader.cs" Link="EasyTierHudReader.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudText.cs" Link="EasyTierHudText.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanConnectConstants.cs" Link="LanConnectConstants.cs"/>
+  </ItemGroup>
+</Project>

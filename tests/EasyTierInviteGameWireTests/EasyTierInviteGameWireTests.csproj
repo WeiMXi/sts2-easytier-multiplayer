@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="sts2" HintPath="$(Sts2DataDir)/sts2.dll" />
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierInviteWire.cs" Link="EasyTierInviteWire.cs" />
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierInviteLobbyMessage.cs" Link="EasyTierInviteLobbyMessage.cs" />
+  </ItemGroup>
+</Project>

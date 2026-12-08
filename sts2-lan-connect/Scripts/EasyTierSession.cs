@@ -1,0 +1,593 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using MegaCrit.Sts2.Core.Platform.Steam;
+using Steamworks;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+
+namespace Sts2LanConnect.Scripts;
+
+internal sealed record EasyTierRoom(string Name, string Secret)
+{
+    internal const string HostIp = "10.0.0.1";
+    private const string Prefix = "sts2et1";
+
+    internal static EasyTierRoom Create() => new(
+        "sts2-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant(),
+        Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant());
+
+    public override string ToString() => "EasyTier room (credentials hidden)";
+
+    internal string Encode() => $"{Prefix}.{Name}.{Secret}";
+
+    internal static EasyTierRoom Decode(string text)
+    {
+        string code = text.Trim();
+        if (code.Length != 86 || !Regex.IsMatch(code, @"\Asts2et1\.sts2-[a-f0-9]{24}\.[a-f0-9]{48}\z",
+                RegexOptions.CultureInvariant))
+        {
+            throw new InvalidOperationException("房间码无效。请重新从房主处复制完整的房间码。");
+        }
+        string[] parts = code.Split('.');
+        return new EasyTierRoom(parts[1], parts[2]);
+    }
+}
+
+internal static class EasyTierSession
+{
+    private static readonly object Gate = new();
+    private static Process? _process;
+    private static EasyTierHudEndpoint? _hudEndpoint;
+    private static INetGameService? _hudService;
+    private static Action<NetErrorInfo>? _onDisconnected;
+    private static Lease? _lease;
+    private static bool _connectionEstablished;
+    private static bool _stopping;
+    private const long QuickHoldMs = 20_000;
+    private sealed class QuickHold(Lease lease, INetGameService service)
+    {
+        internal readonly Lease Lease = lease;
+        internal readonly INetGameService Service = service;
+        internal readonly long ArmedUntil = Environment.TickCount64 + QuickHoldMs;
+        internal long DetachedUntil;
+        internal bool Detached => DetachedUntil != 0;
+        internal bool Expired(long now) => now >= (Detached ? DetachedUntil : ArmedUntil);
+    }
+    private static QuickHold? _quickHold;
+    internal sealed class Lease(ushort port, EasyTierRoom room, bool host)
+    {
+        internal ushort ForwardPort { get; } = port;
+        internal ushort Port => EnetPath?.Port ?? ForwardPort;
+        internal EasyTierEnetMtu? EnetPath { get; set; }
+        internal EasyTierRoom Room { get; } = room;
+        internal bool Host { get; } = host;
+        internal EasyTierDiagnostics.Attempt? Diagnostic { get; set; }
+    }
+    private static readonly string ModDirectory =
+        Path.GetDirectoryName(typeof(EasyTierSession).Assembly.Location) ?? AppContext.BaseDirectory;
+
+    static EasyTierSession()
+    {
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
+    }
+
+    internal static bool IsRunning
+    {
+        get
+        {
+            lock (Gate) return _process is not null && !_process.HasExited;
+        }
+    }
+
+    internal static EasyTierHudEndpoint? GetHudEndpoint()
+    {
+        lock (Gate) return _process is not null && !_process.HasExited ? _hudEndpoint : null;
+    }
+
+    // A client service remains IsConnected=false past transport ACK, until native version checks finish.
+    internal static void AttachGameService(Lease lease, INetGameService service)
+    {
+        lock (Gate)
+        {
+            EnsureCurrent(lease);
+            if (_hudService is not null)
+                throw new InvalidOperationException("此远程房间已绑定游戏连接。");
+            _hudService = service;
+            _connectionEstablished = service.IsConnected;
+            EasyTierDiagnostics.Note(lease.Diagnostic, $"game.service.attached connected={service.IsConnected}");
+            _onDisconnected = reason =>
+            {
+                lock (Gate)
+                {
+                    if (!ReferenceEquals(lease, _lease) || !ReferenceEquals(service, _hudService)) return;
+                    EasyTierDiagnostics.Note(lease.Diagnostic, $"game.service.disconnected reason={reason.GetReason()}");
+                    if (!_stopping && _quickHold is { Detached: false } hold && ReferenceEquals(hold.Lease, lease)
+                        && ReferenceEquals(hold.Service, service) && !hold.Expired(Environment.TickCount64)
+                        && reason.GetReason() == NetError.Quit && reason.SelfInitiated == lease.Host)
+                    {
+                        hold.DetachedUntil = Environment.TickCount64 + QuickHoldMs;
+                        DetachGameService();
+                        // The adapter remembers the old native client's UDP source. Replace it
+                        // on attach; keep the EasyTier child, forward port and virtual route.
+                        lease.EnetPath?.Dispose();
+                        lease.EnetPath = null;
+                        EasyTierDiagnostics.Note(lease.Diagnostic, "easy.quick_reload.held");
+                    }
+                    else StopCore();
+                }
+            };
+            service.Disconnected += _onDisconnected;
+        }
+    }
+
+    internal static bool TryArmQuickReload(INetGameService service, EasyTierRoom room)
+    {
+        lock (Gate)
+        {
+            if (_lease is not { } lease || !ReferenceEquals(lease.Room, room)
+                || !ReferenceEquals(service, _hudService) || !service.IsConnected
+                || _process is not { HasExited: false } || _stopping) return false;
+            _quickHold = new QuickHold(lease, service);
+            return true;
+        }
+    }
+
+    internal static void CancelQuickReload(INetGameService service, EasyTierRoom room)
+    {
+        lock (Gate)
+        {
+            if (_quickHold is not { } hold || !ReferenceEquals(hold.Service, service)
+                || !ReferenceEquals(hold.Lease.Room, room)) return;
+            _quickHold = null;
+            if (hold.Detached && ReferenceEquals(hold.Lease, _lease)) StopCore();
+        }
+    }
+
+    internal static bool CanStartQuickReload(EasyTierRoom room, bool host)
+    {
+        lock (Gate)
+            return _process is null or { HasExited: true } || MatchesDetached(room, host);
+    }
+
+    private static bool MatchesDetached(EasyTierRoom room, bool host) =>
+        !_stopping && _hudService is null && _process is { HasExited: false } &&
+        _quickHold is { Detached: true } hold && !hold.Expired(Environment.TickCount64) &&
+        ReferenceEquals(hold.Lease, _lease) && ReferenceEquals(room, hold.Lease.Room) && host == hold.Lease.Host;
+
+    private static Lease? AdoptQuickReload(EasyTierRoom room, bool host)
+    {
+        lock (Gate)
+        {
+            if (_quickHold is { Detached: true } hold && hold.Expired(Environment.TickCount64)) StopCore();
+            if (!MatchesDetached(room, host)) return null;
+            Lease previous = _lease!;
+            var fresh = new Lease(previous.ForwardPort, room, host) { Diagnostic = previous.Diagnostic };
+            try
+            {
+                if (!host) fresh.EnetPath = new EasyTierEnetMtu(fresh.ForwardPort);
+            }
+            catch (SocketException)
+            {
+                StopCore();
+                return null;
+            }
+            _quickHold = null;
+            _lease = fresh;
+            // A fresh lease fences any asynchronous Stop(oldLease) from killing the surviving core.
+            EasyTierDiagnostics.Note(fresh.Diagnostic, "easy.quick_reload.reused");
+            if (!host) LanQuickReloadProgress.NoteGuestRoute(room, localReady: true, enteringHandshake: true);
+            return fresh;
+        }
+    }
+
+    private static void DetachGameService()
+    {
+        if (_hudService is not null && _onDisconnected is not null)
+            _hudService.Disconnected -= _onDisconnected;
+        _hudService = null;
+        _onDisconnected = null;
+        _connectionEstablished = false;
+    }
+
+    internal static void EnsureCurrent(Lease lease)
+    {
+        lock (Gate)
+        {
+            if (!ReferenceEquals(_lease, lease) || _stopping)
+                throw new OperationCanceledException("远程联机已取消。");
+            if (_process is null || _process.HasExited)
+                throw new InvalidOperationException("EasyTier 进程已退出。");
+            if (lease.EnetPath is { IsRunning: false })
+                throw new InvalidOperationException("EasyTier 本地 ENet 转发已退出。");
+        }
+    }
+
+    internal static void TickLifecycle()
+    {
+        INetGameService? serviceToDisconnect = null;
+        lock (Gate)
+        {
+            if (_process is null) return;
+            if (_quickHold is { } hold && hold.Expired(Environment.TickCount64))
+            {
+                _quickHold = null;
+                if (hold.Detached) { StopCore(); return; }
+            }
+            if (_process.HasExited || _lease?.EnetPath is { IsRunning: false })
+            {
+                serviceToDisconnect = _hudService;
+                StopCore();
+            }
+            else if (_stopping)
+            {
+                StopCore();
+            }
+            else if (_hudService is { } service)
+            {
+                bool connected = service.IsConnected;
+                if (_connectionEstablished && !connected)
+                    StopCore();
+                else if (!_connectionEstablished && connected)
+                {
+                    _connectionEstablished = true;
+                    EasyTierDiagnostics.Note(_lease?.Diagnostic, "game.service.version_validated");
+                }
+            }
+        }
+        DisconnectGame(serviceToDisconnect);
+    }
+
+    internal static INetGameService? GetHudGameService()
+    {
+        lock (Gate)
+            return _hudEndpoint is not null && _process is not null && !_process.HasExited
+                ? _hudService : null;
+    }
+
+    internal static EasyTierHudEndpoint? GetHudEndpointForService(INetGameService? service)
+    {
+        lock (Gate)
+            return service is not null && ReferenceEquals(service, _hudService) &&
+                _process is not null && !_process.HasExited ? _hudEndpoint : null;
+    }
+
+    internal static EasyTierRoom? GetRoomForService(INetGameService service, bool host)
+    {
+        lock (Gate)
+            return _lease is { } lease && lease.Host == host && ReferenceEquals(service, _hudService)
+                && _process is { HasExited: false } && !_stopping ? lease.Room : null;
+    }
+
+    internal static async Task<Lease> StartAsync(EasyTierRoom room, bool host, bool quickReload = false)
+    {
+        if (quickReload && AdoptQuickReload(room, host) is { } held) return held;
+        string binary = FindBinary("easytier-core");
+        string cli = FindBinary("easytier-cli");
+        ushort localPort = host ? LanConnectConstants.DefaultPort : ReserveUdpPort();
+        ushort rpcPort = ReserveTcpPort();
+        var info = new ProcessStartInfo
+        {
+            FileName = binary,
+            WorkingDirectory = ModDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        // Don't inherit unrelated EasyTier config or expose the secret in the command line.
+        foreach (string key in new List<string>(info.Environment.Keys))
+            if (key.StartsWith("ET_", StringComparison.OrdinalIgnoreCase))
+                info.Environment.Remove(key);
+        info.Environment["ET_NETWORK_SECRET"] = room.Secret;
+
+        void Add(params string[] args)
+        {
+            foreach (string arg in args) info.ArgumentList.Add(arg);
+        }
+        ulong steamId = SteamInitializer.Initialized ? SteamUser.GetSteamID().m_SteamID : 0;
+        string token = EasyTierHudIdentity.NewToken();
+        string hostname = EasyTierHudIdentity.Clean(Environment.MachineName, 55);
+        if (hostname.Length == 0) hostname = "本机";
+        Add("--hostname", token, "--console-log-level", "info");
+        Add("--network-name", room.Name, "--no-tun", "--no-listener", "--rpc-portal", $"127.0.0.1:{rpcPort}",
+            "--tcp-whitelist", "0", "--udp-whitelist", host ? LanConnectConstants.DefaultPort.ToString() : "0",
+            "--peers");
+        string[] configuredPeers;
+        try { configuredPeers = EasyTierPeerCatalog.LoadCurrent(ModDirectory).Enabled; }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new InvalidOperationException("无法读取 EasyTier 节点设置。请在「EasyTier 节点设置」中检查或恢复默认。", ex);
+        }
+        foreach (string endpoint in configuredPeers) Add(endpoint);
+        if (host)
+            Add("--ipv4", $"{EasyTierRoom.HostIp}/24");
+        else
+            Add("--dhcp", "--port-forward", $"udp://127.0.0.1:{localPort}/{EasyTierRoom.HostIp}:{LanConnectConstants.DefaultPort}");
+
+        var lease = new Lease(localPort, room, host);
+        var child = new Process { StartInfo = info };
+        child.OutputDataReceived += (_, e) => { if (lease.Diagnostic is { } a) EasyTierDiagnostics.CoreLine(a, e.Data); };
+        child.ErrorDataReceived += (_, e) => { if (lease.Diagnostic is { } a) EasyTierDiagnostics.CoreLine(a, e.Data); };
+        try
+        {
+            lock (Gate)
+            {
+                if (_process is not null && (_process.HasExited || _stopping ||
+                    (_connectionEstablished && _hudService?.IsConnected == false)))
+                    StopCore();
+                if (_process is not null)
+                    throw new InvalidOperationException("已有远程联机网络。请先在多人菜单中选择「断开远程联机」。");
+                lease.Diagnostic = EasyTierDiagnostics.Begin(host);
+                if (!child.Start()) throw new InvalidOperationException("未能启动 EasyTier。");
+                _process = child;
+                _lease = lease;
+                _hudEndpoint = new EasyTierHudEndpoint(rpcPort, cli, token, hostname, steamId, configuredPeers.Length);
+                _hudService = null;
+                EasyTierDiagnostics.Attach(lease.Diagnostic, _hudEndpoint);
+                child.BeginOutputReadLine();
+                child.BeginErrorReadLine();
+            }
+
+            var elapsed = Stopwatch.StartNew();
+            bool lastRpc = false, lastUdp = false, lastRoute = false;
+            RouteProbe lastProbe = RouteProbe.NotProbed;
+            int unavailableInARow = 0;
+            while (elapsed.Elapsed < TimeSpan.FromSeconds(host ? 8 : 22))
+            {
+                EnsureRunning(child);
+                bool rpc = await RpcListening(rpcPort);
+                bool udp = !host && rpc && UdpListenerExists(localPort);
+                RouteProbe probe = udp ? await ProbeHostRoute(cli, rpcPort) : RouteProbe.NotProbed;
+                if (probe != lastProbe && probe != RouteProbe.NotProbed)
+                    EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.route_probe result={probe.ToString().ToLowerInvariant()}");
+                lastProbe = probe;
+                bool route = probe == RouteProbe.Found;
+                unavailableInARow = IsUnavailable(probe) ? unavailableInARow + 1 : 0;
+                bool tryNative = ShouldTryNativeFromUnknownRoute(OperatingSystem.IsWindows(),
+                    host, rpc, udp, unavailableInARow, elapsed.ElapsedMilliseconds,
+                    quickReload: !host && LanQuickReloadProgress.IsGuestReconnecting(room));
+                if (!host) LanQuickReloadProgress.NoteGuestRoute(room, rpc && udp, route || tryNative);
+                if (rpc != lastRpc || udp != lastUdp || route != lastRoute)
+                {
+                    EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.readiness rpc={rpc} local_udp={udp} host_route={route}");
+                    (lastRpc, lastUdp, lastRoute) = (rpc, udp, route);
+                }
+                if (rpc && lease.Diagnostic is { } a) EasyTierDiagnostics.Snapshot(a);
+                if (rpc && (host || route || tryNative))
+                {
+                    if (tryNative) EasyTierDiagnostics.Note(lease.Diagnostic, "easy.route_probe.native_fallback");
+                    lock (Gate)
+                    {
+                        EnsureRunning(child);
+                        if (!host)
+                            lease.EnetPath ??= new EasyTierEnetMtu(localPort);
+                    }
+                    if (!host)
+                        EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.enet_datagram_limit configured={EasyTierEnetMtu.DatagramMtu}");
+                    // A route is not an ENet handshake. The game still verifies protocol/mod compatibility.
+                    EasyTierDiagnostics.Note(lease.Diagnostic, "easy.ready");
+                    return lease;
+                }
+                await Task.Delay(host ? 120 : 450);
+            }
+            throw new InvalidOperationException(host
+                ? "EasyTier 本地服务启动超时。请检查随包的二进制和系统防火墙。"
+                : IsUnavailable(lastProbe)
+                    ? "无法读取 EasyTier 路由状态。请确认房主仍在房间，并保留两端诊断日志。"
+                    : "未找到房主的 EasyTier 路由。请确认房主仍在房间，并检查双方的引导节点是否可达。");
+        }
+        catch (Exception ex)
+        {
+            EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.start.failed kind={(ex is OperationCanceledException ? "cancelled" : "startup_or_timeout")}");
+            lock (Gate)
+            {
+                if (ReferenceEquals(_lease, lease))
+                    StopCore();
+                else
+                    child.Dispose();
+            }
+            throw;
+        }
+    }
+
+    internal static void Stop()
+    {
+        lock (Gate) StopCore();
+    }
+
+    // Async setup from a previous session can only clean up the process it owns.
+    internal static void Stop(Lease? lease)
+    {
+        if (lease is null) return;
+        lock (Gate)
+            if (ReferenceEquals(_lease, lease))
+                StopCore();
+    }
+
+    internal static bool DisconnectAndStop(Lease? expected = null)
+    {
+        Lease? lease;
+        INetGameService? service;
+        lock (Gate)
+        {
+            lease = _lease;
+            if (lease is null || (expected is not null && !ReferenceEquals(expected, lease))) return false;
+            service = _hudService;
+            _stopping = true;
+        }
+
+        // Give the game a chance to perform its own ENet disconnect first. Its event may stop
+        // the process synchronously; Stop(lease) below remains safe in either case.
+        DisconnectGame(service);
+        Stop(lease);
+        lock (Gate) return !ReferenceEquals(_lease, lease);
+    }
+
+    private static void DisconnectGame(INetGameService? service)
+    {
+        try { if (service?.IsConnected == true) service.Disconnect(NetError.Quit, now: true); }
+        catch (Exception ex) { Log.Warn($"sts2_lan_connect disconnect failed: {ex.GetType().Name}"); }
+    }
+
+    // Keep a failed-to-terminate child tracked (and the stop control visible) instead of
+    // discarding its PID. Never look up a process by name or touch another EasyTier instance.
+    private static void StopCore()
+    {
+        DetachGameService();
+        _hudEndpoint = null;
+        _quickHold = null;
+        _lease?.EnetPath?.Dispose();
+        if (_lease is not null) _lease.EnetPath = null;
+        if (_process is null) return;
+        _stopping = true;
+        try
+        {
+            if (!_process.HasExited)
+            {
+                _process.Kill(entireProcessTree: true);
+                if (!_process.WaitForExit(350)) return;
+            }
+        }
+        catch (InvalidOperationException) when (_process is not null && _process.HasExited) { }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Log.Warn($"sts2_lan_connect EasyTier process stop will retry: {ex.GetType().Name}");
+            return;
+        }
+        if (_lease?.Diagnostic is { } a) EasyTierDiagnostics.End(a, _process.ExitCode);
+        _process.Dispose();
+        _process = null;
+        _lease = null;
+        _stopping = false;
+    }
+
+    private static void EnsureRunning(Process child)
+    {
+        lock (Gate)
+        {
+            if (!ReferenceEquals(_process, child) || _stopping)
+                throw new OperationCanceledException("远程联机已取消。");
+            if (child.HasExited)
+                throw new InvalidOperationException($"EasyTier 启动后退出（退出码 {child.ExitCode}）。请使用匹配的 EasyTier 构建。");
+        }
+    }
+
+    private static string FindBinary(string tool)
+    {
+        string platform = OperatingSystem.IsWindows() ? "win" :
+            OperatingSystem.IsLinux() ? "linux" : OperatingSystem.IsMacOS() ? "osx" : "";
+        string arch = RuntimeInformation.ProcessArchitecture switch { Architecture.X64 => "x64", Architecture.Arm64 => "arm64", _ => "" };
+        if (platform.Length == 0 || arch.Length == 0)
+            throw new InvalidOperationException("当前系统或 CPU 架构不支持随包的 EasyTier。");
+        string file = OperatingSystem.IsWindows() ? tool + ".exe" : tool;
+        string binary = Path.Combine(ModDirectory, "easytier", $"{platform}-{arch}", file);
+        if (!File.Exists(binary))
+            throw new InvalidOperationException($"缺少 EasyTier：easytier/{platform}-{arch}/{file}。");
+        return binary;
+    }
+
+    private static ushort ReserveTcpPort()
+    {
+        using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        sock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return (ushort)((IPEndPoint)sock.LocalEndPoint!).Port;
+    }
+
+    private static ushort ReserveUdpPort()
+    {
+        using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        sock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return (ushort)((IPEndPoint)sock.LocalEndPoint!).Port;
+    }
+
+    private static async Task<bool> RpcListening(ushort port)
+    {
+        using var client = new TcpClient(AddressFamily.InterNetwork);
+        using var timeout = new System.Threading.CancellationTokenSource(200);
+        try { await client.ConnectAsync(IPAddress.Loopback, port, timeout.Token); return true; }
+        catch (SocketException) { return false; }
+        catch (OperationCanceledException) { return false; }
+    }
+
+    internal enum RouteProbe { NotProbed, Found, Missing, CommandFailed, OutputInvalid, TimedOut }
+
+    private static bool IsUnavailable(RouteProbe state) =>
+        state is RouteProbe.CommandFailed or RouteProbe.OutputInvalid or RouteProbe.TimedOut;
+
+    internal static bool ShouldTryNativeFromUnknownRoute(bool windows, bool host, bool rpc, bool udp,
+        int unavailableInARow, long elapsedMs, bool quickReload = false) => windows && !host && rpc && udp
+        && unavailableInARow >= 3 && elapsedMs >= (quickReload ? 5_000 : 8_000);
+
+    private static async Task<RouteProbe> ProbeHostRoute(string cli, ushort rpcPort)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var info = new ProcessStartInfo
+        {
+            FileName = cli, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (string arg in new[] { "-p", $"127.0.0.1:{rpcPort}", "-o", "json", "route", "list" })
+            info.ArgumentList.Add(arg);
+        try
+        {
+            using Process? check = Process.Start(info);
+            if (check is null) return RouteProbe.CommandFailed;
+            try
+            {
+                Task<string> output = check.StandardOutput.ReadToEndAsync(deadline.Token);
+                Task drain = check.StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token);
+                await Task.WhenAll(output, drain, check.WaitForExitAsync(deadline.Token));
+                return check.ExitCode == 0 ? ParseHostRoute(await output) : RouteProbe.CommandFailed;
+            }
+            catch (OperationCanceledException)
+            {
+                try { if (!check.HasExited) check.Kill(entireProcessTree: true); }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                return RouteProbe.TimedOut;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return RouteProbe.CommandFailed;
+        }
+    }
+
+    internal static RouteProbe ParseHostRoute(string output)
+    {
+        try
+        {
+            using JsonDocument parsed = JsonDocument.Parse(output);
+            if (parsed.RootElement.ValueKind != JsonValueKind.Array) return RouteProbe.OutputInvalid;
+            foreach (JsonElement row in parsed.RootElement.EnumerateArray())
+            {
+                if (row.ValueKind == JsonValueKind.Object
+                    && row.TryGetProperty("ipv4", out JsonElement ip)
+                    && ip.ValueKind == JsonValueKind.String
+                    && ip.GetString()?.Split('/')[0] == EasyTierRoom.HostIp
+                    && row.TryGetProperty("path_len", out JsonElement hops)
+                    && hops.ValueKind == JsonValueKind.Number && hops.TryGetInt32(out int count) && count > 0)
+                    return RouteProbe.Found;
+            }
+            return RouteProbe.Missing;
+        }
+        catch (JsonException) { return RouteProbe.OutputInvalid; }
+    }
+
+    private static bool UdpListenerExists(ushort port)
+    {
+        using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        try { sock.Bind(new IPEndPoint(IPAddress.Loopback, port)); return false; }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse) { return true; }
+    }
+}
