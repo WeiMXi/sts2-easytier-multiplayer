@@ -82,6 +82,75 @@ ready.Clear();
 ready.Add(30);
 Check(ready.Finish() && ready.Count == 1, "new Quick SL binding treats retained IDs as newly ready");
 
+var profile = new LanProfileCadence();
+Check(!profile.GuestMayPublish, "guest profile waits during version handshake and native roster admission");
+profile.Advance(60); // Passing wall time in the join screen doesn't start the readiness fallback.
+Check(!profile.GuestMayPublish, "an unfinished handshake cannot fire the guest fallback");
+profile.ConfirmHostAdvertisement();
+Check(profile.Due && profile.GuestMayPublish, "newly ready guest publishes immediately after the first real host advertisement");
+profile.CompleteTick();
+profile.Advance(59.9);
+Check(!profile.Due, "steady-state profile heartbeat stays quiet until 60 seconds");
+profile.Advance(.2);
+Check(profile.Due, "steady-state LAN/EasyTier heartbeat fires at 60 seconds");
+profile.CompleteTick(lan: false);
+profile.Advance(5);
+Check(profile.Due, "native Steam profile behavior keeps its prior cadence");
+profile.CompleteTick();
+
+profile.ObserveGuest(2, "valid-a");
+profile.ObserveGuest(3, "valid-b");
+Check(!profile.Due, "a burst after sending is rate-limited instead of starting a recursive reply");
+profile.Advance(LanProfileCadence.MinimumReplyGapSeconds);
+Check(profile.Due, "multiple newly seen players coalesce into one next-tick profile reply");
+profile.CompleteTick();
+profile.Advance(1);
+profile.ObserveGuest(2, "valid-a");
+profile.ObserveGuest(2, null);
+Check(!profile.Due, "duplicate and empty replacement tokens do not trigger a reply");
+profile.ObserveGuest(2, "valid-new");
+Check(profile.Due, "known sender's new valid token triggers one immediate reply");
+profile.CompleteTick();
+profile.Advance(1);
+profile.ObserveGuest(2, "valid-a"); // replay of retired token
+profile.ObserveGuest(2, "valid-new");
+Check(!profile.Due, "replaying either token after a replacement does not amplify traffic");
+profile.MarkDirty();
+Check(profile.Due, "explicit local name changes still bypass steady heartbeat");
+
+profile.Clear();
+Check(!profile.GuestMayPublish, "Quick SL rebind discards prior readiness and reply history");
+profile.ObserveNativeReady();
+profile.Advance(2);
+profile.ObserveNativeReady();
+Check(!profile.GuestMayPublish, "visible lobby fallback waits through possible roster delivery order");
+profile.Advance(.5);
+Check(profile.GuestMayPublish && profile.Due,
+    "resumed lobby that missed the host announcement still publishes after a bounded ready-state delay");
+profile.CompleteTick();
+profile.Advance(1);
+profile.ObserveGuest(2, "valid-new");
+Check(profile.Due, "same identity is new in the rebound session even when the overlay token is reused");
+
+var capped = new LanProfileCadence();
+capped.ConfirmHostAdvertisement();
+capped.CompleteTick();
+for (ulong sender = 1; sender <= LanProfileCadence.MaxSenders; sender++)
+    capped.ObserveGuest(sender, "first");
+capped.Advance(1);
+Check(capped.Due, "maximum roster burst coalesces into one send");
+capped.CompleteTick();
+capped.Advance(1);
+capped.ObserveGuest((ulong)LanProfileCadence.MaxSenders + 1, "never seen");
+Check(!capped.Due, "excess claimed senders cannot cause more broadcasts");
+for (int v = 1; v <= LanProfileCadence.MaxTokenGenerationsPerSender; v++)
+    capped.ObserveGuest(1, v.ToString());
+Check(capped.Due, "valid token rotations can prompt a bounded refresh");
+capped.CompleteTick();
+capped.Advance(1);
+capped.ObserveGuest(1, "over cap");
+Check(!capped.Due, "repeated token churn cannot force unbounded profile responses");
+
 sealed class FakeService(bool connected)
 {
     internal bool Connected { get; set; } = connected;

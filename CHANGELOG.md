@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.36 — private test
+- Adopt the steady-state player-profile changes from PR #1: send a reliable refresh every 60 seconds, retain HUD identity for up to 180 seconds, and coalesce immediate guest replies for newly seen players or replacement tokens.
+- Preserve immediate host broadcasts for newly ready identities, local name-cache checks and nickname priority. Clear cached profile/HUD identity on a new LAN service, actual disconnect, or Quick SL rebind.
+
 ## v0.1.35 — private test
 - Add an opt-in ENet recovery window for active EasyTier guests; preserve the host timeout, join behavior, explicit disconnect, Quick SL, and existing public nodes.
 - Show passive in-game warnings and recovery using existing round-trip game heartbeats (no extra probes). Record last game-packet age and observed EasyTier route changes without addresses or credentials.

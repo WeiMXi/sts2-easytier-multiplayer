@@ -46,40 +46,71 @@ internal static class EasyTierHudIdentity
 
 internal static class EasyTierHudRoster
 {
+    internal const long MemberTtlMs = 180_000;
     private static EasyTierHudEndpoint? _endpoint;
-    private static readonly Dictionary<string, (EasyTierHudMember Member, long Until)> Members = new();
+    private static readonly Dictionary<string, (EasyTierHudMember Member, long Until)> Members = new(StringComparer.Ordinal);
+    private static readonly Dictionary<ulong, string> TokenBySender = new();
 
-    internal static void Observe(EasyTierHudEndpoint endpoint, string token, string name, string steamId, ulong sender)
+    internal static void Clear()
+    {
+        _endpoint = null;
+        Members.Clear();
+        TokenBySender.Clear();
+    }
+
+    internal static bool Observe(EasyTierHudEndpoint endpoint, string token, string name, string steamId, ulong sender, long? at = null)
     {
         ResetIfNeeded(endpoint);
-        if (endpoint.Token == token) return;
+        if (endpoint.Token == token) return false;
         EasyTierHudMember? member = EasyTierHudIdentity.ReadMember(token, name, steamId, sender);
-        if (member is null) return;
+        if (member is null) return false;
 
-        long now = Environment.TickCount64;
-        if (Members.TryGetValue(token, out var previous) && previous.Until > now && previous.Member.GameId != sender) return;
+        long now = at ?? Environment.TickCount64;
+        if (Members.TryGetValue(token, out var previous) && previous.Member.GameId != sender)
+        {
+            if (previous.Until > now) return false;
+            Remove(token, previous.Member.GameId);
+        }
+
+        // A replacement bearing the same game ID should not leave an old label alive
+        // for the rest of the longer TTL. Token collisions cannot evict the owner.
+        if (TokenBySender.TryGetValue(sender, out var old) && old != token)
+            Remove(old, sender);
         if (Members.Count >= 64 && !Members.ContainsKey(token))
         {
             foreach (var record in new List<KeyValuePair<string, (EasyTierHudMember Member, long Until)>>(Members))
-                if (record.Value.Until <= now) Members.Remove(record.Key);
-            if (Members.Count >= 64) return;
+                if (record.Value.Until <= now) Remove(record.Key, record.Value.Member.GameId);
+            if (Members.Count >= 64) return false;
         }
-        Members[token] = (member, now + 15_000);
+
+        Members[token] = (member, now + MemberTtlMs);
+        TokenBySender[sender] = token;
+        return true;
     }
 
-    internal static EasyTierHudMember? Find(EasyTierHudEndpoint endpoint, EasyTierHudPeer peer)
+    internal static EasyTierHudMember? Find(EasyTierHudEndpoint endpoint, EasyTierHudPeer peer, long? at = null)
     {
         ResetIfNeeded(endpoint);
         if (peer.Local) return new EasyTierHudMember(endpoint.Hostname, endpoint.SteamId, 0);
-        if (peer.Token is { } token && Members.TryGetValue(token, out var entry) && entry.Until > Environment.TickCount64)
-            return entry.Member;
+        if (peer.Token is { } token && Members.TryGetValue(token, out var entry))
+        {
+            if (entry.Until > (at ?? Environment.TickCount64)) return entry.Member;
+            Remove(token, entry.Member.GameId);
+        }
         return null;
+    }
+
+    private static void Remove(string token, ulong sender)
+    {
+        Members.Remove(token);
+        if (TokenBySender.TryGetValue(sender, out var current) && current == token)
+            TokenBySender.Remove(sender);
     }
 
     private static void ResetIfNeeded(EasyTierHudEndpoint endpoint)
     {
         if (ReferenceEquals(_endpoint, endpoint)) return;
+        Clear();
         _endpoint = endpoint;
-        Members.Clear();
     }
 }
