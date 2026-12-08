@@ -87,6 +87,20 @@ Check(EasyTierHudRoster.Find(endpoint, local)?.SteamId == localId
     "map room profile to opaque peer token");
 EasyTierHudRoster.Observe(endpoint, remoteToken, "collision", "", 42);
 Check(EasyTierHudRoster.Find(endpoint, remote)?.GameId == 41, "different sender cannot replace active token");
+string newToken = "s2hud-00000000000000000003";
+var rotatedRemote = remote with { Token = newToken };
+Check(EasyTierHudRoster.Observe(endpoint, newToken, "重连", "", 41, at: 1000)
+    && EasyTierHudRoster.Find(endpoint, remote, at: 1000) is null,
+    "replacement of the same LAN identity evicts its old token immediately");
+Check(EasyTierHudRoster.Find(endpoint, rotatedRemote, at: 180999)?.Name == "重连"
+    && EasyTierHudRoster.Find(endpoint, rotatedRemote, at: 181000) is null,
+    "HUD identity remains for 180 seconds, then expires exactly");
+EasyTierHudRoster.Observe(endpoint, newToken, "重连", "", 41, at: 190000);
+EasyTierHudRoster.Clear();
+Check(EasyTierHudRoster.Find(endpoint, rotatedRemote, at: 190001) is null
+    && EasyTierHudRoster.Find(endpoint, local, at: 190001)?.Name == "本机",
+    "true service disconnect or Quick SL reset clears remote mappings even if the EasyTier endpoint survives");
+EasyTierHudRoster.Observe(endpoint, remoteToken, "朋友的主机", "", 41);
 var secondRoom = new EasyTierHudEndpoint(2, "test", localToken, "本机", localId);
 Check(EasyTierHudRoster.Find(secondRoom, remote) is null, "room change discards old associations");
 

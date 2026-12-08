@@ -8,6 +8,7 @@ using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Platform;
+using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Platform.Steam;
 using Steamworks;
 using MegaCrit.Sts2.addons.mega_text;
@@ -16,7 +17,9 @@ namespace Sts2LanConnect.Scripts;
 
 internal static class LanPlayerProfileSync
 {
-    private const double ResendIntervalSeconds = 5d;
+    // Steam's local alias/persona cache can warm after the first received profile.
+    // Refresh names locally at the previous cadence, without another reliable broadcast.
+    private const double LocalNameRefreshSeconds = 5d;
 
     private static readonly FieldInfo? LobbyNameplateField = typeof(NRemoteLobbyPlayer)
         .GetField("_nameplateLabel", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -28,8 +31,8 @@ internal static class LanPlayerProfileSync
     private static INetGameService? _registeredService;
     internal static INetGameService? CurrentService => _registeredService;
     private static Action<NetErrorInfo>? _onDisconnected;
-    private static double _secondsUntilResend;
-    private static bool _localProfileDirty = true;
+    private static double _secondsUntilLocalRefresh;
+    private static readonly LanProfileCadence Cadence = new();
     private static readonly LanReadyPeerTracker ReadyPeers = new();
     private static readonly Dictionary<ulong, RemoteProfile> RemoteProfiles = new();
     private readonly record struct RemoteProfile(string Custom, string Persona, ulong SteamId);
@@ -38,22 +41,23 @@ internal static class LanPlayerProfileSync
     {
         UnregisterFromCurrentService();
         LanPlayerProfileRegistry.Clear();
+        EasyTierHudRoster.Clear();
         RemoteProfiles.Clear();
         _registeredService = null;
-        _secondsUntilResend = 0d;
-        _localProfileDirty = true;
+        _secondsUntilLocalRefresh = 0;
+        Cadence.Clear();
         ReadyPeers.Clear();
     }
 
     public static void MarkLocalProfileDirty()
     {
-        _localProfileDirty = true;
-        _secondsUntilResend = 0d;
+        Cadence.MarkDirty();
     }
 
     public static void Tick(double delta)
     {
-        _secondsUntilResend -= delta;
+        Cadence.Advance(delta);
+        _secondsUntilLocalRefresh -= delta;
         ObserveService(LanActiveGameService.Resolve(_registeredService));
 
         if (_registeredService is not { IsConnected: true } service) return;
@@ -63,18 +67,29 @@ internal static class LanPlayerProfileSync
         {
             foreach (var peer in host.ConnectedPeers)
                 if (peer.readyForBroadcasting) ReadyPeers.Add(peer.peerId);
-            if (ReadyPeers.Finish()) _localProfileDirty = true;
+            if (ReadyPeers.Finish()) Cadence.MarkDirty();
         }
 
-        if (!_localProfileDirty && _secondsUntilResend > 0d) return;
+        var hud = EasyTierSession.GetHudEndpointForService(service);
+        bool lan = hud is not null || service.Platform == PlatformType.None;
+        bool eligibleGuest = lan && service is NetClientGameService;
+        if (eligibleGuest && RunManager.Instance is { IsInProgress: true, IsCleaningUp: false } run
+            && ReferenceEquals(run.NetService, service))
+            Cadence.ObserveNativeReady();
+        // An early reliable broadcast made between version validation and host roster
+        // admission could make the other guests reply before this guest can hear them.
+        // Host broadcast proves readiness; a visible native lobby/run starts a bounded fallback.
+        bool send = Cadence.Due && (!eligibleGuest || Cadence.GuestMayPublish);
+        if (!send && _secondsUntilLocalRefresh > 0) return;
+        _secondsUntilLocalRefresh = LocalNameRefreshSeconds;
         string custom = LanConnectConfig.PreferredPlayerName;
         string? localPersona = SteamInitializer.Initialized ? TrySteam(SteamFriends.GetPersonaName, null) : null;
         LanPlayerProfileRegistry.Set(service.NetId, LanPlayerDisplayName.Prefer(custom, localPersona));
         foreach (var remote in RemoteProfiles) ApplyRemoteProfile(remote.Key, remote.Value);
 
+        if (!send) return;
         if (service is not NetHostGameService || ReadyPeers.Count > 0)
         {
-            var hud = EasyTierSession.GetHudEndpointForService(service);
             // Preserve the existing scope of the EasyTier identity hint. Do not
             // start transmitting Steam identities in plain LAN sessions.
             ulong steamId = hud?.SteamId ?? 0;
@@ -87,18 +102,24 @@ internal static class LanPlayerProfileSync
             });
         }
 
-        _localProfileDirty = false;
-        _secondsUntilResend = ResendIntervalSeconds;
+        Cadence.CompleteTick(lan);
     }
 
     public static void ObserveStartLobbyContainer(NRemoteLobbyPlayerContainer container)
     {
-        ObserveService(LanActiveGameService.Resolve(_registeredService, LanActiveGameService.VisibleLobby(container)));
+        ObserveVisibleLobby(LanActiveGameService.VisibleLobby(container));
     }
 
     public static void ObserveLoadLobbyContainer(NRemoteLoadLobbyPlayerContainer container)
     {
-        ObserveService(LanActiveGameService.Resolve(_registeredService, LanActiveGameService.VisibleLobby(container)));
+        ObserveVisibleLobby(LanActiveGameService.VisibleLobby(container));
+    }
+
+    private static void ObserveVisibleLobby(INetGameService? visible)
+    {
+        ObserveService(LanActiveGameService.Resolve(_registeredService, visible));
+        if (visible is NetClientGameService { IsConnected: true } && ReferenceEquals(_registeredService, visible))
+            Cadence.ObserveNativeReady();
     }
 
     public static void ObservePlayerStateContainer()
@@ -189,15 +210,22 @@ internal static class LanPlayerProfileSync
     {
         if (_registeredService is not { IsConnected: true } service || senderId == 0 || senderId == service.NetId)
             return;
-        if (!RemoteProfiles.ContainsKey(senderId) && RemoteProfiles.Count >= 64) return;
+        if (!RemoteProfiles.ContainsKey(senderId) && RemoteProfiles.Count >= LanProfileCadence.MaxSenders) return;
 
         var (custom, persona) = LanPlayerDisplayName.DecodeProfile(message.displayName);
         LanPlayerDisplayName.TryReadSteamId(message.HudSteamId, out ulong steamId);
         var profile = new RemoteProfile(custom, persona, steamId);
         RemoteProfiles[senderId] = profile;
         ApplyRemoteProfile(senderId, profile);
-        if (EasyTierSession.GetHudEndpointForService(service) is { } hud)
-            EasyTierHudRoster.Observe(hud, message.HudToken, message.HudHostname, message.HudSteamId, senderId);
+        string? validToken = null;
+        var hud = EasyTierSession.GetHudEndpointForService(service);
+        if (hud is not null && EasyTierHudRoster.Observe(hud, message.HudToken, message.HudHostname, message.HudSteamId, senderId))
+            validToken = message.HudToken;
+        if (service is NetClientGameService client && (hud is not null || service.Platform == PlatformType.None))
+        {
+            if (senderId == client.HostNetId) Cadence.ConfirmHostAdvertisement();
+            Cadence.ObserveGuest(senderId, validToken);
+        }
     }
 
     private static void ApplyRemoteProfile(ulong netId, RemoteProfile profile) =>
