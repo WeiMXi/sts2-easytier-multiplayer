@@ -43,6 +43,8 @@ internal static class EasyTierDiagnostics
         internal int LastHostHops = -1;
         internal int CombatRound = -1;
         internal LastQualitySample? RecentQuality;
+        // Accessed only by the serialized snapshot worker; never log keys/next-hop IDs.
+        internal readonly Dictionary<uint, (uint Next, int Hops, string Link)> ObservedRoutes = new();
     }
 
     internal sealed record LastQualitySample(long At, int Players, int Rtt, int LossBp);
@@ -259,14 +261,26 @@ internal static class EasyTierDiagnostics
         }
     }
 
-    internal static void Snapshot(Attempt a)
+    internal static void RecoveryEvent(EasyTierHudEndpoint endpoint, string safeEvent)
+    {
+        if (Volatile.Read(ref _active) is { } attempt && ReferenceEquals(attempt.Endpoint, endpoint))
+            Note(attempt, "game.recovery." + safeEvent);
+    }
+
+    internal static bool RecoverySnapshot(EasyTierHudEndpoint endpoint) =>
+        Volatile.Read(ref _active) is { } attempt && ReferenceEquals(attempt.Endpoint, endpoint)
+        && QueueSnapshot(attempt, duringRecovery: true);
+
+    internal static void Snapshot(Attempt a) => QueueSnapshot(a, duringRecovery: false);
+
+    private static bool QueueSnapshot(Attempt a, bool duringRecovery)
     {
         if (_path is null || a.Endpoint is not { } endpoint ||
-            Volatile.Read(ref a.SnapshotCount) >= 24 ||
+            (!duringRecovery && Volatile.Read(ref a.SnapshotCount) >= 24) ||
             a.Age.ElapsedMilliseconds - Interlocked.Read(ref a.LastSnapshot) < 1500 ||
-            Interlocked.CompareExchange(ref a.SnapshotRunning, 1, 0) != 0) return;
+            Interlocked.CompareExchange(ref a.SnapshotRunning, 1, 0) != 0) return false;
         Interlocked.Exchange(ref a.LastSnapshot, a.Age.ElapsedMilliseconds);
-        Interlocked.Increment(ref a.SnapshotCount);
+        if (!duringRecovery) Interlocked.Increment(ref a.SnapshotCount);
         _ = Task.Run(async () =>
         {
             try
@@ -276,6 +290,19 @@ internal static class EasyTierDiagnostics
                 var links = snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
                 var target = snapshot.Peers.FirstOrDefault(p => !p.Local && p.Ip == EasyTierRoom.HostIp);
                 if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
+                foreach (var p in snapshot.Peers.Where(p => !p.Local && !p.Public && p.Hops > 0 &&
+                    (p.Ip == EasyTierRoom.HostIp || p.Token is not null)))
+                {
+                    var via = p.Hops == 1 ? p : links.FirstOrDefault(hop => hop.Id == p.NextHop);
+                    var route = (Next: p.Hops == 1 ? p.Id : p.NextHop, Hops: p.Hops, Link: Protocol(via?.Tunnel));
+                    if (route.Next == 0) continue; // Partial CLI result: don't infer a change.
+                    if (a.ObservedRoutes.TryGetValue(p.Id, out var previous) &&
+                        (previous.Next != route.Next || previous.Hops != route.Hops ||
+                         (previous.Link != "unknown" && route.Link != "unknown" && route.Link != previous.Link)))
+                        Note(a, $"easy.route_change_observed target={(p.Ip == EasyTierRoom.HostIp ? "host" : "member")} hops_before={previous.Hops} hops_after={route.Hops} link_before={previous.Link} link_after={route.Link}");
+                    if (a.ObservedRoutes.Count < 96 || a.ObservedRoutes.ContainsKey(p.Id))
+                        a.ObservedRoutes[p.Id] = route;
+                }
                 int publicCount = links.Count(p => p.Public);
                 Volatile.Write(ref a.LastRelayCount, publicCount);
                 Volatile.Write(ref a.LastHostHops, target?.Hops ?? -1);
@@ -298,6 +325,7 @@ internal static class EasyTierDiagnostics
             }
             finally { Interlocked.Exchange(ref a.SnapshotRunning, 0); }
         });
+        return true;
     }
 
     private static string Protocol(string? raw)

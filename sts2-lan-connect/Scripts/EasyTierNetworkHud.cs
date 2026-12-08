@@ -28,6 +28,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private static readonly Color Violet = new("#d4b5ff");
     private PanelContainer _panel = null!;
     private Label _status = null!;
+    private Label _recovery = null!;
     private Label _hostQuality = null!;
     private Label _footer = null!;
     private ScrollContainer _scroll = null!;
@@ -75,6 +76,12 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         row.AddChild(_invite);
         row.AddChild(_toggle);
         _dock.AddChild(row);
+        _recovery = Text("", 16, Amber);
+        _recovery.HorizontalAlignment = HorizontalAlignment.Right;
+        _recovery.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _recovery.MouseFilter = Control.MouseFilterEnum.Ignore;
+        _recovery.Visible = false;
+        _dock.AddChild(_recovery);
 
         _panel = new PanelContainer { Visible = false };
         _panel.AddThemeStyleboxOverride("panel", Box(Surface, new Color("#3e646c"), 12, 12));
@@ -140,6 +147,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             _untilState = 0.25;
             endpoint = EasyTierSession.GetHudEndpoint();
+            var notice = endpoint is null ? null : EasyTierRunRecovery.Notice;
+            if (_recovery.Visible != (notice is not null)) _recovery.Visible = notice is not null;
+            if (notice is not null && _recovery.Text != notice) _recovery.Text = notice;
         }
         if (!ReferenceEquals(_source, endpoint))
         {
