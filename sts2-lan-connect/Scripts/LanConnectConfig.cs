@@ -165,7 +165,16 @@ internal static class LanConnectConfig
         {
             WriteIndented = true
         });
-        File.WriteAllText(path, json, Encoding.UTF8);
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, json, Encoding.UTF8);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
     }
 
     private static string GetConfigPath()

@@ -46,8 +46,15 @@ internal static class EasyTierHudIdentity
 
 internal static class EasyTierHudRoster
 {
+    internal const long MemberTtlMs = 180_000;
     private static EasyTierHudEndpoint? _endpoint;
     private static readonly Dictionary<string, (EasyTierHudMember Member, long Until)> Members = new();
+
+    internal static void Clear()
+    {
+        _endpoint = null;
+        Members.Clear();
+    }
 
     internal static void Observe(EasyTierHudEndpoint endpoint, string token, string name, string steamId, ulong sender)
     {
@@ -64,7 +71,7 @@ internal static class EasyTierHudRoster
                 if (record.Value.Until <= now) Members.Remove(record.Key);
             if (Members.Count >= 64) return;
         }
-        Members[token] = (member, now + 15_000);
+        Members[token] = (member, now + MemberTtlMs);
     }
 
     internal static EasyTierHudMember? Find(EasyTierHudEndpoint endpoint, EasyTierHudPeer peer)

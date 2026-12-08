@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -291,7 +293,9 @@ internal static class EasyTierSession
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         // Don't inherit unrelated EasyTier config or expose the secret in the command line.
         foreach (string key in new List<string>(info.Environment.Keys))
@@ -307,7 +311,7 @@ internal static class EasyTierSession
         string token = EasyTierHudIdentity.NewToken();
         string hostname = EasyTierHudIdentity.Clean(Environment.MachineName, 55);
         if (hostname.Length == 0) hostname = "本机";
-        Add("--hostname", token, "--console-log-level", "info");
+        Add("--hostname", token, "--console-log-level", "info", "--multi-thread", "--disable-sym-hole-punching");
         Add("--network-name", room.Name, "--no-tun", "--no-listener", "--rpc-portal", $"127.0.0.1:{rpcPort}",
             "--tcp-whitelist", "0", "--udp-whitelist", host ? LanConnectConstants.DefaultPort.ToString() : "0",
             "--peers");
@@ -537,8 +541,13 @@ internal static class EasyTierSession
         var info = new ProcessStartInfo
         {
             FileName = cli, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
+        foreach (string key in new List<string>(info.Environment.Keys))
+            if (key.StartsWith("ET_", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, "RUST_LOG", StringComparison.OrdinalIgnoreCase))
+                info.Environment.Remove(key);
         foreach (string arg in new[] { "-p", $"127.0.0.1:{rpcPort}", "-o", "json", "route", "list" })
             info.ArgumentList.Add(arg);
         try
@@ -586,10 +595,21 @@ internal static class EasyTierSession
         catch (JsonException) { return RouteProbe.OutputInvalid; }
     }
 
-    private static bool UdpListenerExists(ushort port)
+    internal static bool UdpListenerExists(ushort port)
     {
-        using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        try { sock.Bind(new IPEndPoint(IPAddress.Loopback, port)); return false; }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse) { return true; }
+        try
+        {
+            foreach (IPEndPoint ep in IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners())
+                if (ep.Port == port && ep.AddressFamily == AddressFamily.InterNetwork
+                    && (IPAddress.IsLoopback(ep.Address) || ep.Address.Equals(IPAddress.Any)))
+                    return true;
+            return false;
+        }
+        catch (NetworkInformationException)
+        {
+            using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            try { sock.Bind(new IPEndPoint(IPAddress.Loopback, port)); return false; }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse) { return true; }
+        }
     }
 }

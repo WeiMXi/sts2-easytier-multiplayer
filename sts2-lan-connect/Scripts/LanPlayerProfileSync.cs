@@ -16,7 +16,7 @@ namespace Sts2LanConnect.Scripts;
 
 internal static class LanPlayerProfileSync
 {
-    private const double ResendIntervalSeconds = 5d;
+    private const double ResendIntervalSeconds = 60d;
 
     private static readonly FieldInfo? LobbyNameplateField = typeof(NRemoteLobbyPlayer)
         .GetField("_nameplateLabel", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -32,12 +32,13 @@ internal static class LanPlayerProfileSync
     private static bool _localProfileDirty = true;
     private static int _lastReadyPeers;
     private static readonly Dictionary<ulong, RemoteProfile> RemoteProfiles = new();
-    private readonly record struct RemoteProfile(string Custom, string Persona, ulong SteamId);
+    private readonly record struct RemoteProfile(string Custom, string Persona, ulong SteamId, string HudToken);
 
     public static void Reset()
     {
         UnregisterFromCurrentService();
         LanPlayerProfileRegistry.Clear();
+        EasyTierHudRoster.Clear();
         RemoteProfiles.Clear();
         _registeredService = null;
         _secondsUntilResend = 0d;
@@ -191,15 +192,19 @@ internal static class LanPlayerProfileSync
     {
         if (_registeredService is not { IsConnected: true } service || senderId == 0 || senderId == service.NetId)
             return;
-        if (!RemoteProfiles.ContainsKey(senderId) && RemoteProfiles.Count >= 64) return;
+        bool known = RemoteProfiles.TryGetValue(senderId, out var previous);
+        if (!known && RemoteProfiles.Count >= 64) return;
 
         var (custom, persona) = LanPlayerDisplayName.DecodeProfile(message.displayName);
         LanPlayerDisplayName.TryReadSteamId(message.HudSteamId, out ulong steamId);
-        var profile = new RemoteProfile(custom, persona, steamId);
+        string hudToken = message.HudToken ?? string.Empty;
+        var profile = new RemoteProfile(custom, persona, steamId, hudToken);
         RemoteProfiles[senderId] = profile;
         ApplyRemoteProfile(senderId, profile);
         if (EasyTierSession.GetHudEndpointForService(service) is { } hud)
             EasyTierHudRoster.Observe(hud, message.HudToken, message.HudHostname, message.HudSteamId, senderId);
+        if (service is not NetHostGameService && (!known || !string.Equals(previous.HudToken, hudToken, StringComparison.Ordinal)))
+            _localProfileDirty = true;
     }
 
     private static void ApplyRemoteProfile(ulong netId, RemoteProfile profile) =>

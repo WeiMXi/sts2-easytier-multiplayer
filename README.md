@@ -12,7 +12,7 @@
 4. **续局**：同一存档通过「继续远程联机」重开。已入过该房间的队友可在列表选择「EasyTier 续局」。完全重启后，只要同一系统账号仍保有原房间记录，也可复用房间码。
 5. **快速 SL**：房主在暂停菜单确认后，全队回到上一处游戏自动存档。原队友可自动重连并准备；交接期间会尝试保留 EasyTier 路由，只重建游戏连接。
 
-跨网联机开箱即用：默认使用原有的四个社区节点，无需手动勾选。在「多人 → EasyTier 节点设置」可禁用、替换或添加自建节点；升级不会覆盖已保存的选择。第三方运营方可能看到连接来源 IP，直连失败时也可能中继游戏流量。局域网 IP 直连不使用这些节点。
+跨网联机开箱即用：默认使用三个社区节点，无需手动勾选。在「多人 → EasyTier 节点设置」可禁用、替换或添加自建节点；升级不会覆盖已保存的选择。第三方运营方可能看到连接来源 IP，直连失败时也可能中继游戏流量。局域网 IP 直连不使用这些节点。
 
 新开普通或恐惧房间时，即使 C 不是房主 A 的好友，也可以通过已经入房的好友 B 找到房间。续局时仅原存档成员可加入，且从队友发现续局需要本机仍记得该房间的房间码；换机器或清掉缓存后可向房主私下重新取得房间码。
 
@@ -30,6 +30,6 @@
 
 Unofficial co-op mod for Slay the Spire 2. LAN/IP and bundled EasyTier multiplayer (no virtual adapter), Steam discovery/invites, room-code fallback, save-and-resume, quick reload, lobby and in-game diagnostics. Download the platform ZIP from Releases and extract its `sts2_lan_connect` directory to the game's `mods/` directory. Players must use matching game and mod versions. Tested game build: Steam public-beta v0.114.0.
 
-Remote play uses four community bootstrap nodes by default. You can disable or replace them under Multiplayer → EasyTier node settings. Operators may see connecting IPs and may relay traffic. LAN/IP play does not require this setup. Existing explicit selections are preserved.
+Remote play uses three community bootstrap nodes by default. You can disable or replace them under Multiplayer → EasyTier node settings. Operators may see connecting IPs and may relay traffic. LAN/IP play does not require this setup. Existing explicit selections are preserved.
 
 The Mod is based on [STS2 LAN Connect by Yang LIU](https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod) under the MIT license. Bundled EasyTier has separate licensing and sources. Neither project is affiliated with Mega Crit or Valve.

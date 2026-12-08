@@ -27,7 +27,7 @@ internal static class EasyTierPeerCatalog
         new("tcp://225284.xyz:11010", "上海 · 电信 · 支持中转"),
         new("udp://et.basd1.de:11010", "社区备选 · BGP · 支持中转"),
         new("https://et-public.lctn.top/", "云南 · 联通 · HTTPS 发现 · 限速中转"),
-        new("wss://et.chinokou.cn", "国内组 · EdgeOne 全球可用区 · WSS 443 · 限速中转", true),
+        new("wss://et.chinokou.cn", "国内组 · EdgeOne 全球可用区 · WSS 443 · 限速中转"),
         new("tcp://et-cn-02.kivotos.online:11010", "浙江杭州 · 阿里云 · 限速中转"),
         new("tcp://net.vpspersonxu.xyz:11010", "浙江杭州 · 阿里云 · 不提供中转"),
         new("wss://et.w0m.top", "浙江杭州 · 阿里云 ESA · 不提供中转"),
@@ -69,6 +69,15 @@ internal static class EasyTierPeerCatalog
 
     // Recognize 0.1.17 stock without overriding a saved selection.
     private static readonly string[] Stock017 = [.. Stock013To016, "https://et-public.lctn.top/"];
+
+    // 0.1.18–0.1.29 included the rate-limited EdgeOne WSS relay by default.
+    private static readonly string[] Stock018To029 =
+    [
+        "tcp://easytier.weiai.org.cn:11010",
+        "tcp://183.230.36.171:11010",
+        "tcp://et1.fuis.top:11010",
+        "wss://et.chinokou.cn"
+    ];
 
     internal static string PreferencesPath()
     {
@@ -126,7 +135,7 @@ internal static class EasyTierPeerCatalog
         var legacyKeys = legacy.Select(Key).ToHashSet(StringComparer.Ordinal);
         if (legacy.Length == 0 || legacyKeys.SetEquals(LegacyDefaults.Select(Key)) || legacyKeys.SetEquals(Stock012.Select(Key))
             || legacyKeys.SetEquals(Stock013To016.Select(Key)) || legacyKeys.SetEquals(Stock017.Select(Key))
-            || legacyKeys.SetEquals(Defaults.Select(Key)))
+            || legacyKeys.SetEquals(Stock018To029.Select(Key)) || legacyKeys.SetEquals(Defaults.Select(Key)))
             return new(Defaults, []);
         return Validate(new(legacy, UnknownNodes(legacy)));
     }

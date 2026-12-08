@@ -83,8 +83,17 @@ Check(!EasyTierEnetMtu.ClampConnectOffer(connect) && connect.SequenceEqual(other
 
 Check(EasyTierSession.ParseHostRoute("[]") == EasyTierSession.RouteProbe.Missing
     && EasyTierSession.ParseHostRoute("non-json") == EasyTierSession.RouteProbe.OutputInvalid
-    && EasyTierSession.ParseHostRoute("""[{"ipv4":"10.0.0.1/24","path_len":2}]""") == EasyTierSession.RouteProbe.Found,
-    "route CLI outage, absent host, and present host are distinct");
+    && EasyTierSession.ParseHostRoute("""[{"ipv4":"10.0.0.1/24","path_len":2}]""") == EasyTierSession.RouteProbe.Found
+    && EasyTierSession.ParseHostRoute("""[{"hostname":"PublicServer_厦门电信中转站","ipv4":"","path_len":1},{"ipv4":"10.0.0.1/24","path_len":2}]""") == EasyTierSession.RouteProbe.Found,
+    "route CLI outage, absent host, and present host (including UTF-8 CJK hostnames) are distinct");
+using (var probeUdp = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
+{
+    probeUdp.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+    ushort boundPort = (ushort)((System.Net.IPEndPoint)probeUdp.LocalEndPoint!).Port;
+    Check(EasyTierSession.UdpListenerExists(boundPort), "read-only UDP listener check detects active loopback port");
+    probeUdp.Dispose();
+    Check(!EasyTierSession.UdpListenerExists(boundPort), "read-only UDP listener check clears after socket closes");
+}
 Check(EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 3, 8_000)
     && !EasyTierSession.ShouldTryNativeFromUnknownRoute(false, false, true, true, 3, 8_000)
     && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, true, true, true, 3, 8_000)

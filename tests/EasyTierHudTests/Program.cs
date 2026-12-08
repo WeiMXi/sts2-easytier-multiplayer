@@ -73,8 +73,45 @@ Check(EasyTierHudRoster.Find(endpoint, local)?.SteamId == localId
     "map room profile to opaque peer token");
 EasyTierHudRoster.Observe(endpoint, remoteToken, "collision", "", 42);
 Check(EasyTierHudRoster.Find(endpoint, remote)?.GameId == 41, "different sender cannot replace active token");
+EasyTierHudRoster.Clear();
+Check(EasyTierHudRoster.Find(endpoint, remote) is null, "explicit roster clear discards associations");
+EasyTierHudRoster.Observe(endpoint, remoteToken, "朋友的主机", remoteSteam.ToString(CultureInfo.InvariantCulture), 41);
 var secondRoom = new EasyTierHudEndpoint(2, "test", localToken, "本机", localId);
 Check(EasyTierHudRoster.Find(secondRoom, remote) is null, "room change discards old associations");
+
+string cjkSummary = JsonSerializer.Serialize(new object[] {
+    new { id = "11", ipv4 = "10.0.0.2", hostname = localToken, cost = "Local" },
+    new { id = "22", ipv4 = "", hostname = "PublicServer_厦门电信中转站", cost = "p2p" }
+});
+string cjkVerbose = JsonSerializer.Serialize(new object[] {
+    new { route = new { peer_id = 22, cost = 1, next_hop_peer_id = 22, hostname = "PublicServer_厦门电信中转站", ipv4_addr = (string?)null },
+        peer = new { conns = Array.Empty<object>() } }
+});
+Check(EasyTierHudReader.Parse(cjkSummary, cjkVerbose).Peers.Single(p => p.Public).Name == "厦门电信中转站",
+    "UTF-8 CJK relay hostname parses cleanly");
+
+if (OperatingSystem.IsLinux())
+{
+    string scratch = Path.Combine(Path.GetTempPath(), "sts2-hud-retry-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(scratch);
+    try
+    {
+        string flag = Path.Combine(scratch, "failed_once");
+        string cli = Path.Combine(scratch, "fake-cli");
+        File.WriteAllText(cli,
+            $"#!/bin/sh\nif [ ! -f '{flag}' ]; then\n  : > '{flag}'\n  exit 1\nfi\nprintf '%s' '[{{\"id\":\"22\",\"ipv4\":\"\",\"hostname\":\"PublicServer_厦门节点\",\"cost\":\"p2p\"}}]'\n");
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var retryEndpoint = new EasyTierHudEndpoint(1, cli, localToken, "本机", localId);
+        bool firstFailed = false;
+        try { await EasyTierHudReader.ReadAsync(retryEndpoint); }
+        catch (IOException) { firstFailed = true; }
+        Check(firstFailed, "initial CLI failure surfaces as IOException");
+        var recovered = await EasyTierHudReader.ReadAsync(retryEndpoint);
+        Check(recovered.Peers.Any(p => p.Public && p.Name == "厦门节点"),
+            "faulted snapshot task is not cached and UTF-8 CJK CLI output recovers on retry");
+    }
+    finally { Directory.Delete(scratch, recursive: true); }
+}
 
 Check(EasyTierHudText.Participant("好友备注", "Steam 名", "游戏名", "主机") == "好友备注", "local Steam alias wins");
 Check(EasyTierHudText.Participant(null, "[unknown]", "游戏名", "主机") == "游戏名", "unknown Steam persona falls back to game name");

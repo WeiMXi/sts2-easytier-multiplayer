@@ -13,6 +13,8 @@ namespace Sts2LanConnect.Scripts;
 internal sealed class EasyTierEnetMtu : IDisposable
 {
     internal const uint DatagramMtu = 1200;
+    private const int SocketBufferBytes = 2 * 1024 * 1024;
+    private const int SioUdpConnReset = unchecked((int)0x9800000C);
     private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
     private readonly IPEndPoint _easyTier;
     private readonly Task _pump;
@@ -25,6 +27,7 @@ internal sealed class EasyTierEnetMtu : IDisposable
         _easyTier = new IPEndPoint(IPAddress.Loopback, easyTierPort);
         try
         {
+            ConfigureSocket(_socket);
             _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             Port = (ushort)((IPEndPoint)_socket.LocalEndPoint!).Port;
             _pump = Pump();
@@ -33,6 +36,18 @@ internal sealed class EasyTierEnetMtu : IDisposable
         {
             _socket.Dispose();
             throw;
+        }
+    }
+
+    private static void ConfigureSocket(Socket socket)
+    {
+        try { socket.ReceiveBufferSize = SocketBufferBytes; } catch (SocketException) { }
+        try { socket.SendBufferSize = SocketBufferBytes; } catch (SocketException) { }
+        if (OperatingSystem.IsWindows())
+        {
+            try { socket.IOControl(SioUdpConnReset, new byte[4], null); }
+            catch (SocketException) { }
+            catch (PlatformNotSupportedException) { }
         }
     }
 
@@ -69,7 +84,10 @@ internal sealed class EasyTierEnetMtu : IDisposable
             catch (SocketException ex)
             {
                 if (_disposed) break;
-                if (ex.SocketErrorCode is not (SocketError.ConnectionReset or SocketError.ConnectionRefused))
+                if (ex.SocketErrorCode is not (SocketError.ConnectionReset or SocketError.ConnectionRefused
+                    or SocketError.MessageSize or SocketError.WouldBlock or SocketError.TryAgain
+                    or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable
+                    or SocketError.HostUnreachable or SocketError.NetworkUnreachable))
                     break;
             }
         }
