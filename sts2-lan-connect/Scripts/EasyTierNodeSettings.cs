@@ -38,7 +38,7 @@ internal static class EasyTierNodeSettings
         root.AddChild(new Label
         {
             Text = (forRemotePlay ? "远程联机尚未启用节点。请选择并保存后，再重试创建或加入。\n" : "")
-                + "默认不连接社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
+                + "跨网联机默认使用四个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
                 + "可手动勾选或添加信任的节点。自建时请确保全队至少启用一个共同可达的节点。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
@@ -63,13 +63,13 @@ internal static class EasyTierNodeSettings
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
         var add = new Button { Text = "添加节点" };
-        var recommend = new Button { Text = "勾选推荐社区节点" };
+        var reset = new Button { Text = "恢复默认勾选" };
         var clear = new Button { Text = "取消全部勾选" };
         editor.AddChild(input);
         editor.AddChild(add);
         root.AddChild(editor);
         var presets = new HBoxContainer();
-        presets.AddChild(recommend);
+        presets.AddChild(reset);
         presets.AddChild(clear);
         root.AddChild(presets);
 
@@ -95,7 +95,7 @@ internal static class EasyTierNodeSettings
                 child.QueueFree();
             }
 
-            void AddRow(string endpoint, string label, bool builtIn, bool isRecommended)
+            void AddRow(string endpoint, string label, bool builtIn, bool isDefault)
             {
                 string key = EasyTierPeerCatalog.Key(endpoint);
                 var row = new HBoxContainer();
@@ -116,7 +116,7 @@ internal static class EasyTierNodeSettings
                 row.AddChild(toggle);
                 row.AddChild(new Label
                 {
-                    Text = (isRecommended ? "推荐 · " : "") + label,
+                    Text = (isDefault ? "默认 · " : "") + label,
                     CustomMinimumSize = new Vector2(270, 0),
                     HorizontalAlignment = HorizontalAlignment.Right
                 });
@@ -143,7 +143,7 @@ internal static class EasyTierNodeSettings
             }
             rows.AddChild(new Label { Text = $"内置节点（{EasyTierPeerCatalog.Public.Count} 个）" });
             foreach (EasyTierPublicPeer peer in EasyTierPeerCatalog.Public)
-                AddRow(peer.Endpoint, peer.Label, true, peer.Recommended);
+                AddRow(peer.Endpoint, peer.Label, true, peer.Default);
         }
 
         void AddCustom()
@@ -172,15 +172,11 @@ internal static class EasyTierNodeSettings
         }
         add.Pressed += AddCustom;
         input.TextSubmitted += _ => AddCustom();
-        recommend.Pressed += () =>
+        reset.Pressed += () =>
         {
-            foreach (string endpoint in EasyTierPeerCatalog.Recommended)
-            {
-                if (enabled.Count >= EasyTierPeerCatalog.MaxEnabled) break;
-                enabled.Add(EasyTierPeerCatalog.Key(endpoint));
-            }
+            enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
             RefreshRows();
-            Status("点击保存才会启用勾选的节点。");
+            Status("已恢复默认勾选。点击保存后生效；自定义节点仍保留。");
         };
         clear.Pressed += () =>
         {
