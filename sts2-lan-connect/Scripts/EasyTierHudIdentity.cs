@@ -1,0 +1,85 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Sts2LanConnect.Scripts;
+
+internal sealed record EasyTierHudMember(string Name, ulong SteamId, ulong GameId);
+
+internal static class EasyTierHudIdentity
+{
+    // EasyTier 2.6.4 truncates host names to 32 characters. Only an opaque, per-session token is advertised.
+    internal static string NewToken() => "s2hud-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(10)).ToLowerInvariant();
+
+    internal static bool IsToken(string value)
+    {
+        if (value.Length != 26 || !value.StartsWith("s2hud-", StringComparison.Ordinal)) return false;
+        for (int i = 6; i < value.Length; i++)
+            if (value[i] is not (>= '0' and <= '9') and not (>= 'a' and <= 'f')) return false;
+        return true;
+    }
+
+    internal static string Clean(string value, int limit)
+    {
+        var text = new StringBuilder();
+        foreach (Rune rune in value.EnumerateRunes())
+        {
+            if (text.Length + rune.Utf16SequenceLength > limit) break;
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format) continue;
+            text.Append(rune.ToString());
+        }
+        return text.ToString().Trim();
+    }
+
+    internal static EasyTierHudMember? ReadMember(string token, string hostname, string steamId, ulong sender)
+    {
+        if (!IsToken(token) || sender == 0 || hostname.Length > 128 || steamId.Length > 20) return null;
+        ulong id = 0;
+        if (steamId.Length > 0 && (!ulong.TryParse(steamId, NumberStyles.None, CultureInfo.InvariantCulture, out id)
+            || id < 76561197960265728UL || id > 76561202255233023UL)) return null;
+        string name = Clean(hostname, 55);
+        return new EasyTierHudMember(name.Length == 0 ? "房间成员" : name, id, sender);
+    }
+}
+
+internal static class EasyTierHudRoster
+{
+    private static EasyTierHudEndpoint? _endpoint;
+    private static readonly Dictionary<string, (EasyTierHudMember Member, long Until)> Members = new();
+
+    internal static void Observe(EasyTierHudEndpoint endpoint, string token, string name, string steamId, ulong sender)
+    {
+        ResetIfNeeded(endpoint);
+        if (endpoint.Token == token) return;
+        EasyTierHudMember? member = EasyTierHudIdentity.ReadMember(token, name, steamId, sender);
+        if (member is null) return;
+
+        long now = Environment.TickCount64;
+        if (Members.TryGetValue(token, out var previous) && previous.Until > now && previous.Member.GameId != sender) return;
+        if (Members.Count >= 64 && !Members.ContainsKey(token))
+        {
+            foreach (var record in new List<KeyValuePair<string, (EasyTierHudMember Member, long Until)>>(Members))
+                if (record.Value.Until <= now) Members.Remove(record.Key);
+            if (Members.Count >= 64) return;
+        }
+        Members[token] = (member, now + 15_000);
+    }
+
+    internal static EasyTierHudMember? Find(EasyTierHudEndpoint endpoint, EasyTierHudPeer peer)
+    {
+        ResetIfNeeded(endpoint);
+        if (peer.Local) return new EasyTierHudMember(endpoint.Hostname, endpoint.SteamId, 0);
+        if (peer.Token is { } token && Members.TryGetValue(token, out var entry) && entry.Until > Environment.TickCount64)
+            return entry.Member;
+        return null;
+    }
+
+    private static void ResetIfNeeded(EasyTierHudEndpoint endpoint)
+    {
+        if (ReferenceEquals(_endpoint, endpoint)) return;
+        _endpoint = endpoint;
+        Members.Clear();
+    }
+}

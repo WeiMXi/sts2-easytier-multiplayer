@@ -1,0 +1,799 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+using MegaCrit.Sts2.Core.Multiplayer;
+
+namespace Sts2LanConnect.Scripts;
+
+internal sealed partial class EasyTierNetworkHud : CanvasLayer
+{
+    private static readonly Color Ink = new("#e9f6f3");
+    private static readonly Color Muted = new("#b4c9d1");
+    private static readonly Color Teal = new("#77e6cf");
+    private static readonly Color Amber = new("#ffc67c");
+    private static readonly Color Surface = new(0.045f, 0.085f, 0.115f, 0.96f);
+    private const string Notes = "直连链路累计计数，含协议流量。— 表示未上报。好友昵称在本机查询。";
+    private Font _hudFont = null!;
+    private readonly Button[] _tabs = new Button[3];
+    private Control _root = null!;
+    private VBoxContainer _dock = null!;
+    private Button _toggle = null!;
+    private Button _invite = null!;
+    private GridContainer? _detailGrid;
+    private EasyTierTopologyViewport? _graphViewport;
+    private readonly EasyTierGraphCamera _graphCamera = new();
+    private static readonly Color Blue = new("#9ecbff");
+    private static readonly Color Violet = new("#d4b5ff");
+    private PanelContainer _panel = null!;
+    private Label _status = null!;
+    private Label _hostQuality = null!;
+    private Label _footer = null!;
+    private ScrollContainer _scroll = null!;
+    private VBoxContainer _body = null!;
+    private readonly VBoxContainer[] _views = new VBoxContainer[3];
+    private readonly string?[] _layouts = new string?[3];
+    private readonly List<Action<IReadOnlyDictionary<uint, EasyTierHudPeer>>>[] _metricRefresh = [[], [], []];
+    private EasyTierTopologyView? _graph;
+    private double _paintAfter = -1;
+    private double _untilDockPaint;
+    private string? _buttonTitle, _buttonHint, _hostSummary;
+    private EasyTierHudEndpoint? _source;
+    private EasyTierHudEndpoint? _jobSource;
+    private EasyTierHudSnapshot? _snapshot;
+    private Task<EasyTierHudSnapshot>? _job;
+    private double _untilPoll, _untilState, _untilQuality;
+    private bool _open, _stale;
+    private int _tab = 2;
+
+    internal const long QualityRefreshMs = 4_000;
+    private const double DetailsRefreshSeconds = 2.0;
+    internal bool IsExpanded => _open && _source is not null;
+    internal static Font CreateHudFont() => EasyTierOverlayFont.Regular;
+
+    public override void _Ready()
+    {
+        ProcessMode = ProcessModeEnum.Always;
+        Layer = 45;
+        _hudFont = CreateHudFont();
+        _root = new Control { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false,
+            TextureFilter = CanvasItem.TextureFilterEnum.Linear };
+        AddChild(_root);
+        _root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        _dock = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        _dock.AddThemeConstantOverride("separation", 6);
+        _root.AddChild(_dock);
+        _dock.AnchorLeft = 1;
+        _dock.AnchorRight = 1;
+
+        var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _toggle = Action("网络 · F9", Toggle);
+        _invite = Action("邀请好友", EasyTierUi.ShowSteamFriends);
+        _invite.Visible = false;
+        row.AddChild(_invite);
+        row.AddChild(_toggle);
+        _dock.AddChild(row);
+
+        _panel = new PanelContainer { Visible = false };
+        _panel.AddThemeStyleboxOverride("panel", Box(Surface, new Color("#3e646c"), 12, 12));
+        _dock.AddChild(_panel);
+        var frame = new VBoxContainer();
+        frame.AddThemeConstantOverride("separation", 8);
+        _panel.AddChild(frame);
+        var bar = new HBoxContainer();
+        bar.AddThemeConstantOverride("separation", 7);
+        string[] tabs = { "拓扑图", "连接列表", "精简" };
+        for (int i = 0; i < tabs.Length; i++)
+        {
+            int index = i;
+            _tabs[i] = Action(tabs[i], () => SetView(index), toggle: true);
+            bar.AddChild(_tabs[i]);
+        }
+        frame.AddChild(bar);
+        _status = Text("EasyTier", 16, Teal);
+        _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        frame.AddChild(_status);
+        _hostQuality = Text("", 16, Blue);
+        _hostQuality.Visible = false;
+        _hostQuality.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        frame.AddChild(_hostQuality);
+        _scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Auto };
+        var views = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        for (int i = 0; i < _views.Length; i++)
+        {
+            _views[i] = new VBoxContainer { Visible = i == _tab, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            _views[i].AddThemeConstantOverride("separation", 6);
+            views.AddChild(_views[i]);
+        }
+        _body = _views[_tab];
+        _scroll.AddChild(views);
+        frame.AddChild(_scroll);
+        _footer = Text(Notes, 15, Muted);
+        _footer.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        frame.AddChild(_footer);
+        GetViewport().SizeChanged += Layout;
+        Layout();
+        SyncTabs();
+    }
+
+    public override void _ExitTree()
+    {
+        if (IsInstanceValid(GetViewport())) GetViewport().SizeChanged -= Layout;
+        if (_job is not null) _ = _job.ContinueWith(t => _ = t.Exception,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+    }
+
+    public override void _UnhandledKeyInput(InputEvent @event)
+    {
+        if (_source is null || @event is not InputEventKey { Pressed: true, Echo: false, Keycode: Key.F9 }) return;
+        Toggle();
+        GetViewport().SetInputAsHandled();
+    }
+
+    public override void _Process(double delta)
+    {
+        _untilState -= delta;
+        var endpoint = _source;
+        if (_untilState <= 0)
+        {
+            _untilState = 0.25;
+            endpoint = EasyTierSession.GetHudEndpoint();
+        }
+        if (!ReferenceEquals(_source, endpoint))
+        {
+            _source = endpoint;
+            _snapshot = null;
+            _graphCamera.Reset();
+            _stale = false;
+            _untilPoll = 0;
+            _root.Visible = endpoint is not null;
+            _untilQuality = _untilDockPaint = 0;
+            // Never show another room's cached controls after changing the connection.
+            for (int i = 0; i < _views.Length; i++) ClearView(i);
+            SyncTabs();
+            if (_open && endpoint is not null) RequestPaint();
+        }
+
+        if (_job is { IsCompleted: true } finished)
+        {
+            _job = null;
+            if (finished.IsCompletedSuccessfully && ReferenceEquals(_jobSource, _source))
+            {
+                _snapshot = finished.Result;
+                _stale = false;
+                if (_open && _source is not null) RequestPaint();
+            }
+            else if (finished.IsFaulted)
+            {
+                _ = finished.Exception;
+                if (ReferenceEquals(_jobSource, _source))
+                {
+                    _stale = true;
+                    if (_open && _source is not null) RequestPaint();
+                }
+            }
+        }
+
+        _untilQuality -= delta;
+        _untilDockPaint -= delta;
+        if (_source is not null && _untilQuality <= 0)
+        {
+            _untilQuality = 0.35;
+            SampleDock();
+        }
+        if (_source is not null && _untilDockPaint <= 0)
+        {
+            _untilDockPaint = QualityRefreshMs / 1000.0;
+            PaintDock();
+        }
+        _untilPoll -= delta;
+        if (_source is null || !_open) return;
+        if (_paintAfter >= 0 && (_paintAfter -= delta) <= 0)
+        {
+            _paintAfter = -1;
+            Render();
+        }
+        if (_job is null && _untilPoll <= 0)
+        {
+            _untilPoll = _tab == 2 ? QualityRefreshMs / 1000.0 : DetailsRefreshSeconds;
+            _jobSource = _source;
+            _job = EasyTierHudReader.ReadAsync(_source);
+        }
+    }
+
+    private void Toggle()
+    {
+        if (_source is null) return;
+        _open = !_open;
+        SyncTabs();
+        if (_open) RequestPaint();
+    }
+
+    private void SetView(int index)
+    {
+        if (_tab == index) { SyncTabs(); return; }
+        _tab = index;
+        if (_tab != 2) _untilPoll = Math.Min(_untilPoll, DetailsRefreshSeconds);
+        _body = _views[index];
+        _scroll.ScrollVertical = 0;
+        _scroll.ScrollHorizontal = 0;
+        SyncTabs();
+        RequestPaint();
+    }
+
+    private void SyncTabs()
+    {
+        if (_panel is null) return;
+        _panel.Visible = _open && _source is not null;
+        for (int i = 0; i < _tabs.Length; i++)
+        {
+            _tabs[i].SetPressedNoSignal(i == _tab);
+            _views[i].Visible = i == _tab;
+        }
+        Layout();
+    }
+
+    private void SampleDock()
+    {
+        if (_toggle is null) return;
+        bool invite = _source is not null && EasyTierSteamInvites.CanInvite;
+        if (_invite.Visible != invite) _invite.Visible = invite;
+        string? hostSummary = null;
+        string title = "网络 · F9";
+        string hint = "展开或收起网络面板";
+        if (_source is not null)
+        {
+            var service = EasyTierSession.GetHudGameService();
+            switch (service)
+            {
+                case NetClientGameService client when client.IsConnected:
+                    var guest = SampleGame(client, client.HostNetId);
+                    EasyTierDiagnostics.ObserveGameQuality(_source, 1, guest.Rtt, guest.Loss);
+                    title = EasyTierHudText.DockQuality(false, 1, guest.Rtt, guest.Loss) + "  ·  F9";
+                    hint = "到房主的游戏心跳往返时间和丢包估计";
+                    break;
+                case NetHostGameService host when host.IsConnected:
+                    int online = 0;
+                    double? worst = null, worstLoss = null;
+                    foreach (var peer in host.ConnectedPeers)
+                    {
+                        if (!peer.readyForBroadcasting) continue;
+                        online++;
+                        var sample = SampleGame(host, peer.peerId);
+                        if (sample.Rtt is double rtt && (worst is null || rtt > worst.Value)) worst = rtt;
+                        if (sample.Loss is double loss && (worstLoss is null || loss > worstLoss.Value)) worstLoss = loss;
+                    }
+                    EasyTierDiagnostics.ObserveGameQuality(_source, online, worst, worstLoss);
+                    title = EasyTierHudText.DockQuality(true, online, worst, null) + "  ·  F9";
+                    hostSummary = EasyTierHudText.HostSummary(online, worst, worstLoss);
+                    hint = "房主与已连接玩家之间的最高可用游戏 RTT";
+                    break;
+                default:
+                    EasyTierDiagnostics.ObserveGameQuality(_source, 0, null, null);
+                    hint = "展开或收起网络面板";
+                    break;
+            }
+        }
+        (_buttonTitle, _buttonHint, _hostSummary) = (title, hint, hostSummary);
+    }
+
+    private void PaintDock()
+    {
+        if (_buttonTitle is { } title && _toggle.Text != title) _toggle.Text = title;
+        if (_buttonHint is { } hint && _toggle.TooltipText != hint) _toggle.TooltipText = hint;
+        bool show = _hostSummary is not null;
+        if (_hostQuality.Visible != show) _hostQuality.Visible = show;
+        if (show && _hostQuality.Text != _hostSummary) _hostQuality.Text = _hostSummary;
+    }
+
+    private void Layout()
+    {
+        if (_dock is null || _scroll is null) return;
+        Vector2 view = GetViewport().GetVisibleRect().Size;
+        float width = Math.Min(_open ? (_tab == 2 ? 430 : 1004) : 460, Math.Max(260, view.X - 32));
+        float top = MathF.Round(Math.Clamp(view.Y * 0.09f, 36f, 96f));
+        _dock.OffsetLeft = -width - 16;
+        _dock.OffsetRight = -16;
+        _dock.OffsetTop = top;
+        _dock.OffsetBottom = top;
+        _scroll.CustomMinimumSize = new Vector2(0, Math.Max(114, Math.Min(_tab == 2 ? 190 : 545, view.Y - top - 201)));
+        _scroll.HorizontalScrollMode = _tab == 0 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
+        _scroll.VerticalScrollMode = _tab == 0 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
+        if (_graphViewport is not null && IsInstanceValid(_graphViewport)) _graphViewport.SetHeight(_scroll.CustomMinimumSize.Y);
+        if (_detailGrid is not null && IsInstanceValid(_detailGrid)) _detailGrid.Columns = width >= 760 ? 2 : 1;
+    }
+
+    private static string DescribeNodes(EasyTierHudSnapshot snapshot, EasyTierHudEndpoint? endpoint)
+    {
+        int relays = snapshot.Peers.Count(peer => peer.Public && !peer.Local);
+        string attempted = endpoint is { ConfiguredPeerCount: > 0 }
+            ? $" · 本局配置 {endpoint.ConfiguredPeerCount} 个引导地址" : "";
+        return $"EasyTier · 可见 {snapshot.Peers.Count} 个节点（含本机，{relays} 个中继）{attempted}";
+    }
+
+    private void RequestPaint()
+    {
+        // Reopen immediately with the last rendered view; first population happens after the next frames.
+        if (_paintAfter < 0) _paintAfter = .05;
+    }
+
+    private void ClearView(int tab)
+    {
+        foreach (Node child in _views[tab].GetChildren())
+        {
+            _views[tab].RemoveChild(child);
+            child.QueueFree();
+        }
+        _metricRefresh[tab].Clear();
+        _layouts[tab] = null;
+        if (tab == 0) { _graphViewport = null; _graph = null; }
+        if (tab == 1) _detailGrid = null;
+    }
+
+    private void Render()
+    {
+        string status = _snapshot is null
+            ? (_stale ? "暂时读不到本机 EasyTier 数据，正在重试" : "正在读取本机 EasyTier 数据…")
+            : (_stale ? "采集暂不可用 · 显示上次记录" : DescribeNodes(_snapshot, _source));
+        if (_status.Text != status) _status.Text = status;
+        string footer = _tab switch
+        {
+            0 => "拖动平移 · 滚轮缩放 · 适应重置。实线＝直连，虚线＝已知下一跳。 " + Notes,
+            1 => Notes + " 路径仅展示可识别的节点，多于两跳时可能省略。",
+            _ => "优先显示游戏实测 RTT，其次是直连 RTT；未测量显示 —。"
+        };
+        if (_footer.Text != footer) _footer.Text = footer;
+        if (_snapshot is not { Peers.Count: > 0 } snapshot)
+        {
+            if (_layouts[_tab] == "empty") return;
+            ClearView(_tab);
+            _layouts[_tab] = "empty";
+            _body.AddChild(Text("联机建立后，这里会显示节点。", 15, Muted));
+            return;
+        }
+        var endpoint = _source;
+        var shown = endpoint is null ? snapshot : new EasyTierHudSnapshot(snapshot.Peers.Select(peer =>
+        {
+            var member = EasyTierHudRoster.Find(endpoint, peer);
+            return member is null ? peer : peer with { Name = member.Name, SteamId = member.SteamId, GameId = member.GameId };
+        }).ToArray());
+        var displayNames = shown.Peers.ToDictionary(p => p.Id, PlayerName);
+        string Nickname(EasyTierHudPeer peer) => displayNames[peer.Id];
+        var byId = shown.Peers.ToDictionary(p => p.Id);
+        var layoutPeers = _tab == 2 ? shown.Peers.Where(p => !p.Public) : shown.Peers;
+        string layout = string.Join("\n", layoutPeers.Select(p => _tab == 2
+            ? $"{p.Id}|{Nickname(p)}"
+            : $"{p.Id}|{p.Local}|{p.Public}|{p.Hops}|{p.NextHop}|{p.Ip}|{p.Name}|{Nickname(p)}|{p.Version}|{p.Nat}|{p.Tunnel}"));
+        if (_layouts[_tab] == layout)
+        {
+            if (_tab == 0) _graph?.RefreshMetrics(byId);
+            else foreach (var update in _metricRefresh[_tab]) update(byId);
+            return;
+        }
+
+        int y = _scroll.ScrollVertical, x = _scroll.ScrollHorizontal, viewTab = _tab;
+        ClearView(_tab);
+        _layouts[_tab] = layout;
+        if (_tab == 0)
+        {
+            _graphViewport = new EasyTierTopologyViewport(_graphCamera, _hudFont);
+            _body.AddChild(_graphViewport);
+            _graph = new EasyTierTopologyView(shown, _hudFont, Nickname, QualityForPeer);
+            _graphViewport.SetGraph(_graph);
+            Layout();
+        }
+        else if (_tab == 1)
+        {
+            _detailGrid = new GridContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            _detailGrid.AddThemeConstantOverride("h_separation", 12);
+            _detailGrid.AddThemeConstantOverride("v_separation", 12);
+            _body.AddChild(_detailGrid);
+            Layout();
+            foreach (var peer in shown.Peers) AddDetails(peer, shown, Nickname);
+        }
+        else
+        {
+            CompactRow("玩家", "延迟", header: true);
+            foreach (var peer in shown.Peers.Where(p => !p.Public))
+            {
+                var delay = CompactRow(Nickname(peer), Latency(peer));
+                uint id = peer.Id;
+                _metricRefresh[2].Add(peers => UpdateText(delay, Latency(peers[id])));
+            }
+        }
+        Callable.From(() =>
+        {
+            if (!IsInstanceValid(_scroll) || viewTab != _tab) return;
+            _scroll.ScrollVertical = y;
+            _scroll.ScrollHorizontal = x;
+        }).CallDeferred();
+    }
+
+    internal static void UpdateText(Label label, string text)
+    {
+        if (label.Text != text) label.Text = text;
+    }
+
+    private static string PlayerName(EasyTierHudPeer peer)
+    {
+        if (peer.Public) return "—";
+        string? name = peer.GameId != 0 ? LanPlayerProfileRegistry.GetKnownName(peer.GameId) : null;
+        if (!string.IsNullOrEmpty(name)) return name;
+        string fallback = peer.Local ? LanPlayerProfileSync.ResolveLocalName()
+            : LanPlayerProfileSync.ResolveFriendName(peer.SteamId);
+        return fallback.Length != 0 ? fallback : peer.Name;
+    }
+
+    internal readonly record struct Quality(double? Rtt, double? Loss, bool Game)
+    {
+        internal string Delay(bool local = false) => EasyTierHudText.Latency(local, Rtt, null);
+        internal string Drop => EasyTierHudText.Loss(Loss);
+        internal bool Known => Rtt is not null || Loss is not null;
+        internal Color Color => !Known ? Muted : Rtt is > 160 || Loss is > 0.06 ? new("#ff908a")
+            : Rtt is > 90 || Loss is > 0.02 ? Amber : Teal;
+    }
+
+    internal static Quality SampleGame(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service, ulong id)
+    {
+        try
+        {
+            var sample = service.GetStatsForPeer(id);
+            if (sample is not null)
+            {
+                double? rtt = EasyTierHudText.ValidDelay(sample.PingMsec) ? sample.PingMsec : null;
+                // The game stores a ratio. Its initial 0 is not a measurement until a reply arrives.
+                double? loss = sample.LastReceivedTime.HasValue && EasyTierHudText.ValidLoss(sample.PacketLoss)
+                    ? sample.PacketLoss : null;
+                return new Quality(rtt, loss, true);
+            }
+        }
+        catch (InvalidOperationException) { }
+        catch (KeyNotFoundException) { }
+        return default;
+    }
+
+    private static Quality QualityForPeer(EasyTierHudPeer peer)
+    {
+        if (!peer.Local && peer.GameId != 0 && EasyTierSession.GetHudGameService() is { IsConnected: true } service
+            && (service is NetHostGameService || (service is NetClientGameService client && client.HostNetId == peer.GameId)))
+        {
+            var game = SampleGame(service, peer.GameId);
+            if (game.Known) return game;
+        }
+        return new Quality(peer.LinkMs, peer.LinkLoss, false);
+    }
+
+    private static string Latency(EasyTierHudPeer peer) => QualityForPeer(peer).Delay(peer.Local);
+
+    private Label CompactRow(string id, string delay, bool header = false)
+    {
+        var row = new HBoxContainer();
+        var left = Text(id, 17, header ? Muted : Ink);
+        left.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        left.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        var right = Text(delay, 17, header ? Muted : Teal);
+        right.HorizontalAlignment = HorizontalAlignment.Right;
+        right.CustomMinimumSize = new Vector2(85, 0);
+        row.AddChild(left);
+        row.AddChild(right);
+        _body.AddChild(row);
+        return right;
+    }
+
+    private void AddDetails(EasyTierHudPeer peer, EasyTierHudSnapshot all, Func<EasyTierHudPeer, string> nickname)
+    {
+        var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        Color roleColor = peer.Public ? Violet : peer.Local ? Blue : Teal;
+        card.AddThemeStyleboxOverride("panel", Box(new Color("#111d2a"), new Color("#334255"), 12, 12));
+        var stack = new VBoxContainer();
+        stack.AddThemeConstantOverride("separation", 8);
+        card.AddChild(stack);
+        var line = new HBoxContainer();
+        line.AddThemeConstantOverride("separation", 7);
+        var title = Text(peer.Public ? peer.Name : nickname(peer), 18, Ink);
+        title.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        line.AddChild(title);
+        line.AddChild(Pill(peer.Local ? "本机" : peer.Public ? "中继" : "玩家", roleColor));
+        stack.AddChild(line);
+        Quality q = QualityForPeer(peer);
+        if (!peer.Local)
+        {
+            var quality = new HBoxContainer();
+            PanelContainer pill = Pill(q.Delay() + "  ·  丢包 " + q.Drop, q.Color);
+            var value = pill.GetChild<Label>(0);
+            quality.AddChild(pill);
+            var kind = Text(q.Known ? q.Game ? "游戏心跳" : "直连链路" : "", 13, Muted);
+            quality.AddChild(kind);
+            stack.AddChild(quality);
+            uint id = peer.Id;
+            Color lastColor = q.Color;
+            _metricRefresh[1].Add(peers =>
+            {
+                var next = QualityForPeer(peers[id]);
+                UpdateText(value, next.Delay() + "  ·  丢包 " + next.Drop);
+                UpdateText(kind, next.Known ? next.Game ? "游戏心跳" : "直连链路" : "");
+                if (lastColor != next.Color)
+                {
+                    lastColor = next.Color;
+                    value.AddThemeColorOverride("font_color", lastColor);
+                }
+            });
+        }
+        stack.AddChild(new HSeparator());
+
+        if (!peer.Local)
+        {
+            var traffic = new HBoxContainer();
+            traffic.AddThemeConstantOverride("separation", 12);
+            traffic.AddChild(Metric("↑ 发送累计", peer.Sent, Blue, out var sent));
+            traffic.AddChild(Metric("↓ 接收累计", peer.Received, Teal, out var received));
+            stack.AddChild(traffic);
+            uint id = peer.Id;
+            _metricRefresh[1].Add(peers =>
+            {
+                UpdateText(sent, peers[id].Sent);
+                UpdateText(received, peers[id].Received);
+            });
+        }
+        var endpoint = Text($"主机 {peer.Name}   ·   虚拟 IP {peer.Ip ?? "—"}", 15, Muted);
+        endpoint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        stack.AddChild(endpoint);
+        if (peer.Version is not null || peer.Nat is not null || peer.Tunnel is not null)
+        {
+            var meta = Text(string.Join("   ·   ", new[] { peer.Version is null ? null : "ET " + peer.Version,
+                peer.Nat is null ? null : "NAT " + peer.Nat, peer.Tunnel is null ? null : "隧道 " + peer.Tunnel }
+                .Where(x => x is not null)), 14, Muted);
+            meta.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            stack.AddChild(meta);
+        }
+        stack.AddChild(Text("连接路径", 14, Ink));
+        var path = new HFlowContainer();
+        path.AddThemeConstantOverride("h_separation", 4);
+        path.AddThemeConstantOverride("v_separation", 4);
+        path.AddChild(Pill("本机", Blue));
+        if (!peer.Local && peer.Hops > 0)
+        {
+            if (peer.Hops > 1)
+            {
+                var hop = all.Peers.FirstOrDefault(n => n.Id == peer.NextHop);
+                path.AddChild(Text("›", 15, Muted));
+                path.AddChild(Pill(hop is null ? "未知下一跳" : hop.Public ? hop.Name : nickname(hop), Violet));
+                if (peer.Hops > 2) path.AddChild(Text("…", 15, Muted));
+            }
+            path.AddChild(Text("›", 15, Muted));
+            path.AddChild(Pill(peer.Public ? peer.Name : nickname(peer), roleColor));
+            if (peer.Hops > 1) path.AddChild(Text($"{peer.Hops} 跳", 14, Muted));
+        }
+        else if (!peer.Local) path.AddChild(Text("路径未上报", 14, Muted));
+        stack.AddChild(path);
+        _detailGrid!.AddChild(card);
+    }
+
+    private Control Metric(string title, string value, Color color, out Label text)
+    {
+        var v = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        v.AddChild(Text(title, 13, Muted));
+        text = Text(value, 15, color);
+        text.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        v.AddChild(text);
+        return v;
+    }
+
+    private PanelContainer Pill(string text, Color color)
+    {
+        var pill = new PanelContainer();
+        pill.AddThemeStyleboxOverride("panel", Box(new Color("#213249"), new Color("#385069"), 9, 4));
+        var label = Text(text, 14, color);
+        label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        label.CustomMinimumSize = new Vector2(Math.Min(164, _hudFont.GetStringSize(text, fontSize: 14).X), 0);
+        pill.AddChild(label);
+        return pill;
+    }
+
+    private Label Text(string value, int size, Color color) => MakeLabel(_hudFont, value, size, color);
+
+    internal static Label MakeLabel(Font font, string value, int size, Color color)
+    {
+        var result = new Label { Text = value, MouseFilter = Control.MouseFilterEnum.Ignore };
+        result.AddThemeFontOverride("font", font);
+        result.AddThemeFontSizeOverride("font_size", size);
+        result.AddThemeColorOverride("font_color", color);
+        return result;
+    }
+
+    private Button Action(string name, Action handler, bool toggle = false)
+    {
+        var b = new Button { Text = name, ToggleMode = toggle, FocusMode = Control.FocusModeEnum.None };
+        b.AddThemeFontOverride("font", _hudFont);
+        b.AddThemeFontSizeOverride("font_size", 17);
+        b.AddThemeColorOverride("font_color", Ink);
+        b.AddThemeColorOverride("font_pressed_color", Ink);
+        b.AddThemeStyleboxOverride("normal", Box(new Color("#203743"), new Color("#48717b"), 7, 8));
+        b.AddThemeStyleboxOverride("hover", Box(new Color("#2d5260"), Teal, 7, 8));
+        b.AddThemeStyleboxOverride("pressed", Box(new Color("#225651"), Teal, 7, 8));
+        b.Pressed += () => handler();
+        return b;
+    }
+
+    internal static StyleBoxFlat Box(Color bg, Color border, int radius, int padding)
+    {
+        var box = new StyleBoxFlat { BgColor = bg, BorderColor = border,
+            ContentMarginLeft = padding, ContentMarginRight = padding,
+            ContentMarginTop = padding, ContentMarginBottom = padding };
+        box.SetCornerRadiusAll(radius);
+        box.SetBorderWidthAll(1);
+        return box;
+    }
+}
+
+internal sealed partial class EasyTierTopologyView : Control
+{
+    private const float CardWidth = 240, CardHeight = 158, Gap = 73, RowGap = 22, Left = 17;
+    private const int Header = 50;
+    private static readonly Color Blue = new("#91bbfb"), Violet = new("#c4a1f7"), Mint = new("#83dacc");
+    private readonly EasyTierHudSnapshot? _snapshot;
+    private readonly Dictionary<uint, Rect2> _nodes = new();
+    private readonly List<(Vector2[] Points, bool Dashed)> _wires = new();
+    private readonly Font? _font;
+    private readonly Func<EasyTierHudPeer, string>? _nickname;
+    private readonly Func<EasyTierHudPeer, EasyTierNetworkHud.Quality>? _quality;
+    private EasyTierHudPeer? _local;
+
+    public EasyTierTopologyView() { }
+    internal EasyTierTopologyView(EasyTierHudSnapshot snapshot, Font font,
+        Func<EasyTierHudPeer, string> nickname, Func<EasyTierHudPeer, EasyTierNetworkHud.Quality> quality)
+    {
+        _snapshot = snapshot;
+        _font = font;
+        _nickname = nickname;
+        _quality = quality;
+        MouseFilter = MouseFilterEnum.Ignore;
+        ClipContents = true;
+    }
+
+    private readonly List<Action<IReadOnlyDictionary<uint, EasyTierHudPeer>>> _refresh = [];
+
+    internal void RefreshMetrics(IReadOnlyDictionary<uint, EasyTierHudPeer> peers)
+    {
+        foreach (var update in _refresh) update(peers);
+    }
+
+    public override void _Ready()
+    {
+        if (_snapshot is null) return;
+        _local = _snapshot.Peers.FirstOrDefault(p => p.Local);
+        var first = _snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
+        var farther = _snapshot.Peers.Where(p => !p.Local && p.Hops != 1).ToArray();
+        int rows = Math.Max(1, Math.Max(first.Length, farther.Length));
+        float height = Header + rows * CardHeight + (rows - 1) * RowGap;
+        float y = Header + MathF.Round((height - Header - CardHeight) / 2);
+        if (_local is not null) Place(_local, 0, y);
+        for (int i = 0; i < first.Length; i++) Place(first[i], 1, Header + i * (CardHeight + RowGap));
+        for (int i = 0; i < farther.Length; i++) Place(farther[i], 2, Header + i * (CardHeight + RowGap));
+        CustomMinimumSize = new Vector2(Left * 2 + CardWidth * (farther.Length > 0 ? 3 : 2)
+            + Gap * (farther.Length > 0 ? 2 : 1), Math.Max(250, height + 18));
+        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        PlaceLabel(new Rect2(Left, 12, 132, 25), $"● 本机 {(_local is null ? 0 : 1)}", 15, Blue);
+        PlaceLabel(new Rect2(Left + 142, 12, 155, 25), $"● 中继 {_snapshot.Peers.Count(p => p.Public)}", 15, Violet);
+        PlaceLabel(new Rect2(Left + 302, 12, 153, 25), $"● 玩家 {_snapshot.Peers.Count(p => !p.Public && !p.Local)}", 15, Mint);
+        foreach (var peer in _snapshot.Peers.Where(p => !p.Local))
+        {
+            uint parent = peer.Hops == 1 ? _local?.Id ?? 0 : peer.NextHop;
+            if (parent == peer.Id || !_nodes.TryGetValue(parent, out Rect2 from) ||
+                !_nodes.TryGetValue(peer.Id, out Rect2 to) || from.Position.X >= to.Position.X) continue;
+            var a = new Vector2(from.End.X, from.GetCenter().Y);
+            var b = new Vector2(to.Position.X, to.GetCenter().Y);
+            Vector2[] curve = Enumerable.Range(0, 25).Select(i => Curve(a, b, i / 24f)).ToArray();
+            _wires.Add((curve, peer.Hops != 1));
+            if (peer.Hops == 1 && first.Length <= 4)
+            {
+                var middle = curve[12];
+                var edge = PlaceLabel(new Rect2(middle.X - 34, middle.Y - 26, 68, 21),
+                    peer.LinkMs is > 0 ? EasyTierHudText.Latency(false, null, peer.LinkMs) : "", 13, Blue, centered: true);
+                uint id = peer.Id;
+                _refresh.Add(peers => EasyTierNetworkHud.UpdateText(edge, peers[id].LinkMs is > 0
+                    ? EasyTierHudText.Latency(false, null, peers[id].LinkMs) : ""));
+            }
+        }
+        foreach (var peer in _snapshot.Peers)
+        {
+            if (!_nodes.TryGetValue(peer.Id, out Rect2 box)) continue;
+            var q = _quality!(peer);
+            string role = peer.Local ? "本机" : peer.Public ? "中继" : "玩家";
+            Color roleColor = peer.Local ? Blue : peer.Public ? Violet : Mint;
+            float x = box.Position.X + 12, y0 = box.Position.Y;
+            PlaceLabel(new Rect2(x, y0 + 5, CardWidth - 65, 31),
+                peer.Public ? peer.Name : _nickname!(peer), 17, roleColor);
+            PlaceLabel(new Rect2(box.End.X - 50, y0 + 7, 42, 27), role, 13, roleColor, centered: true);
+            PlaceLabel(new Rect2(x, y0 + 43, CardWidth - 24, 20),
+                "IP  " + (peer.Ip ?? "—"), 15, new Color("#c4cfe0"));
+            if (peer.Local)
+                PlaceLabel(new Rect2(x, y0 + 67, CardWidth - 24, 20), peer.Name, 15, Blue);
+            else
+            {
+                var qualityLabel = PlaceLabel(new Rect2(x, y0 + 66, CardWidth - 24, 22),
+                    q.Delay() + "  ·  丢包 " + q.Drop, 16, q.Color);
+                if (!peer.Public && peer.Name != _nickname!(peer))
+                    PlaceLabel(new Rect2(x, y0 + 89, CardWidth - 24, 20), "主机  " + peer.Name, 14, new Color("#a6b7cd"));
+                var sent = PlaceLabel(new Rect2(x, y0 + 111, CardWidth - 24, 20), "↑ " + peer.Sent, 14, new Color("#c4cfe0"));
+                var received = PlaceLabel(new Rect2(x, y0 + 132, CardWidth - 24, 20), "↓ " + peer.Received, 14, new Color("#c4cfe0"));
+                uint id = peer.Id;
+                Color last = q.Color;
+                _refresh.Add(peers =>
+                {
+                    var current = peers[id];
+                    var next = _quality!(current);
+                    EasyTierNetworkHud.UpdateText(qualityLabel, next.Delay() + "  ·  丢包 " + next.Drop);
+                    EasyTierNetworkHud.UpdateText(sent, "↑ " + current.Sent);
+                    EasyTierNetworkHud.UpdateText(received, "↓ " + current.Received);
+                    if (last != next.Color)
+                    {
+                        last = next.Color;
+                        qualityLabel.AddThemeColorOverride("font_color", last);
+                    }
+                });
+            }
+        }
+        QueueRedraw();
+    }
+
+    private void Place(EasyTierHudPeer peer, int col, float y) =>
+        _nodes[peer.Id] = new Rect2(Left + col * (CardWidth + Gap), y, CardWidth, CardHeight);
+
+    private Label PlaceLabel(Rect2 box, string text, int size, Color color, bool centered = false)
+    {
+        var label = EasyTierNetworkHud.MakeLabel(_font!, text, size, color);
+        label.HorizontalAlignment = centered ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        label.VerticalAlignment = VerticalAlignment.Center;
+        label.ClipText = true;
+        label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        AddChild(label);
+        label.Position = box.Position;
+        label.Size = box.Size;
+        return label;
+    }
+
+    private static Vector2 Curve(Vector2 a, Vector2 b, float t)
+    {
+        float s = 1 - t;
+        float bend = (b.X - a.X) * 0.53f;
+        return s * s * s * a + 3 * s * s * t * (a + new Vector2(bend, 0)) +
+            3 * s * t * t * (b - new Vector2(bend, 0)) + t * t * t * b;
+    }
+
+    public override void _Draw()
+    {
+        if (_snapshot is null) return;
+        DrawRect(new Rect2(Vector2.Zero, Size), new Color("#0c141f"));
+        var dots = new List<Vector2>();
+        for (int x = 12; x < Size.X; x += 23)
+            for (int y = 12; y < Size.Y; y += 23)
+            {
+                dots.Add(new Vector2(x, y));
+                dots.Add(new Vector2(x + 1.3f, y));
+            }
+        if (dots.Count > 0) DrawMultiline(dots.ToArray(), new Color("#304158"), 1.6f, true);
+        foreach (var wire in _wires)
+        {
+            var points = wire.Points;
+            Color tint = wire.Dashed ? new Color("#9676bd") : new Color("#688dbb");
+            if (wire.Dashed)
+                for (int i = 0; i < points.Length - 1; i += 3)
+                    DrawLine(points[i], points[Math.Min(i + 2, points.Length - 1)], tint, 2, true);
+            else DrawPolyline(points, tint, 2.5f, true);
+            DrawCircle(points[0], 4f, tint, antialiased: true);
+            DrawCircle(points[^1], 4f, tint, antialiased: true);
+        }
+        foreach (var peer in _snapshot.Peers)
+        {
+            if (!_nodes.TryGetValue(peer.Id, out Rect2 box)) continue;
+            var color = peer.Public ? new Color("#654d8a") : peer.Local ? new Color("#446b9c") : new Color("#377878");
+            var inner = peer.Public ? new Color("#312441") : peer.Local ? new Color("#213b5b") : new Color("#203b3c");
+            DrawStyleBox(EasyTierNetworkHud.Box(new Color("#142131"), color, 10, 0), box);
+            var band = new Rect2(box.Position + new Vector2(1, 1), new Vector2(box.Size.X - 2, 36));
+            DrawStyleBox(EasyTierNetworkHud.Box(inner, inner, 9, 0), band);
+        }
+    }
+}

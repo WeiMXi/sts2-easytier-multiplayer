@@ -1,0 +1,266 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.Loader;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
+using MegaCrit.Sts2.Core.Multiplayer.Serialization;
+using MegaCrit.Sts2.Core.Multiplayer.Transport;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves.Runs;
+using MegaCrit.Sts2.Core.Unlocks;
+
+var gameDir = Path.GetFullPath(args[0]);
+AssemblyLoadContext.Default.Resolving += (ctx, n) =>
+{
+    var p = Path.Combine(gameDir, n.Name + ".dll");
+    return File.Exists(p) ? ctx.LoadFromAssemblyPath(p) : null;
+};
+var modAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[1]));
+if (args.Length == 4 && args[2] == "--read-rooms") VerifyColdProcess(modAssembly, args[3]);
+else Run(modAssembly, args);
+
+
+static void Run(Assembly mod, string[] paths)
+{
+    const BindingFlags s = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+    var reload = mod.GetType("Sts2LanConnect.Scripts.LanQuickReload", throwOnError: true)!;
+    var method = reload.GetMethod("IsCurrentCheckpoint", s)!;
+    Check(reload.GetField("CloseToMenu", s)!.GetValue(null) is MethodInfo { ReturnType: var type } && type == typeof(Task),
+        "native pause-to-menu entry present");
+    Check(reload.GetField("StartTime", s)!.GetValue(null) is FieldInfo { FieldType: var time } && time == typeof(long),
+        "native run start-time field present");
+
+    var rejoin = mod.GetType("Sts2LanConnect.Scripts.LanQuickReloadRejoin", throwOnError: true)!;
+    var prompt = rejoin.GetMethod("CanPromptForQuit", s)!;
+    bool Prompts(NetError reason, long now, long expiry) => (bool)prompt.Invoke(null, [reason, now, expiry])!;
+    Check(Prompts(NetError.Quit, 10, 11) && !Prompts(NetError.Quit, 11, 11)
+        && !Prompts(NetError.Timeout, 10, 11) && !Prompts(NetError.InternalError, 10, 11),
+        "quick rejoin accepts a fresh host Quit notice only, not expiry or generic failure");
+
+    const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    var notice = mod.GetType("Sts2LanConnect.Scripts.LanQuickReloadNotice", throwOnError: true)!;
+    var kindType = mod.GetType("Sts2LanConnect.Scripts.LanQuickReloadNoticeKind", throwOnError: true)!;
+    var tag = notice.GetField("Kind", fields)!;
+    var recipient = notice.GetField("Recipient", fields)!;
+    var token = notice.GetField("Token", fields)!;
+    var accepts = notice.GetMethod("Accepts", fields)!;
+    foreach (object kind in Enum.GetValues(kindType))
+    {
+        var message = (INetMessage)Activator.CreateInstance(notice, nonPublic: true)!;
+        tag.SetValue(message, kind);
+        recipient.SetValue(message, 73UL);
+        token.SetValue(message, 42UL);
+        var writer = new PacketWriter();
+        message.Serialize(writer);
+        var reader = new PacketReader();
+        reader.Reset(writer.Buffer.AsSpan(0, writer.BytePosition).ToArray());
+        var roundTrip = (INetMessage)Activator.CreateInstance(notice, nonPublic: true)!;
+        roundTrip.Deserialize(reader);
+        bool Accepted(ulong local) => (bool)accepts.Invoke(roundTrip, [kind, local])!;
+        Check(writer.BitPosition == 17 * 8 && reader.BitPosition == writer.BitPosition
+            && roundTrip.Mode == NetTransferMode.Reliable && !roundTrip.ShouldBroadcast && !roundTrip.ShouldBuffer
+            && Equals(tag.GetValue(roundTrip), kind) && Equals(token.GetValue(roundTrip), 42UL)
+            && Accepted(73) && !Accepted(74), $"{kind}: native wire carries only recipient, nonce, kind and rejects another recipient");
+        token.SetValue(roundTrip, 0UL);
+        Check(!Accepted(73), $"{kind}: rejects a zero nonce");
+    }
+
+    var join = mod.GetType("Sts2LanConnect.Scripts.JoinFriendScreenPatches", throwOnError: true)!;
+    var roomType = mod.GetType("Sts2LanConnect.Scripts.EasyTierRoom", throwOnError: true)!;
+    var remembered = mod.GetType("Sts2LanConnect.Scripts.EasyTierRememberedRooms", true)!;
+    var stateProperty = remembered.GetProperty("Current", s)!;
+    var empty = stateProperty.PropertyType.GetField("Empty", s)!.GetValue(null);
+    var syntheticRoom = roomType.GetMethod("Create", s)!.Invoke(null, null);
+    var remember = join.GetMethod("RememberJoinedRoom", s)!;
+    remember.Invoke(null, [syntheticRoom]);
+    Check(ReferenceEquals(join.GetProperty("LastJoinedRoom", s)!.GetValue(null), syntheticRoom)
+        && join.GetMethod("JoinQuickReloadAsync", s) is not null,
+        "quick reload and the manual last-room fallback use the same known room");
+
+    var progress = mod.GetType("Sts2LanConnect.Scripts.LanQuickReloadProgress", true)!;
+    var stageType = progress.GetNestedType("Stage", BindingFlags.NonPublic)!;
+    var nextStage = progress.GetMethod("NextGuestRouteStage", s)!;
+    string Next(string stage, bool local, bool handshake) =>
+        nextStage.Invoke(null, [Enum.Parse(stageType, stage), local, handshake])!.ToString()!;
+    Check(Next("GuestOpen", false, false) == "GuestOpen"
+        && Next("GuestOpen", true, false) == "GuestFind"
+        && Next("GuestFind", true, true) == "GuestHandshake"
+        && Next("GuestHandshake", true, false) == "GuestHandshake"
+        && Next("GuestReady", true, true) == "GuestReady"
+        && Next("GuestWait", true, true) == "GuestWait",
+        "passive Quick SL stages advance from EasyTier startup to lookup to native handshake without regressing");
+
+    void Apply(string methodName, object room) => progress.GetMethod(methodName, s)!.Invoke(null, [room]);
+    bool IsReconnect(object room) => (bool)progress.GetMethod("IsGuestReconnecting", s)!.Invoke(null, [room])!;
+    var otherRoom = roomType.GetMethod("Create", s)!.Invoke(null, null)!;
+    Apply("BeginGuest", syntheticRoom!);
+    bool waitingOnly = !IsReconnect(syntheticRoom!);
+    Apply("BeginGuestAttempt", syntheticRoom!);
+    bool exactActiveAttempt = IsReconnect(syntheticRoom!) && !IsReconnect(otherRoom);
+    Apply("NoteGuestReady", syntheticRoom!);
+    Check(waitingOnly && exactActiveAttempt && !IsReconnect(syntheticRoom!),
+        "Quick SL route timing applies only to the current room while an actual guest attempt is active");
+
+    var resume = mod.GetType("Sts2LanConnect.Scripts.EasyTierResumeLobby", true)!;
+    var markerMethod = resume.GetMethod("Marker", s)!;
+    var marker = (string)markerMethod.Invoke(null, [syntheticRoom])!;
+    var unrelatedRoom = roomType.GetMethod("Create", s)!.Invoke(null, null);
+    var unrelatedMarker = (string)markerMethod.Invoke(null, [unrelatedRoom])!;
+    var encode = (string)roomType.GetMethod("Encode", fields)!.Invoke(syntheticRoom, null)!;
+    var find = join.GetMethod("FindRememberedRoom", s)!;
+    stateProperty.SetValue(null, empty);
+    Check(marker.Length == 32 && marker != unrelatedMarker && !encode.Contains(marker)
+        && find.Invoke(null, [marker]) is null,
+        "presence marker is not a room code and cannot identify an unknown guest room");
+    remember.Invoke(null, [syntheticRoom]);
+    Check(ReferenceEquals(find.Invoke(null, [marker]), syntheticRoom)
+        && find.Invoke(null, [unrelatedMarker]) is null && find.Invoke(null, [encode]) is null,
+        "only a known EasyTier room is discoverable through resumed Steam presence");
+    stateProperty.SetValue(null, empty);
+    var unlock = mod.GetType("Sts2LanConnect.Scripts.LanConnectHostFlow", true)!.GetMethod("DreadUnlocked", s)!;
+    var dread = typeof(GameMode).Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Dread.NDreadScreen", true)!;
+    Check(unlock.ReturnType == typeof(bool) && dread.GetMethod("InitializeMultiplayerAsHost") is not null
+        && dread.GetMethod("InitializeMultiplayerAsClient") is not null && dread.GetProperty("Lobby") is not null,
+        "native Dread has separate host/client initialization and a multiplayer lobby");
+    foreach (string name in new[] { "StandardLobby", "CustomLobby", "DailyLobby" })
+        Check(resume.GetField(name, s)!.GetValue(null) is FieldInfo { FieldType.Name: "LoadRunLobby" },
+            $"native {name} slot exposes load-lobby readiness");
+    var full = resume.GetMethod("HasFullRoster", s)!;
+    bool Full(ulong[] expected, ulong[] actual) => (bool)full.Invoke(null, [expected, actual])!;
+    Check(Full([1, 2, 3], [3, 1, 2]) && !Full([1, 2, 3], [1, 2])
+        && !Full([1, 2, 3], [1, 2, 2]) && !Full([1, 2, 3], [1, 2, 4]),
+        "auto-ready host requires exactly the saved roster");
+
+    typeof(ModelDb).GetMethod("Init", s, new[] { typeof(Type[]) })!.Invoke(null, new object[] { new[] { typeof(Ironclad) } });
+    var id = ModelDb.GetId<Ironclad>();
+    var cache = typeof(ModelIdSerializationCache);
+    Seed("_categoryNameToNetIdMap", "_netIdToCategoryNameMap", "CategoryIdBitSize", id.Category);
+    Seed("_entryNameToNetIdMap", "_netIdToEntryNameMap", "EntryIdBitSize", id.Entry);
+    cache.GetField("_initialized", s)!.SetValue(null, true);
+    typeof(ModelDb).GetMethod("InitIds", s)!.Invoke(null, null);
+
+    foreach (int n in new[] { 2, 9 })
+    {
+        ulong[] ids = Enumerable.Range(1, n).Select(i => (ulong)i).ToArray();
+        var save = new SerializableRun
+        {
+            StartTime = 117, SerializableRng = new() { Seed = "ABC123", Rngs = [] },
+            SerializableOdds = new(), SerializableSharedRelicGrabBag = new() { RelicIdLists = [] },
+            ExtraFields = new(), EventsSeen = [],
+            Players = ids.Select(peer => new SerializablePlayer
+            {
+                NetId = peer, CharacterId = id, CurrentHp = 21, MaxHp = 40,
+                Rng = new() { Rngs = [] }, Odds = new(), RelicGrabBag = new() { RelicIdLists = [] },
+                ExtraFields = new(), UnlockState = new SerializableUnlockState { UnlockedEpochs = [], EncountersSeen = [] }
+            }).ToList()
+        };
+        bool Match(long start, string seed, IEnumerable<ulong> peers) =>
+            (bool)method.Invoke(null, new object[] { save, start, seed, peers })!;
+        Check(Match(117, "ABC123", ids.Reverse()) &&
+            !Match(116, "ABC123", ids) && !Match(117, "ABC124", ids) &&
+            !Match(117, "ABC123", ids.Skip(1)) && !Match(117, "ABC123", ids.Skip(1).Append(999UL)),
+            $"{n} players: accepts current save only; rejects wrong run/seed/roster");
+
+        var rememberHost = resume.GetMethod("RememberHostedRoom", s)!;
+        var forCheckpoint = resume.GetMethod("ForCheckpoint", s)!;
+        rememberHost.Invoke(null, [syntheticRoom, save, 0]);
+        Check(ReferenceEquals(forCheckpoint.Invoke(null, [save, 0]), syntheticRoom),
+            $"{n} players: normal continue reuses the room of the same checkpoint");
+        save.SerializableRng.Seed = "OTHER";
+        Check(forCheckpoint.Invoke(null, [save, 0]) is null,
+            $"{n} players: different saves never reuse an older room");
+        save.SerializableRng.Seed = "ABC123";
+        Check(forCheckpoint.Invoke(null, [save, 1]) is null,
+            $"{n} players: changing save profile cannot reuse an older room");
+
+        var message = new ClientLoadJoinResponseMessage
+        {
+            serializableRun = save,
+            playersAlreadyConnected = ids.Select(peer => new LoadRunLobbyPlayer
+            { id = peer, isModded = true, isReady = peer == 1 }).ToList()
+        };
+        var writer = new PacketWriter();
+        // Avoid Godot-native logging from PacketWriter growth in this CLI-only fixture.
+        typeof(PacketWriter).GetProperty("Buffer", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!
+            .SetValue(writer, new byte[64 * 1024]);
+        message.Serialize(writer);
+        var reader = new PacketReader();
+        reader.Reset(writer.Buffer.AsSpan(0, writer.BytePosition).ToArray());
+        var received = new ClientLoadJoinResponseMessage();
+        received.Deserialize(reader);
+        Check(reader.BitPosition == writer.BitPosition && received.serializableRun?.StartTime == 117 &&
+            received.serializableRun.SerializableRng.Seed == "ABC123" &&
+            received.serializableRun.Players.Select(p => (p.NetId, p.CurrentHp)).SequenceEqual(ids.Select(i => (i, 21))) &&
+            received.playersAlreadyConnected!.Select(p => (p.id, p.isReady)).SequenceEqual(ids.Select(i => (i, i == 1))),
+            $"{n} players: native resume packet preserves full checkpoint roster, readiness and HP");
+    }
+
+    string directory = Path.Combine(Path.GetTempPath(), "sts2-room-test-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var storeType = mod.GetType("Sts2LanConnect.Scripts.EasyTierRoomStore", true)!;
+        var store = Activator.CreateInstance(storeType, fields, null, [directory], null)!;
+        remembered.GetMethod("Load", s)!.Invoke(null, [store]);
+        var older = roomType.GetMethod("Create", s)!.Invoke(null, null)!;
+        remembered.GetMethod("SetHost", s)!.Invoke(null, ["synthetic-key", older]);
+        join.GetMethod("RememberJoinedRoom", s)!.Invoke(null, [older]);
+        join.GetMethod("RememberJoinedRoom", s)!.Invoke(null, [syntheticRoom]);
+        if (OperatingSystem.IsLinux())
+        {
+            var file = Path.Combine(directory, "rooms-v1");
+            Check(File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite)
+                && File.GetUnixFileMode(directory) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+                && Directory.GetFiles(directory).Length == 1,
+                "Linux credential file and directory are private and no temp copies survive");
+        }
+        var startChild = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        foreach (string a in new[] { Assembly.GetExecutingAssembly().Location, paths[0], paths[1], "--read-rooms", directory })
+            startChild.ArgumentList.Add(a);
+        using var child = Process.Start(startChild)!;
+        if (!child.WaitForExit(15_000)) { child.Kill(true); throw new InvalidOperationException("Restart fixture timed out"); }
+        Check(child.ExitCode == 0, "a completely fresh process restores hosted and multiple guest room credentials");
+        File.WriteAllText(Path.Combine(directory, "rooms-v1"), "broken");
+        bool corruptRejected = false;
+        try { storeType.GetMethod("Read", fields)!.Invoke(store, null); }
+        catch (TargetInvocationException ex) when (ex.InnerException is System.Text.Json.JsonException or IOException)
+        { corruptRejected = true; }
+        Check(corruptRejected, "corrupted credential file is rejected");
+    }
+    finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+
+    void Seed(string map, string reverse, string bits, string value)
+    {
+        ((Dictionary<string, int>)cache.GetField(map, s)!.GetValue(null)!).Add(value, 1);
+        ((List<string>)cache.GetField(reverse, s)!.GetValue(null)!).Add(value);
+        cache.GetProperty(bits, s)!.SetValue(null, 2);
+    }
+    static void Check(bool ok, string label)
+    {
+        if (!ok) throw new InvalidOperationException(label);
+        Console.WriteLine("PASS " + label);
+    }
+}
+
+static void VerifyColdProcess(Assembly mod, string directory)
+{
+    const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    var storeType = mod.GetType("Sts2LanConnect.Scripts.EasyTierRoomStore", true)!;
+    var store = Activator.CreateInstance(storeType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+        null, [directory], null)!;
+    var remembered = mod.GetType("Sts2LanConnect.Scripts.EasyTierRememberedRooms", true)!;
+    remembered.GetMethod("Load", flags)!.Invoke(null, [store]);
+    var state = remembered.GetProperty("Current", flags)!.GetValue(null)!;
+    var host = state.GetType().GetProperty("Host")!.GetValue(state);
+    var guests = (Array)state.GetType().GetProperty("Guests")!.GetValue(state)!;
+    var checkpoint = (string?)state.GetType().GetProperty("Checkpoint")!.GetValue(state);
+    var resume = mod.GetType("Sts2LanConnect.Scripts.EasyTierResumeLobby", true)!;
+    var join = mod.GetType("Sts2LanConnect.Scripts.JoinFriendScreenPatches", true)!;
+    var resumeTag = resume.GetMethod("Marker", flags)!.Invoke(null, [host]);
+    var match = join.GetMethod("FindRememberedRoom", flags)!.Invoke(null, [resumeTag]);
+    if (checkpoint != "synthetic-key" || host is null || guests.Length != 2
+        || !Equals(guests.GetValue(1), host) || Equals(guests.GetValue(0), host)
+        || !Equals(match, host)) throw new InvalidOperationException("Cold room lookup failed");
+}

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanConnectConstants.cs" Link="LanConnectConstants.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanPlayerDisplayName.cs" Link="LanPlayerDisplayName.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanPlayerProfileRegistry.cs" Link="LanPlayerProfileRegistry.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanServiceSelection.cs" Link="LanServiceSelection.cs"/>
+  </ItemGroup>
+</Project>
