@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for project in EasyTierHudTests EasyTierInviteTests EasyTierPeerCatalogTests LanPlayerProfileTests; do
+    dotnet run --project "tests/$project" -c Release
+done
+if [[ -n "${1:-}" ]]; then
+    data="$(cd "$1" && pwd)"
+    for project in EasyTierInviteGameWireTests LanPlayerProfileGameWireTests; do
+        dotnet build "tests/$project" -c Release "-p:Sts2DataDir=$data"
+        dotnet "tests/$project/bin/Release/net9.0/$project.dll" "$data"
+    done
+    if [[ -n "${2:-}" ]]; then
+        mod="$(realpath "$2")"
+        for project in LanExpandedLobbyTests LanQuickReloadTests LanCombatLogTests; do
+            dotnet build "tests/$project" -c Release "-p:Sts2DataDir=$data"
+            dotnet "tests/$project/bin/Release/net9.0/$project.dll" "$data" "$mod"
+        done
+    fi
+fi

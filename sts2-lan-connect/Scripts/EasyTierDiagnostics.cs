@@ -1,0 +1,285 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Threading.Channels;
+
+namespace Sts2LanConnect.Scripts;
+
+// Only classified events and numeric counters reach disk. Never store raw child output,
+// Godot messages, room credentials, endpoints, peer identifiers or packet contents.
+internal static class EasyTierDiagnostics
+{
+    internal const string FileName = "sts2-lan-connect-debug.log";
+    private static readonly Channel<LogEntry> LogQueue = Channel.CreateBounded<LogEntry>(
+        new BoundedChannelOptions(512) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+    private static readonly Lazy<Task> LogWorker = new(() => Task.Run(WriteLogAsync));
+    private sealed record LogEntry(string Path, string Line, TaskCompletionSource? Flush = null);
+    private static readonly Stopwatch Clock = Stopwatch.StartNew();
+    private const long FileLimit = 256 * 1024;
+    private static string? _path;
+    private static int _run;
+    private static int _opened;
+    private static Attempt? _active;
+
+    internal static void Initialize(string path) => _path = path;
+
+    internal sealed class Attempt(bool host)
+    {
+        internal int Number { get; } = Interlocked.Increment(ref _run);
+        internal bool Host { get; } = host;
+        internal Stopwatch Age { get; } = Stopwatch.StartNew();
+        internal ConcurrentDictionary<string, int> Counts { get; } = new();
+        internal EasyTierHudEndpoint? Endpoint;
+        internal int SnapshotRunning;
+        internal int SnapshotCount;
+        internal long LastSnapshot = -3000;
+        internal readonly QualityWindow Quality = new();
+        internal long LastQualityRouteSnapshot = -30_000;
+    }
+
+    internal static Attempt Begin(bool host)
+    {
+        var attempt = new Attempt(host);
+        Note(attempt, "easy.start");
+        return attempt;
+    }
+
+    internal static void Attach(Attempt a, EasyTierHudEndpoint endpoint)
+    {
+        a.Endpoint = endpoint;
+        Volatile.Write(ref _active, a);
+        Note(a, $"easy.config peer_count={endpoint.ConfiguredPeerCount}");
+    }
+
+    internal static void End(Attempt a, int exitCode)
+    {
+        Interlocked.CompareExchange(ref _active, null, a);
+        Note(a, $"easy.stop exit={exitCode}");
+    }
+
+    internal static void Native(string context, string message)
+    {
+        string? stage = ClassifyNative(context, message);
+        if (stage is null) return;
+        Attempt? attempt = Volatile.Read(ref _active);
+        Note(attempt, stage);
+        if (attempt != null && stage is "game.enet.host_request_received" or
+            "game.enet.guest_request_sent" or "game.version.received" or "game.join.failed" or
+            "game.enet.host_disconnected")
+            Snapshot(attempt);
+    }
+
+    internal static void FrameGap(int ms, bool network, bool chat)
+    {
+        if (Volatile.Read(ref _active) is { } attempt)
+            Note(attempt, $"ui.frame_gap ms={ms} network={network} chat={chat}");
+    }
+
+    internal static void Boundary(string stage)
+    {
+        var attempt = Volatile.Read(ref _active);
+        Note(attempt, stage);
+        if (attempt != null) Snapshot(attempt);
+    }
+
+    internal static string? ClassifyNative(string context, string message)
+    {
+        if (context is not ("ENetClient" or "ENetHost" or "HandshakeManager" or "JoinFlow")) return null;
+        bool Has(string value) => message.Contains(value, StringComparison.OrdinalIgnoreCase);
+        return context switch
+        {
+            "ENetClient" when Has("Sending handshake with net ID") => "game.enet.guest_request_sent",
+            "ENetClient" when Has("Timed out waiting for handshake ack") => "game.enet.guest_ack_timeout",
+            "ENetClient" when Has("Received non-success code during handshake") || Has("did not match ours") => "game.enet.guest_ack_rejected",
+            "ENetClient" when Has("Received disconnection packet") => "game.enet.guest_disconnected",
+            "ENetHost" when Has("Received handshake packet") => "game.enet.host_request_received",
+            "ENetHost" when Has("Acknowledging handshake") => "game.enet.host_ack_attempt",
+            "ENetHost" when Has("Timed out waiting for handshake") => "game.enet.host_request_timeout",
+            "ENetHost" when Has("Disconnecting client") => Has("HandshakeTimeout") ? "game.enet.host_handshake_timeout" : "game.enet.host_disconnect_requested",
+            "ENetHost" when Has("disconnected, reason") => "game.enet.host_disconnected",
+            "HandshakeManager" when Has("Got handshake from sender") => "game.version.received",
+            "HandshakeManager" when Has("did not send a readable handshake") => "game.version.unreadable",
+            "HandshakeManager" when Has("Mismatch in gameplay-relevant mods") => "game.version.mod_mismatch",
+            "HandshakeManager" when Has("Version mismatch") => "game.version.game_mismatch",
+            "JoinFlow" when Has("Beginning join") => "game.join.begin",
+            "JoinFlow" when Has("CancelledJoin") => "game.join.cancelled",
+            "JoinFlow" when Has("Failed to connect to the host") || Has("disconnected from host while joining") => "game.join.failed",
+            _ => null
+        };
+    }
+
+    internal static string? ClassifyCore(string line)
+    {
+        bool Has(string value) => line.Contains(value, StringComparison.OrdinalIgnoreCase);
+        if (Has("get_redirected_url: https://")) return "core.https.discovery";
+        if (Has("get txt record")) return "core.txt.answer";
+        if (Has("srv_lookup response")) return "core.srv.answer";
+        if (Has("resolve txt record failed") || Has("txt_lookup failed") || Has("no valid url found"))
+            return "core.txt.failed";
+        if (Has("no srv record found") || Has("failed to choose a srv record"))
+            return "core.srv.no_candidate";
+        if (Has("address already in use") || Has("os error 10048")) return "core.bind.in_use";
+        if (Has("permission denied") || Has("os error 10013")) return "core.permission_denied";
+        if (Has("connection refused")) return "core.connect.refused";
+        if (Has("timed out") || Has("timeout")) return "core.timeout";
+        if (Has("network is unreachable") || Has("no route to host")) return "core.route.unreachable";
+        if (Has("connect error") || Has("connect failed") || Has("failed to connect")) return "core.connect.failed";
+        if (Has("new peer conn") || Has("tunnel connected") || Has("connect success")) return "core.peer.connected";
+        if (Has(" WARN ") || Has(" ERROR ") || Has("panicked at")) return "core.warning_or_error";
+        return null;
+    }
+
+    internal static void CoreLine(Attempt a, string? line)
+    {
+        if (_path is null || line is null) return;
+        try
+        {
+            if (ClassifyCore(line) is not { } stage) return;
+            int count = a.Counts.AddOrUpdate(stage, 1, (_, n) => n + 1);
+            if (count <= 3 || count is 10 or 30 or 100)
+                Note(a, $"{stage} count={count}");
+        }
+        catch { /* A diagnostic must never stop output draining or the game. */ }
+    }
+
+    // Invoked on the game thread from the HUD's existing heartbeat view, even while
+    // collapsed. We do not send a probe or collect peer addresses or IDs.
+    internal static void ObserveGameQuality(EasyTierHudEndpoint endpoint, int players, double? rtt, double? loss)
+    {
+        if (_path is null || Volatile.Read(ref _active) is not { } a || !ReferenceEquals(a.Endpoint, endpoint))
+            return;
+        var now = a.Age.ElapsedMilliseconds;
+        if (a.Quality.Add(now, players, rtt, loss) is not { } row) return;
+        Note(a, $"game.quality players={row.Players} observations={row.Observations} min_rtt_ms={row.MinRtt} max_rtt_ms={row.MaxRtt} max_loss_bp={row.MaxLossBp}");
+        if (row.MaxRtt >= 250 && now - a.LastQualityRouteSnapshot >= 30_000)
+        {
+            a.LastQualityRouteSnapshot = now;
+            Snapshot(a);
+        }
+    }
+
+    internal readonly record struct QualityRecord(int Players, int Observations, int MinRtt, int MaxRtt, int MaxLossBp);
+
+    internal sealed class QualityWindow
+    {
+        private long _start = -1;
+        private int _observations, _min = -1, _max = -1, _loss = -1;
+
+        internal QualityRecord? Add(long now, int players, double? rtt, double? loss)
+        {
+            if (players <= 0) { Reset(); return null; }
+            if (_start < 0) _start = now;
+            bool valid = false;
+            if (rtt is double ms && double.IsFinite(ms) && ms > 0 && ms <= 60000)
+            {
+                int sample = (int)Math.Round(ms);
+                _min = _min < 0 ? sample : Math.Min(_min, sample);
+                _max = Math.Max(_max, sample);
+                valid = true;
+            }
+            if (loss is double fraction && double.IsFinite(fraction) && fraction >= 0 && fraction <= 1)
+            {
+                _loss = Math.Max(_loss, (int)Math.Round(fraction * 10000));
+                valid = true;
+            }
+            if (valid) _observations++;
+            if (now - _start < 10_000) return null;
+
+            QualityRecord? row = _observations > 0 ? new(players, _observations, _min, _max, _loss) : null;
+            Reset();
+            return row;
+        }
+
+        private void Reset()
+        {
+            _start = -1;
+            _observations = 0;
+            _min = _max = _loss = -1;
+        }
+    }
+
+    internal static void Snapshot(Attempt a)
+    {
+        if (_path is null || a.Endpoint is not { } endpoint ||
+            Volatile.Read(ref a.SnapshotCount) >= 24 ||
+            a.Age.ElapsedMilliseconds - Interlocked.Read(ref a.LastSnapshot) < 1500 ||
+            Interlocked.CompareExchange(ref a.SnapshotRunning, 1, 0) != 0) return;
+        Interlocked.Exchange(ref a.LastSnapshot, a.Age.ElapsedMilliseconds);
+        Interlocked.Increment(ref a.SnapshotCount);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
+                var snapshot = await EasyTierHudReader.ReadAsync(endpoint).ConfigureAwait(false);
+                var links = snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
+                var target = snapshot.Peers.FirstOrDefault(p => !p.Local && p.Ip == EasyTierRoom.HostIp);
+                if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
+                string kinds = string.Join(",", links.Select(p => Protocol(p.Tunnel)).Distinct().Order());
+                int directPlayers = snapshot.Peers.Count(p => !p.Local && p.Token is not null && p.Hops == 1);
+                int relayedPlayers = snapshot.Peers.Count(p => !p.Local && p.Token is not null && p.Hops > 1);
+                ulong rx = links.Aggregate(0UL, (sum, p) => sum + (p.RxPackets ?? 0));
+                ulong tx = links.Aggregate(0UL, (sum, p) => sum + (p.TxPackets ?? 0));
+                int rtt = target?.LinkMs is double ms && ms >= 0 && ms <= 60000 ? (int)Math.Round(ms) : -1;
+                Note(a, $"easy.snapshot peers={snapshot.Peers.Count} relays={snapshot.Peers.Count(p => p.Public)} direct_links={links.Length} links={kinds} direct_players={directPlayers} relayed_players={relayedPlayers} host_hops={target?.Hops ?? -1} host_link_rtt_ms={rtt} link_rx_packets={rx} link_tx_packets={tx}");
+            }
+            catch
+            {
+                if (ReferenceEquals(Volatile.Read(ref _active), a)) Note(a, "easy.snapshot.unavailable");
+            }
+            finally { Interlocked.Exchange(ref a.SnapshotRunning, 0); }
+        });
+    }
+
+    private static string Protocol(string? raw)
+    {
+        if (raw is null || raw.Length > 32) return "unknown";
+        string[] parts = raw.Split('-');
+        return parts.All(p => p is "tcp" or "udp" or "ws" or "wss" or "quic" or "wg" or "faketcp" or "txt" or "srv" or "https" or "ring")
+            ? raw : "other";
+    }
+
+    // Called only with fixed event names, primitive numeric/boolean data, or enum names.
+    internal static void Note(Attempt? a, string stage)
+    {
+        string? file = _path;
+        if (file is null) return;
+        var where = a is null ? "attempt=- role=game" : $"attempt={a.Number} role={(a.Host ? "host" : "guest")} age_ms={a.Age.ElapsedMilliseconds}";
+        _ = LogWorker.Value;
+        LogQueue.Writer.TryWrite(new(file, $"{DateTime.UtcNow:O} t_ms={Clock.ElapsedMilliseconds} {where} {stage}"));
+    }
+
+    internal static async Task FlushAsync()
+    {
+        if (_path is not { } path) return;
+        _ = LogWorker.Value;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LogQueue.Writer.TryWrite(new(path, "", done));
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+    }
+
+    private static async Task WriteLogAsync()
+    {
+        await foreach (var entry in LogQueue.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            if (entry.Flush is { } flush) { flush.TrySetResult(); continue; }
+            try
+            {
+                string file = entry.Path;
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                if (new FileInfo(file) is { Exists: true, Length: >= FileLimit })
+                    File.Move(file, file + ".1", overwrite: true);
+                using var writer = File.AppendText(file);
+                if (Interlocked.Exchange(ref _opened, 1) == 0)
+                    writer.WriteLine($"{DateTime.UtcNow:O} version={typeof(EasyTierDiagnostics).Assembly.GetName().Version?.ToString(3) ?? "unknown"} diagnostic.begin os={(OperatingSystem.IsWindows() ? "windows" : "linux")} session={Guid.NewGuid():N}");
+                writer.WriteLine(entry.Line);
+            }
+            catch { /* Diagnostics are best effort. Never block or interrupt native networking. */ }
+        }
+    }
+
+}

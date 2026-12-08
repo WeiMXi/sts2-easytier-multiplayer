@@ -1,0 +1,194 @@
+using System;
+using System.Globalization;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+
+namespace Sts2LanConnect.Scripts;
+
+internal readonly record struct EasyTierInviteDestination(ulong Inviter, ulong Host, string Ticket);
+
+internal static class EasyTierInviteWire
+{
+    internal const string LaunchFlag = "+sts2et_join";
+    internal const string DelegatedLaunchFlag = "+sts2et_guest";
+    internal const int Channel = 13271;
+    internal const int MaxPacket = 200;
+    internal const string RequestPrefix = "STS2ET1? ";
+    internal const string ReplyPrefix = "STS2ET1! ";
+
+    internal static string CreateTicket() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+
+    internal static string BuildLaunch(ulong host, string ticket) =>
+        $"{LaunchFlag} {host.ToString(CultureInfo.InvariantCulture)} {ticket}";
+
+    internal static string BuildDelegatedLaunch(ulong inviter, ulong host, string ticket) =>
+        $"{DelegatedLaunchFlag} {inviter.ToString(CultureInfo.InvariantCulture)} {host.ToString(CultureInfo.InvariantCulture)} {ticket}";
+
+    internal static bool TryParseDestination(string connect, out EasyTierInviteDestination destination)
+    {
+        destination = default;
+        if (TryParseLaunch(connect, out ulong host, out string ticket))
+        {
+            destination = new EasyTierInviteDestination(host, host, ticket);
+            return true;
+        }
+
+        if (connect.Length > 110) return false;
+        string[] parts = connect.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 4 || parts[0] != DelegatedLaunchFlag
+            || !ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong inviter)
+            || !ulong.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out host)
+            || inviter == 0 || host == 0 || inviter == host || !ValidTicket(parts[3])) return false;
+        destination = new EasyTierInviteDestination(inviter, host, parts[3]);
+        return true;
+    }
+
+    internal static bool TryParseArguments(string[] args, out EasyTierInviteDestination destination)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            int count = args[i] switch { LaunchFlag => 3, DelegatedLaunchFlag => 4, _ => 0 };
+            if (count == 0) continue;
+            if (args.Length - i >= count)
+                return TryParseDestination(string.Join(" ", args, i, count), out destination);
+            break;
+        }
+        destination = default;
+        return false;
+    }
+
+    internal static bool TryParseLaunch(string connect, out ulong host, out string ticket)
+    {
+        host = 0;
+        ticket = "";
+        if (connect.Length > 100) return false;
+        string[] words = connect.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length != 3 || words[0] != LaunchFlag
+            || !ulong.TryParse(words[1], NumberStyles.None, CultureInfo.InvariantCulture, out host)
+            || host == 0 || !ValidTicket(words[2])) return false;
+        ticket = words[2];
+        return true;
+    }
+
+    internal static bool ValidTicket(string ticket)
+    {
+        if (ticket.Length != 32) return false;
+        foreach (char c in ticket)
+            if (c is not (>= '0' and <= '9') and not (>= 'a' and <= 'f')) return false;
+        return true;
+    }
+}
+
+// This marker is public to friends. It only selects a live lobby generation and is not
+// a join credential. The authenticated Steam identity/friendship is checked separately.
+internal static class EasyTierDiscoveryWire
+{
+    internal const string PresenceKey = "sts2_easytier_open_v1";
+    internal const string RequestPrefix = "STS2ETD1? ";
+    internal const string ReplyPrefix = "STS2ETD1! ";
+
+    internal static string BuildRequest(string marker, string nonce) => $"{RequestPrefix}{marker} {nonce}";
+
+    internal static bool TryReadRequest(string packet, out string marker, out string nonce)
+    {
+        marker = nonce = "";
+        int start = RequestPrefix.Length;
+        if (packet.Length != start + 65 || !packet.StartsWith(RequestPrefix, StringComparison.Ordinal)
+            || packet[start + 32] != ' ')
+            return false;
+        string requestMarker = packet.Substring(start, 32);
+        string requestNonce = packet[(start + 33)..];
+        if (!EasyTierInviteWire.ValidTicket(requestMarker) || !EasyTierInviteWire.ValidTicket(requestNonce)
+            || string.Equals(requestMarker, requestNonce, StringComparison.Ordinal))
+            return false;
+        marker = requestMarker;
+        nonce = requestNonce;
+        return true;
+    }
+
+    internal static bool MayShareRoom(bool open, bool authenticatedFriend, string? currentMarker, string requestMarker)
+        => open && authenticatedFriend && currentMarker is not null
+            && string.Equals(currentMarker, requestMarker, StringComparison.Ordinal);
+
+    internal static bool TryReadReply(string packet, bool stillOnJoinScreen, bool stillFriend,
+        ulong selectedHost, ulong authenticatedSender, string nonce, long now, long deadline, out string roomCode)
+    {
+        roomCode = "";
+        if (!stillOnJoinScreen || !stillFriend || selectedHost == 0 || authenticatedSender != selectedHost
+            || !EasyTierInviteWire.ValidTicket(nonce) || now >= deadline)
+            return false;
+        string prefix = ReplyPrefix + nonce + " ";
+        if (packet.Length != prefix.Length + 86 || !packet.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+        roomCode = packet[prefix.Length..];
+        return true;
+    }
+}
+
+internal sealed class EasyTierInviteGrant
+{
+    private readonly ulong _recipient;
+    private readonly string _ticket;
+    private readonly long _expiresAt;
+    private long? _firstReply;
+
+    internal EasyTierInviteGrant(ulong recipient, string ticket, long now, long ttl)
+    {
+        _recipient = recipient;
+        _ticket = ticket;
+        _expiresAt = now + ttl;
+    }
+
+    internal bool IsActive(long now) => now < _expiresAt
+        && (_firstReply is null || now - _firstReply.Value < 20_000);
+
+    internal bool CanAccept(ulong sender, long now) => sender == _recipient && IsActive(now);
+
+    internal bool MayReply(ulong sender, string ticket, long now)
+    {
+        if (!CanAccept(sender, now) || !string.Equals(ticket, _ticket, StringComparison.Ordinal)) return false;
+        _firstReply ??= now;
+        return true;
+    }
+}
+
+// Owned by the real host. A caller-provided correlation nonce is never a redeemable ticket.
+internal sealed class EasyTierDelegatedInvites
+{
+    private const int MaxPerPeer = 8;
+    private const int MaxRoom = 64;
+    private const long Ttl = 5 * 60_000;
+    private readonly Dictionary<string, (ulong Peer, EasyTierInviteGrant Grant)> _grants = new();
+
+    internal string? Issue(ulong peer, ulong recipient, long now, Func<ulong, bool> isCurrentPeer)
+    {
+        if (peer == 0 || recipient == 0 || !isCurrentPeer(peer)) return null;
+        Sweep(now, isCurrentPeer);
+        if (_grants.Count >= MaxRoom || _grants.Values.Count(g => g.Peer == peer) >= MaxPerPeer) return null;
+        string ticket = EasyTierInviteWire.CreateTicket();
+        _grants.Add(ticket, (peer, new EasyTierInviteGrant(recipient, ticket, now, Ttl)));
+        return ticket;
+    }
+
+    internal bool CanAccept(ulong recipient, long now, Func<ulong, bool> isCurrentPeer) =>
+        _grants.Values.Any(g => g.Grant.CanAccept(recipient, now) && isCurrentPeer(g.Peer));
+
+    internal bool MayReply(ulong recipient, string ticket, long now, Func<ulong, bool> isCurrentPeer) =>
+        _grants.TryGetValue(ticket, out var entry) && isCurrentPeer(entry.Peer)
+        && entry.Grant.MayReply(recipient, ticket, now);
+
+    internal void RevokePeer(ulong peer)
+    {
+        foreach (var entry in _grants.ToArray())
+            if (entry.Value.Peer == peer) _grants.Remove(entry.Key);
+    }
+
+    internal void Sweep(long now, Func<ulong, bool> isCurrentPeer)
+    {
+        foreach (var entry in _grants.ToArray())
+            if (!entry.Value.Grant.IsActive(now) || !isCurrentPeer(entry.Value.Peer)) _grants.Remove(entry.Key);
+    }
+
+    internal void Clear() => _grants.Clear();
+}
