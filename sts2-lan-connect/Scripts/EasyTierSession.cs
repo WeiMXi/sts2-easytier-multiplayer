@@ -341,7 +341,8 @@ internal static class EasyTierSession
         string token = EasyTierHudIdentity.NewToken();
         string hostname = EasyTierHudIdentity.Clean(Environment.MachineName, 55);
         if (hostname.Length == 0) hostname = "本机";
-        Add("--hostname", token, "--console-log-level", "info");
+        // Use EasyTier's own default worker count; leave NAT traversal and P2P behavior unchanged.
+        Add("--hostname", token, "--console-log-level", "info", "--multi-thread");
         if (selection.LatencyFirst) Add("--latency-first", "true");
         Add("--network-name", room.Name, "--no-tun", "--no-listener", "--rpc-portal", $"127.0.0.1:{rpcPort}",
             "--tcp-whitelist", "0", "--udp-whitelist", host ? LanConnectConstants.DefaultPort.ToString() : "0",
@@ -366,6 +367,7 @@ internal static class EasyTierSession
                 if (_process is not null)
                     throw new InvalidOperationException("已有远程联机网络。请先在多人菜单中选择「断开远程联机」。");
                 lease.Diagnostic = EasyTierDiagnostics.Begin(host);
+                EasyTierDiagnostics.Note(lease.Diagnostic, "easy.runtime mode=multi_thread");
                 EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.route_policy mode={(selection.LatencyFirst ? "latency_first" : "shortest_hop")}");
                 if (!child.Start()) throw new InvalidOperationException("未能启动 EasyTier。");
                 _process = child;
