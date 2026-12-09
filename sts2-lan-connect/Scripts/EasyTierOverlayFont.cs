@@ -9,7 +9,6 @@ internal static class EasyTierOverlayFont
     internal const string GameBodyPath = "res://themes/fonts/zhs/source_han_serif_sc_medium_shared.tres";
     internal const string GameFallbackPath = "res://themes/fonts/zhs/noto_sans_mono_cjksc_regular_shared.tres";
     private static Font? _regular;
-    private static Theme? _windowTheme;
 
     internal static Font Regular => _regular ??= LoadGameFont(GameBodyPath)
         ?? LoadGameFont(GameFallbackPath)
@@ -28,20 +27,11 @@ internal static class EasyTierOverlayFont
     {
         // AcceptDialog lives in its own Window; styles applied to the main HUD
         // or its Controls do not reach the built-in dialog title, body or buttons.
-        dialog.Theme = _windowTheme ??= MakeWindowTheme();
+        dialog.Theme = EasyTierOverlayStyle.Controls;
         Apply(dialog.GetLabel());
         Apply(dialog.GetOkButton());
         foreach (Node child in dialog.GetChildren(includeInternal: true))
             if (child is Control control) Apply(control);
-    }
-
-    private static Theme MakeWindowTheme()
-    {
-        var theme = new Theme { DefaultFont = Regular, DefaultFontSize = 17 };
-        theme.SetFont("title_font", "Window", Regular);
-        theme.SetFontSize("title_font_size", "Window", 19);
-        theme.SetFont("font", "PopupMenu", Regular);
-        return theme;
     }
 
     internal static void Apply(Control root)

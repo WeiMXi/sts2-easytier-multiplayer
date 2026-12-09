@@ -53,14 +53,7 @@ internal static partial class EasyTierConnectProgress
             Name = "Sts2EasyTierConnectStatus", AnchorLeft = .5f, AnchorRight = .5f, OffsetTop = 24,
             MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false
         };
-        var frame = new StyleBoxFlat
-        {
-            BgColor = new Color(.08f, .10f, .15f, .96f), BorderColor = new Color(.64f, .49f, .28f, .96f),
-            ContentMarginLeft = 14, ContentMarginRight = 14, ContentMarginTop = 8, ContentMarginBottom = 8
-        };
-        frame.SetBorderWidthAll(1);
-        frame.SetCornerRadiusAll(8);
-        panel.AddThemeStyleboxOverride("panel", frame);
+        panel.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Panel());
         var row = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         row.AddThemeConstantOverride("separation", 8);
         var message = new Label

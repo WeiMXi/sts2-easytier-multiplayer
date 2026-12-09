@@ -33,6 +33,15 @@ static void Run(Assembly mod, string[] paths)
     Check(reload.GetField("StartTime", s)!.GetValue(null) is FieldInfo { FieldType: var time } && time == typeof(long),
         "native run start-time field present");
 
+    var tierSession = mod.GetType("Sts2LanConnect.Scripts.EasyTierSession", throwOnError: true)!;
+    var shouldDrain = tierSession.GetMethod("ShouldDrainGuestLobbyQuit", s)!;
+    bool Drain(bool host = false, bool stopping = false, NetError reason = NetError.Quit,
+        bool selfInitiated = true, bool runInProgress = false) =>
+        (bool)shouldDrain.Invoke(null, [host, stopping, reason, selfInitiated, runInProgress])!;
+    Check(Drain() && !Drain(host: true) && !Drain(stopping: true)
+        && !Drain(reason: NetError.Timeout) && !Drain(selfInitiated: false) && !Drain(runInProgress: true),
+        "forwarding drain is restricted to a guest's own preparation-lobby Quit");
+
     var rejoin = mod.GetType("Sts2LanConnect.Scripts.LanQuickReloadRejoin", throwOnError: true)!;
     var prompt = rejoin.GetMethod("CanPromptForQuit", s)!;
     bool Prompts(NetError reason, long now, long expiry) => (bool)prompt.Invoke(null, [reason, now, expiry])!;
