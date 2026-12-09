@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.44 — private test
+- Let the original host explicitly bind a verified Steam friend to a free old multiplayer seat once per save. Later requests from the same Steam account use that seat on a different computer without rewriting the save or personal config. Quick SL retains the admitted native seat.
+
 ## v0.1.43 — private test
 - Show an open resume lobby of a visible Steam host friend without requiring a cached room code. In that case request the code privately via Steam after explicit host approval for an original roster seat; gameplay and existing save validation still use EasyTier and native LAN.
 

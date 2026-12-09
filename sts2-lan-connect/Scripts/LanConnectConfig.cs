@@ -53,6 +53,13 @@ internal static class LanConnectConfig
         }
     }
 
+    // Steam seat claims may carry a hint, but opening the renewal path
+    // must not create or overwrite this machine's persistent LAN identity.
+    internal static ulong ExistingClientNetId
+    {
+        get { lock (Sync) return _data.ClientNetId > LanConnectConstants.LanHostNetId ? _data.ClientNetId : 0; }
+    }
+
     public static ulong ClientNetId
     {
         get
