@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -38,16 +39,55 @@ internal sealed record EasyTierRoom(string Name, string Secret)
 
     internal string Encode() => $"{Prefix}.{Name}.{Secret}";
 
+    internal const int MaxPastedCodeLength = 2048;
+    private const string CodePattern = @"sts2et1\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})";
+    private static readonly Regex WholeCode = new(@"\A" + CodePattern + @"\z",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex EmbeddedCode = new(@"(?<![a-z0-9._-])" + CodePattern + @"(?![a-z0-9_-]|\.[a-z0-9._-])",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex CheckNumber = new(@"\A[0-9a-f]{10}\z",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     internal static EasyTierRoom Decode(string text)
     {
-        string code = text.Trim();
-        if (code.Length != 86 || !Regex.IsMatch(code, @"\Asts2et1\.sts2-[a-f0-9]{24}\.[a-f0-9]{48}\z",
-                RegexOptions.CultureInvariant))
+        if (text.Length > MaxPastedCodeLength)
+            throw new InvalidOperationException("粘贴的文字太长。请只复制房主的完整房间码。");
+
+        // Undo common chat/paste formatting without guessing or accepting
+        // missing credential characters. This does not change the wire format.
+        var clean = new StringBuilder(text.Length);
+        foreach (char c in text)
         {
-            throw new InvalidOperationException("房间码无效。请重新从房主处复制完整的房间码。");
+            if (c is '\u200B' or '\u2060' or '\uFEFF') continue;
+            clean.Append(c switch
+            {
+                '．' => '.', '－' => '-',
+                >= '０' and <= '９' or >= 'Ａ' and <= 'Ｚ' or >= 'ａ' and <= 'ｚ' => (char)(c - 0xFEE0),
+                _ => c
+            });
         }
-        string[] parts = code.Split('.');
-        return new EasyTierRoom(parts[1], parts[2]);
+
+        string code = clean.ToString().Trim();
+        if (code.Length == 0)
+            throw new InvalidOperationException("没读到房间码。请让房主点「复制完整房间码」，再重新复制并粘贴。");
+        if (CheckNumber.IsMatch(code))
+            throw new InvalidOperationException("这 10 位是房间核对号，不能加入。请让房主点「复制完整房间码」，发送以 sts2et1. 开头的整串码。");
+
+        string alone = code.Trim(' ', '\r', '\n', '\t', '`', '"', '\'', '“', '”', '‘', '’', '「', '」');
+        string compact = string.Concat(alone.Where(c => !char.IsWhiteSpace(c)));
+        Match match = WholeCode.Match(compact);
+        if (!match.Success)
+        {
+            MatchCollection embedded = EmbeddedCode.Matches(code);
+            if (embedded.Count > 1)
+                throw new InvalidOperationException("这段文字里有多个房间码。请只粘贴房主当前发的那个。");
+            if (embedded.Count == 1) match = embedded[0];
+        }
+
+        if (!match.Success)
+            throw new InvalidOperationException("没识别到完整房间码。请重新复制房主发的、以 sts2et1. 开头的整串码；不要只复制房间核对号。");
+        return new EasyTierRoom("sts2-" + match.Groups[1].Value.ToLowerInvariant(),
+            match.Groups[2].Value.ToLowerInvariant());
     }
 }
 
