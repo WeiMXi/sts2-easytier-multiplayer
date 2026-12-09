@@ -18,6 +18,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private readonly Button[] _tabs = new Button[3];
     private Control _root = null!;
     private VBoxContainer _dock = null!;
+    private Label _dragHandle = null!;
+    private Vector2? _dockPlacement, _dockGrabOffset;
+    private float _dockWidth;
     private Button _toggle = null!;
     private Button _invite = null!;
     private GridContainer? _detailGrid;
@@ -67,8 +70,6 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _dock = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         _dock.AddThemeConstantOverride("separation", 6);
         _root.AddChild(_dock);
-        _dock.AnchorLeft = 1;
-        _dock.AnchorRight = 1;
 
         var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End, MouseFilter = Control.MouseFilterEnum.Ignore };
         _dockButtons = row;
@@ -97,6 +98,16 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         var frame = new VBoxContainer();
         frame.AddThemeConstantOverride("separation", 8);
         _panel.AddChild(frame);
+        _dragHandle = Text("联机网络", 16, EasyTierOverlayStyle.Gold);
+        _dragHandle.Name = "EasyTierNetworkDragHandle";
+        _dragHandle.MouseFilter = Control.MouseFilterEnum.Stop;
+        _dragHandle.MouseDefaultCursorShape = Control.CursorShape.Drag;
+        _dragHandle.TooltipText = "拖动标题移动窗口 · 双击还原位置";
+        _dragHandle.GuiInput += DragDock;
+        frame.AddChild(_dragHandle);
+        _panel.VisibilityChanged += EndDockDrag;
+        GetWindow().FocusExited += EndDockDrag;
+        _dock.MinimumSizeChanged += () => Callable.From(FitDock).CallDeferred();
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 7);
         string[] tabs = { "拓扑图", "连接列表", "精简" };
@@ -137,6 +148,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     public override void _ExitTree()
     {
         if (IsInstanceValid(GetViewport())) GetViewport().SizeChanged -= Layout;
+        if (IsInstanceValid(GetWindow())) GetWindow().FocusExited -= EndDockDrag;
         if (_job is not null) _ = _job.ContinueWith(t => _ = t.Exception,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
     }
@@ -324,16 +336,80 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         if (_dock is null || _scroll is null) return;
         Vector2 view = GetViewport().GetVisibleRect().Size;
         float width = Math.Min(_open ? (_tab == 2 ? 430 : 1004) : 460, Math.Max(260, view.X - 32));
-        float top = MathF.Round(Math.Clamp(view.Y * 0.09f, 36f, 96f));
-        _dock.OffsetLeft = -width - 16;
-        _dock.OffsetRight = -16;
-        _dock.OffsetTop = top;
-        _dock.OffsetBottom = top;
-        _scroll.CustomMinimumSize = new Vector2(0, Math.Max(114, Math.Min(_tab == 2 ? 190 : 545, view.Y - top - 201)));
+        float top = DefaultTop(view.Y);
+        _dockWidth = width;
+        _scroll.CustomMinimumSize = new Vector2(0, Math.Max(114, Math.Min(_tab == 2 ? 190 : 545, view.Y - top - 229)));
         _scroll.HorizontalScrollMode = _tab == 0 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
         _scroll.VerticalScrollMode = _tab == 0 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
         if (_graphViewport is not null && IsInstanceValid(_graphViewport)) _graphViewport.SetHeight(_scroll.CustomMinimumSize.Y);
         if (_detailGrid is not null && IsInstanceValid(_detailGrid)) _detailGrid.Columns = width >= 760 ? 2 : 1;
+        FitDock();
+    }
+
+    private void FitDock()
+    {
+        if (!IsInsideTree() || !IsInstanceValid(_dock)) return;
+        // Reset a former larger height after a resize or tab switch. Moving
+        // the dock bypasses layout and never runs this size calculation.
+        Vector2 min = _dock.GetCombinedMinimumSize();
+        Vector2 intended = new(Math.Max(_dockWidth, min.X), min.Y);
+        if (_dock.Size != intended) _dock.Size = intended;
+        PlaceDock();
+    }
+
+    private static float DefaultTop(float height) => MathF.Round(Math.Clamp(height * 0.09f, 36f, 96f));
+
+    private void PlaceDock()
+    {
+        if (!IsInsideTree() || !IsInstanceValid(_dock)) return;
+        Vector2 view = GetViewport().GetVisibleRect().Size;
+        Vector2 size = _dock.Size;
+        Vector2 rightDock = new(view.X - size.X - 16f, DefaultTop(view.Y));
+        // Reuse the dragged position when expanded. Keep the collapsed F9
+        // button and recovery notices in the original top-right dock.
+        Vector2 desired = _open ? _dockPlacement ?? rightDock : rightDock;
+        Vector2 max = new(Math.Max(8, view.X - size.X - 8), Math.Max(8, view.Y - size.Y - 8));
+        Vector2 position = desired.Clamp(new Vector2(8, 8), max).Round();
+        if (_dock.Position != position) _dock.Position = position;
+    }
+
+    private Vector2 DockPointer(Vector2 local) =>
+        _root.GetGlobalTransformWithCanvas().AffineInverse() * (_dragHandle.GetGlobalTransformWithCanvas() * local);
+
+    private void DragDock(InputEvent input)
+    {
+        if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left } b)
+        {
+            if (!b.Pressed) EndDockDrag();
+            else if (b.DoubleClick)
+            {
+                _dockPlacement = null;
+                EndDockDrag();
+                PlaceDock();
+            }
+            else
+            {
+                _dockGrabOffset = DockPointer(b.Position) - _dock.Position;
+                _dragHandle.MouseDefaultCursorShape = Control.CursorShape.Move;
+            }
+            _dragHandle.AcceptEvent();
+        }
+        else if (input is InputEventMouseMotion m && _dockGrabOffset is Vector2 offset)
+        {
+            if ((m.ButtonMask & MouseButtonMask.Left) == 0) EndDockDrag();
+            else
+            {
+                _dockPlacement = DockPointer(m.Position) - offset;
+                PlaceDock();
+            }
+            _dragHandle.AcceptEvent();
+        }
+    }
+
+    private void EndDockDrag()
+    {
+        _dockGrabOffset = null;
+        if (IsInstanceValid(_dragHandle)) _dragHandle.MouseDefaultCursorShape = Control.CursorShape.Drag;
     }
 
     private static string DescribeNodes(EasyTierHudSnapshot snapshot, EasyTierHudEndpoint? endpoint)
@@ -835,12 +911,6 @@ internal sealed partial class EasyTierTopologyView : Control
     public override void _Draw()
     {
         if (_snapshot is null) return;
-        DrawRect(new Rect2(Vector2.Zero, Size), EasyTierOverlayStyle.Recess);
-        // A quiet map surface: no checkerboard or per-cell allocation.
-        for (int x = 24; x < Size.X; x += 64)
-            DrawLine(new Vector2(x, 0), new Vector2(x, Size.Y), new Color("#4b35272e"));
-        for (int y = 24; y < Size.Y; y += 64)
-            DrawLine(new Vector2(0, y), new Vector2(Size.X, y), new Color("#4b35272e"));
         foreach (var wire in _wires)
         {
             var points = wire.Points;
