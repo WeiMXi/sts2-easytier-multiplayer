@@ -9,6 +9,8 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private EasyTierGraphCamera _camera = null!;
     private Font _font = null!;
     private Panel _frame = null!;
+    private Control _grid = null!;
+    private static readonly Color GridInk = new("#4b35272e");
     private Label _zoom = null!;
     private EasyTierTopologyView? _graph;
     private MouseButton _drag;
@@ -57,6 +59,21 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             if (!IsVisibleInTree() && _drag != MouseButton.None) EndDrag();
         };
         AddChild(_frame);
+        // Camera transforms apply only to the graph, never to this cached grid.
+        _grid = new Control { Name = "EasyTierTopologyBackground", MouseFilter = MouseFilterEnum.Ignore };
+        _frame.AddChild(_grid);
+        _grid.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _grid.Draw += DrawGrid;
+        _grid.Resized += _grid.QueueRedraw;
+    }
+
+    private void DrawGrid()
+    {
+        Vector2 size = _grid.Size;
+        for (int x = 24; x < size.X; x += 64)
+            _grid.DrawLine(new Vector2(x, 0), new Vector2(x, size.Y), GridInk);
+        for (int y = 24; y < size.Y; y += 64)
+            _grid.DrawLine(new Vector2(0, y), new Vector2(size.X, y), GridInk);
     }
 
     internal void SetHeight(float height)

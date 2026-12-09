@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.46 — private UI preview
+- Keep the network graph background fixed while nodes, links and labels pan and zoom. Drag the network panel by its title; double-click the title to restore its default position. Polling, room creation and save behavior are unchanged.
+
 ## v0.1.45 — private UI preview
 - Restyle LAN chat, network views, join controls and mod dialogs with a warm charcoal-and-brass palette. Replace the custom room badge icon with the EasyTier app icon. Networking, refresh cadence and save/seat logic are unchanged.
 
