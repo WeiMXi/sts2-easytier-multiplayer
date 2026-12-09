@@ -6,5 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierInviteWire.cs" Link="EasyTierInviteWire.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierResumeDiscovery.cs" Link="EasyTierResumeDiscovery.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierResumeSeats.cs" Link="EasyTierResumeSeats.cs"/>
   </ItemGroup>
 </Project>

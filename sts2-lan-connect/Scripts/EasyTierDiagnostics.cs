@@ -271,6 +271,22 @@ internal static class EasyTierDiagnostics
         Volatile.Read(ref _active) is { } attempt && ReferenceEquals(attempt.Endpoint, endpoint)
         && QueueSnapshot(attempt, duringRecovery: true);
 
+    // The lobby becomes available as soon as local RPC is up. Early snapshots
+    // often show zero relays even when the core joins them just after that.
+    internal static void ObserveHostBootstrap(Attempt? a)
+    {
+        if (_path is null || a is null) return;
+        _ = Task.Run(async () =>
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                await Task.Delay(5000).ConfigureAwait(false);
+                if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
+                Snapshot(a);
+            }
+        });
+    }
+
     internal static void Snapshot(Attempt a) => QueueSnapshot(a, duringRecovery: false);
 
     private static bool QueueSnapshot(Attempt a, bool duringRecovery)

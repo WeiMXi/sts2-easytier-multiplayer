@@ -29,6 +29,44 @@ static bool IsAlive(int pid)
     catch (ArgumentException) { return false; }
 }
 
+var sampleRoom = EasyTierRoom.Create();
+string checkTag = sampleRoom.CheckTag();
+Check(checkTag.Length == 10 && checkTag.All(Uri.IsHexDigit)
+    && EasyTierRoom.Decode(sampleRoom.Encode()).CheckTag() == checkTag,
+    "copied room code gives matching, short diagnostic tag");
+Check(checkTag != (sampleRoom with { Secret = EasyTierRoom.Create().Secret }).CheckTag()
+    && checkTag != (sampleRoom with { Name = EasyTierRoom.Create().Name }).CheckTag(),
+    "check tag separates wrong room name and wrong secret without logging them");
+bool tagRejected = false;
+try { EasyTierRoom.Decode(checkTag); } catch (InvalidOperationException) { tagRejected = true; }
+Check(tagRejected, "diagnostic tag cannot be used to join");
+string fullCode = sampleRoom.Encode();
+Check(fullCode.Length == 86 && fullCode.StartsWith("sts2et1.") &&
+    EasyTierRoom.Decode(fullCode) == sampleRoom, "host emits the original 86-character room code");
+string wide = new string(fullCode.Select(c => (char)(c + 0xFEE0)).ToArray());
+var pasteSamples = new[] {
+    $"房主发来的房间码：`{fullCode}`",
+    $"房间码：{fullCode}，收到后再加入。",
+    $"「{fullCode.ToUpperInvariant()}」",
+    "\uFEFF" + fullCode.Insert(11, "\u200B"),
+    fullCode.Insert(44, "\r\n "),
+    wide
+};
+foreach (string text in pasteSamples)
+    Check(EasyTierRoom.Decode(text) == sampleRoom, "chat formatting still yields exactly the original credentials");
+static bool Rejects(string input, string classification)
+{
+    try { EasyTierRoom.Decode(input); return false; }
+    catch (InvalidOperationException ex) { return ex.Message.Contains(classification); }
+}
+Check(Rejects("", "没读到") && Rejects(checkTag, "核对号"), "blank and check-only clipboard have distinct feedback");
+Check(Rejects(fullCode[..^1], "没识别到") && Rejects(fullCode + "a", "没识别到")
+    && Rejects("X" + fullCode, "没识别到"), "truncated, extended and embedded-in-token inputs cannot join");
+Check(Rejects(fullCode + " " + EasyTierRoom.Create().Encode(), "多个") &&
+    Rejects(new string('x', EasyTierRoom.MaxPastedCodeLength + 1) + fullCode, "太长"),
+    "multiple credentials and oversized paste rejected");
+
+
 var startInfo = new ProcessStartInfo();
 startInfo.Environment["ET_TEST"] = "must not leak";
 startInfo.Environment["RUST_LOG"] = "debug";

@@ -57,6 +57,10 @@ internal static class EasyTierResumeLobby
         EasyTierRememberedRooms.Current.Checkpoint == CheckpointKey(profileId, run.StartTime, seed, run.Players.Select(p => p.NetId))
             ? EasyTierRememberedRooms.Current.Host : null;
 
+    internal static EasyTierRoom? SelectReusableRoom(EasyTierRoom? quickReloadRoom,
+        EasyTierRoom? rememberedCheckpointRoom, bool renewRoom)
+        => quickReloadRoom ?? (renewRoom ? null : rememberedCheckpointRoom);
+
     internal static string CheckpointKey(int profileId, long start, string seed, IEnumerable<ulong> players)
     {
         using var data = new System.IO.MemoryStream();

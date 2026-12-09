@@ -6,7 +6,7 @@ namespace Sts2LanConnect.Scripts;
 
 internal static class EasyTierNodeSettings
 {
-    private static ConfirmationDialog? _open;
+    private static Control? _open;
 
     internal static void Show(bool forRemotePlay = false)
     {
@@ -24,17 +24,49 @@ internal static class EasyTierNodeSettings
 
         var enabled = selection.Enabled.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
         var custom = selection.Custom.ToList();
-        var dialog = new ConfirmationDialog
+        // Embedded in the game's viewport; the footer never participates in
+        // the scrolling content or in native window/dialog minimum sizing.
+        var layer = new CanvasLayer { Layer = 125 };
+        var overlay = new ColorRect
         {
-            Title = "EasyTier 节点设置",
-            OkButtonText = "保存",
-            CancelButtonText = "取消",
-            DialogHideOnOk = false
+            Name = "EasyTierNodeSettingsOverlay",
+            Color = new Color(0, 0, 0, 0.72f),
+            MouseFilter = Control.MouseFilterEnum.Stop
         };
-        _open = dialog;
-        var root = new VBoxContainer { CustomMinimumSize = new Vector2(730, 0) };
+        _open = overlay;
+        layer.AddChild(overlay);
+        overlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        var panel = new PanelContainer
+        {
+            Name = "NodeSettingsPanel",
+            Theme = new Theme { DefaultFont = EasyTierOverlayFont.Regular, DefaultFontSize = 18 }
+        };
+        panel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = new Color("#1b2228"),
+            BorderColor = new Color("#48525b"),
+            BorderWidthTop = 1, BorderWidthBottom = 1, BorderWidthLeft = 1, BorderWidthRight = 1,
+            CornerRadiusTopLeft = 10, CornerRadiusTopRight = 10,
+            CornerRadiusBottomLeft = 10, CornerRadiusBottomRight = 10,
+            ContentMarginLeft = 16, ContentMarginRight = 16, ContentMarginTop = 12, ContentMarginBottom = 12
+        });
+        overlay.AddChild(panel);
+        var shell = new VBoxContainer();
+        shell.AddThemeConstantOverride("separation", 8);
+        panel.AddChild(shell);
+        var title = new Label { Text = "EasyTier 节点设置" };
+        title.AddThemeFontSizeOverride("font_size", 22);
+        shell.AddChild(title);
+        var scroll = new ScrollContainer
+        {
+            Name = "NodeSettingsScroll", FollowFocus = true,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill
+        };
+        shell.AddChild(scroll);
+        var root = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(root);
         root.AddThemeConstantOverride("separation", 10);
-        root.Theme = new Theme { DefaultFont = EasyTierNetworkHud.CreateHudFont(), DefaultFontSize = 18 };
         root.AddChild(new Label
         {
             Text = (forRemotePlay ? "远程联机尚未启用节点。请选择并保存后，再重试创建或加入。\n" : "")
@@ -58,17 +90,8 @@ internal static class EasyTierNodeSettings
                 + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒。可取消勾选；下次新建或加入房间生效。"
         };
         root.AddChild(recoveryGrace);
-        var scroll = new ScrollContainer
-        {
-            FollowFocus = true,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            CustomMinimumSize = new Vector2(0, 370),
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill
-        };
         var rows = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         rows.AddThemeConstantOverride("separation", 5);
-        scroll.AddChild(rows);
-        root.AddChild(scroll);
 
         var editor = new HBoxContainer();
         var input = new LineEdit
@@ -87,19 +110,39 @@ internal static class EasyTierNodeSettings
         presets.AddChild(reset);
         presets.AddChild(clear);
         root.AddChild(presets);
+        root.AddChild(rows);
 
-        var status = new Label();
-        root.AddChild(status);
         root.AddChild(new Label
         {
-            Text = "公共节点与地区来自社区监控快照，不保证实时可达。只添加你信任的节点。",
+            Text = "节点来自社区监控快照，不保证实时可达。只添加你信任的节点。",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
-        dialog.AddChild(root);
+
+        shell.AddChild(new HSeparator());
+        var status = new Label
+        {
+            Name = "NodeSettingsStatus",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MaxLinesVisible = 2,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
+        shell.AddChild(status);
+        var footer = new HBoxContainer { Name = "NodeSettingsFooter", Alignment = BoxContainer.AlignmentMode.End };
+        var cancel = new Button
+        {
+            Name = "CancelNodes", Text = "取消", CustomMinimumSize = new Vector2(80, 38),
+            Shortcut = new Shortcut { Events = [new InputEventKey { Keycode = Key.Escape }] }
+        };
+        var save = new Button { Name = "SaveNodes", Text = "保存", CustomMinimumSize = new Vector2(96, 38) };
+        footer.AddChild(cancel);
+        footer.AddChild(save);
+        shell.AddChild(footer);
 
         void Status(string? detail = null)
         {
             status.Text = $"已勾选 {enabled.Count} / {EasyTierPeerCatalog.MaxEnabled}"
                 + (detail is null ? "" : $"  ·  {detail}");
+            status.TooltipText = detail ?? "";
         }
 
         void RefreshRows()
@@ -132,7 +175,9 @@ internal static class EasyTierNodeSettings
                 row.AddChild(new Label
                 {
                     Text = (isDefault ? "默认 · " : "") + label,
-                    CustomMinimumSize = new Vector2(270, 0),
+                    SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                    TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                    TooltipText = label,
                     HorizontalAlignment = HorizontalAlignment.Right
                 });
                 if (!builtIn)
@@ -180,7 +225,10 @@ internal static class EasyTierNodeSettings
             bool atLimit = enabled.Count >= EasyTierPeerCatalog.MaxEnabled && !enabled.Contains(key);
             if (!atLimit) enabled.Add(key);
             RefreshRows();
-            if (!known) scroll.ScrollVertical = 0;
+            if (!known) Callable.From(() =>
+            {
+                if (GodotObject.IsInstanceValid(scroll)) scroll.EnsureControlVisible(rows);
+            }).CallDeferred();
             input.Clear();
             input.GrabFocus();
             Status(atLimit ? "该节点未启用；可取消其他节点再勾选。" : known ? "已勾选该节点。" : "已添加，保存后生效。");
@@ -199,26 +247,33 @@ internal static class EasyTierNodeSettings
             RefreshRows();
             Status("保存后不使用任何 EasyTier 节点，局域网直连仍可用。");
         };
-        dialog.Confirmed += () =>
+        save.Pressed += () =>
         {
             try
             {
                 string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
                 EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed, recoveryGrace.ButtonPressed));
-                dialog.QueueFree();
+                layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 Status(ex is InvalidOperationException ? ex.Message : "未能保存节点设置，请检查用户目录权限。");
             }
         };
-        dialog.Canceled += dialog.QueueFree;
-        dialog.CloseRequested += dialog.QueueFree;
+        cancel.Pressed += layer.QueueFree;
         RefreshRows();
         Status(readFailed ? "无法读取原设置；当前未勾选任何节点。点击保存才会替换。" : null);
-        tree.Root.AddChild(dialog);
-        EasyTierOverlayFont.Apply(dialog);
-        dialog.PopupCentered(new Vector2I(750, 675));
+        void Fit()
+        {
+            var view = overlay.Size;
+            panel.Size = new Vector2(Math.Max(1, Math.Min(770, view.X - 24)),
+                Math.Max(1, Math.Min(650, view.Y - 24)));
+            panel.Position = (view - panel.Size) / 2;
+        }
+        overlay.Resized += Fit;
+        tree.Root.AddChild(layer);
+        Fit();
+        cancel.GrabFocus();
     }
 }
