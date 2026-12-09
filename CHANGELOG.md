@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.42 — private test
+- Make full room-code copy/paste distinct from the diagnostic check number. Accept one complete code from common chat formatting, give specific feedback on missing/check-only/ambiguous inputs, and leave room credentials and roster validation unchanged.
+
 ## v0.1.41 — private test
 - Fit EasyTier node settings to the game viewport. Keep Save and Cancel visible in a fixed footer while the settings body scrolls. Retain the v0.1.40 resume option.
 

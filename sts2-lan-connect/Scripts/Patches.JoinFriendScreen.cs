@@ -189,9 +189,9 @@ internal static class JoinFriendScreenPatches
 
         LineEdit roomCode = new()
         {
-            PlaceholderText = "粘贴远程房间码",
+            PlaceholderText = "粘贴完整房间码（sts2et1. 开头）",
             Secret = true,
-            MaxLength = 96,
+            MaxLength = EasyTierRoom.MaxPastedCodeLength,
             CustomMinimumSize = new Vector2(0, 32),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
@@ -201,12 +201,27 @@ internal static class JoinFriendScreenPatches
             TooltipText = "直接通过 EasyTier 连接，不需要切换 Steam 隐身状态。请向房主私下索取房间码。",
             CustomMinimumSize = new Vector2(0, 32)
         };
+        var paste = new Button { Text = "粘贴", TooltipText = "从剪贴板读取房主发来的完整房间码", CustomMinimumSize = new Vector2(0, 32) };
+        paste.Pressed += () =>
+        {
+            try
+            {
+                roomCode.Text = EasyTierRoom.Decode(DisplayServer.ClipboardGet()).Encode();
+                roomCode.CaretColumn = roomCode.Text.Length;
+            }
+            catch (InvalidOperationException ex) { EasyTierUi.ShowFailure(ex); }
+        };
         remoteJoin.Pressed += () => TaskHelper.RunSafely(JoinRemoteAsync(screen, roomCode, remoteJoin));
         roomCode.TextSubmitted += _ => TaskHelper.RunSafely(JoinRemoteAsync(screen, roomCode, remoteJoin));
         container.AddThemeConstantOverride("separation", 7);
         container.AddChild(new Label { Text = "远程房间码" });
+        var codeActions = new HBoxContainer();
+        paste.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        remoteJoin.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        codeActions.AddChild(paste);
+        codeActions.AddChild(remoteJoin);
         container.AddChild(roomCode);
-        container.AddChild(remoteJoin);
+        container.AddChild(codeActions);
         Button rejoin = new() { Name = RejoinButtonName, Text = "重进上次远程房间", Visible = LastJoinedRoom is not null };
         rejoin.Pressed += () =>
         {
@@ -350,7 +365,13 @@ internal static class JoinFriendScreenPatches
         EasyTierSession.Lease? lease = null;
         try
         {
-            EasyTierRoom room = knownRoom ?? EasyTierRoom.Decode(input!.Text);
+            EasyTierRoom room;
+            try { room = knownRoom ?? EasyTierRoom.Decode(input!.Text); }
+            catch (InvalidOperationException)
+            {
+                EasyTierDiagnostics.Note(null, "easy.room.input_invalid");
+                throw;
+            }
             SaveCurrentPlayerName(screen);
             lease = await EasyTierSession.StartAsync(room, host: false, quickReload: quickReload, progress: progress);
             progress?.Token.ThrowIfCancellationRequested();
