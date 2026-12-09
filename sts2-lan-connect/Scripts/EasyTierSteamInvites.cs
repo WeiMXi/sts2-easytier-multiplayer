@@ -34,15 +34,22 @@ internal static class EasyTierSteamInvites
         "_isBeginningRun", BindingFlags.Instance | BindingFlags.NonPublic);
     private static string? _discoveryMarker;
     private static long _refreshPresenceAt;
-    internal sealed record FriendRoom(ulong Host, string Name, string Marker, bool Resume = false, bool Dread = false, bool ViaMember = false);
+    internal sealed record FriendRoom(ulong Host, string Name, string Marker, bool Resume = false, bool Dread = false, bool ViaMember = false, string? ResumeRequest = null);
     private static (EasyTierRoom Room, NSubmenu Screen, NetHostGameService Host)? _resumeHost;
     private static string? _resumeMarker;
+    private static string? _resumeRequestToken;
+    private sealed record ResumeApproval(ulong Sender, string Token, string Nonce, ulong NetId, long Expires);
+    private static ResumeApproval? _pendingResume;
+    private static ConfirmationDialog? _resumeDialog;
+    private static readonly Dictionary<ulong, (ResumeApproval Request, bool Approved)> ResumeReplies = new();
     private static long _refreshResumeAt;
     private static EasyTierRoom? _memberResumeRoom;
     private static string? _memberResumeMarker;
     private static ulong _memberResumeIdentity;
     private static long _refreshMemberResumeAt;
     internal static bool IsBusy => _guest is not null || _joining;
+    internal static bool WaitingResume(NJoinFriendScreen screen) =>
+        _guest is { ResumeRequest: not null } pending && ReferenceEquals(pending.DiscoveryScreen, screen);
     internal static bool SteamAvailable => SteamInitializer.Initialized && SteamUser.BLoggedOn();
     private static readonly Dictionary<ulong, EasyTierInviteGrant> Grants = new();
     private static readonly EasyTierDelegatedInvites DelegatedGrants = new();
@@ -66,14 +73,15 @@ internal static class EasyTierSteamInvites
         Action<ulong, string>? OnMemberGrant = null);
 
     private sealed class GuestAttempt(ulong host, string ticket, long now,
-        NJoinFriendScreen? discoveryScreen = null, string? discoveryMarker = null, ulong member = 0)
+        NJoinFriendScreen? discoveryScreen = null, string? discoveryMarker = null, ulong member = 0, string? resumeRequest = null)
     {
         internal readonly ulong Host = host;
         internal readonly string Ticket = ticket;
         internal readonly NJoinFriendScreen? DiscoveryScreen = discoveryScreen;
         internal readonly string? DiscoveryMarker = discoveryMarker;
+        internal readonly string? ResumeRequest = resumeRequest;
         internal readonly ulong Member = member; // When Host == Member, still asking B for a ticket.
-        internal readonly long ExpiresAt = now + (discoveryScreen is null ? HandshakeTtl : DiscoveryHandshakeTtl);
+        internal readonly long ExpiresAt = now + (resumeRequest is not null ? 45_000 : discoveryScreen is null ? HandshakeTtl : DiscoveryHandshakeTtl);
         internal long RetryAt = now;
         internal bool UsedSteam;
         internal bool Cancelled;
@@ -154,33 +162,121 @@ internal static class EasyTierSteamInvites
             ClearResume();
             return;
         }
-        if (!SteamAvailable || ReadyMenu()?.SubmenuStack.Peek() != owner.Screen
-            || EasyTierResumeLobby.GetLobby(owner.Screen) is not { } lobby
-            || !ReferenceEquals(lobby.NetService, owner.Host)
-            || lobby.Players.Count >= lobby.Run.Players.Count || lobby.IsAboutToBeginGame())
+        if (OpenResumeLobby() is null)
         {
             ClearResumePresence();
             return;
         }
         _resumeMarker ??= EasyTierResumeLobby.Marker(owner.Room);
+        _resumeRequestToken ??= EasyTierInviteWire.CreateTicket();
+        if (_pendingResume is { } stale && now >= stale.Expires) ClearPendingResume();
+        foreach (var item in ResumeReplies.ToArray())
+            if (now >= item.Value.Request.Expires) ResumeReplies.Remove(item.Key);
         if (now < _refreshResumeAt) return;
         _refreshResumeAt = now + PresenceRefreshMs;
         SteamFriends.SetRichPresence(EasyTierResumeLobby.PresenceKey, _resumeMarker);
+        SteamFriends.SetRichPresence(EasyTierResumeDiscovery.RequestKey, _resumeRequestToken);
     }
 
     private static void ClearResumePresence()
     {
         if (_resumeMarker is null) return;
         _resumeMarker = null;
+        _resumeRequestToken = null;
         _refreshResumeAt = 0;
+        ClearPendingResume();
+        ResumeReplies.Clear();
         if (SteamInitializer.Initialized)
+        {
             SteamFriends.SetRichPresence(EasyTierResumeLobby.PresenceKey, "");
+            SteamFriends.SetRichPresence(EasyTierResumeDiscovery.RequestKey, "");
+        }
     }
 
     private static void ClearResume()
     {
         _resumeHost = null;
         ClearResumePresence();
+    }
+
+    private static LoadRunLobby? OpenResumeLobby()
+        => _resumeHost is { } owner && SteamAvailable && owner.Host.IsConnected &&
+            GodotObject.IsInstanceValid(owner.Screen) && owner.Screen.IsVisibleInTree() &&
+            !RunManager.Instance.IsInProgress && ReadyMenu()?.SubmenuStack.Peek() == owner.Screen &&
+            ReferenceEquals(EasyTierSession.GetRoomForService(owner.Host, host: true), owner.Room) &&
+            EasyTierResumeLobby.GetLobby(owner.Screen) is { } lobby &&
+            ReferenceEquals(lobby.NetService, owner.Host) && lobby.Players.Count < lobby.Run.Players.Count &&
+            !lobby.IsAboutToBeginGame() ? lobby : null;
+
+    private static bool HasOpenSeat(LoadRunLobby? lobby, ulong netId) => lobby is not null && netId > 1
+        && lobby.Run.Players.Any(player => player.NetId == netId)
+        && !lobby.Players.Any(player => player.id == netId);
+
+    private static void ClearPendingResume()
+    {
+        _pendingResume = null;
+        if (GodotObject.IsInstanceValid(_resumeDialog)) _resumeDialog!.QueueFree();
+        _resumeDialog = null;
+    }
+
+    private static void HandleResumeRequest(ulong sender, string message, long now)
+    {
+        if (!EasyTierResumeDiscovery.TryRead(message, out string token, out string nonce, out ulong netId)
+            || !IsDiscoveryRequester(sender) || _resumeRequestToken != token || OpenResumeLobby() is not { } lobby)
+            return;
+        if (ResumeReplies.TryGetValue(sender, out var prior) && now < prior.Request.Expires)
+        {
+            if (prior.Request.Nonce == nonce && prior.Request.NetId == netId)
+                ReplyResume(prior.Request, prior.Approved, now);
+            return;
+        }
+
+        var request = new ResumeApproval(sender, token, nonce, netId, now + 45_000);
+        if (!HasOpenSeat(lobby, netId))
+        {
+            if (ResumeReplies.Count < 32) ResumeReplies[sender] = (request, false);
+            Send(sender, EasyTierResumeDiscovery.Deny + nonce + " seat");
+            return;
+        }
+        if (_pendingResume is not null || ResumeReplies.Count >= 32 || Engine.GetMainLoop() is not SceneTree tree)
+            return;
+
+        _pendingResume = request;
+        string name = EasyTierHudIdentity.Clean(SteamFriends.GetFriendPersonaName(new CSteamID(sender)) ?? "", 50);
+        var dialog = new ConfirmationDialog
+        {
+            Title = "确认 Steam 好友续局",
+            DialogText = $"Steam 好友「{(name.Length == 0 ? "未知昵称" : name)}」请求进入此存档的续局。只有你认识的原队友才应允许；不要凭昵称批准陌生人。",
+            DialogAutowrap = true, OkButtonText = "允许此队友", CancelButtonText = "拒绝"
+        };
+        _resumeDialog = dialog;
+        void Finish(bool approve)
+        {
+            if (!ReferenceEquals(_pendingResume, request)) return;
+            ClearPendingResume();
+            long current = System.Environment.TickCount64;
+            if (current >= request.Expires || _resumeRequestToken != token) return;
+            ResumeReplies[sender] = (request, approve);
+            ReplyResume(request, approve, current);
+        }
+        dialog.Confirmed += () => Finish(true);
+        dialog.Canceled += () => Finish(false);
+        dialog.CloseRequested += () => Finish(false);
+        tree.Root.AddChild(dialog);
+        EasyTierOverlayFont.Apply(dialog);
+        dialog.PopupCentered(new Vector2I(500, 0));
+    }
+
+    private static void ReplyResume(ResumeApproval request, bool approved, long now)
+    {
+        var lobby = OpenResumeLobby();
+        if (_resumeHost is not { } owner || now >= request.Expires || lobby is null ||
+            !IsDiscoveryRequester(request.Sender) || _resumeRequestToken != request.Token) return;
+        if (EasyTierResumeDiscovery.CanGrant(true, true, HasOpenSeat(lobby, request.NetId), approved,
+            request.Sender, request.Sender, _resumeRequestToken, request.Token))
+            Send(request.Sender, EasyTierResumeDiscovery.Grant + request.Nonce + " " + owner.Room.Encode());
+        else
+            Send(request.Sender, EasyTierResumeDiscovery.Deny + request.Nonce + (approved ? " seat" : " no"));
     }
 
     private static void UpdateMemberResumePresence(long now)
@@ -326,8 +422,11 @@ internal static class EasyTierSteamInvites
                 rooms.Add(new FriendRoom(friend.m_SteamID, name, via, ViaMember: true, Dread:
                     SteamFriends.GetFriendRichPresence(friend, EasyTierMemberDiscoveryWire.ModeKey) == "dread"));
             string resume = SteamFriends.GetFriendRichPresence(friend, EasyTierResumeLobby.PresenceKey);
-            if (JoinFriendScreenPatches.FindRememberedRoom(resume) is not null)
-                rooms.Add(new FriendRoom(friend.m_SteamID, name, resume, Resume: true));
+            string requestToken = SteamFriends.GetFriendRichPresence(friend, EasyTierResumeDiscovery.RequestKey);
+            if (EasyTierResumeDiscovery.Visible(true, resume, requestToken,
+                JoinFriendScreenPatches.FindRememberedRoom(resume) is not null))
+                rooms.Add(new FriendRoom(friend.m_SteamID, name, resume, Resume: true,
+                    ResumeRequest: EasyTierInviteWire.ValidTicket(requestToken) ? requestToken : null));
             else
             {
                 string viaResume = SteamFriends.GetFriendRichPresence(friend, EasyTierResumeLobby.MemberPresenceKey);
@@ -345,8 +444,22 @@ internal static class EasyTierSteamInvites
 
     internal static bool JoinFriendRoom(NJoinFriendScreen screen, FriendRoom room)
     {
-        if (room.Resume || IsBusy || !SteamAvailable || EasyTierSession.IsRunning || !DiscoveryScreenCurrent(screen))
+        if (IsBusy || !SteamAvailable || EasyTierSession.IsRunning || !DiscoveryScreenCurrent(screen))
             return false;
+        if (room.Resume)
+        {
+            var friend = new CSteamID(room.Host);
+            if (room.ViaMember || !EasyTierInviteWire.ValidTicket(room.ResumeRequest) || !SameGameFriend(friend)
+                || SteamFriends.GetFriendRichPresence(friend, EasyTierResumeLobby.PresenceKey) != room.Marker
+                || SteamFriends.GetFriendRichPresence(friend, EasyTierResumeDiscovery.RequestKey) != room.ResumeRequest)
+            {
+                LanConnectPopupUtil.ShowInfo("这个续局已变化，或房主版本不支持从列表请求加入。请刷新列表或让房主发当前房间码。");
+                return false;
+            }
+            _guest = new GuestAttempt(room.Host, EasyTierInviteWire.CreateTicket(),
+                System.Environment.TickCount64, screen, room.Marker, resumeRequest: room.ResumeRequest);
+            return true;
+        }
         // Verify the cache again after the explicit click. Never switch to a newly opened
         // lobby under the same owner's name in place of the selected row.
         if ((room.ViaMember ? FriendMemberMarker(room.Host) : FriendDiscoveryMarker(new CSteamID(room.Host))) != room.Marker)
@@ -597,13 +710,16 @@ internal static class EasyTierSteamInvites
                     _guest = null;
                     LanConnectPopupUtil.ShowInfo(guest.DiscoveryScreen is null
                         ? "Steam 邀请已超时。请让邀请人重新发送，或向房主要房间码。"
+                        : guest.ResumeRequest is not null ? "等待房主允许续局超时。请确认房主仍在续局大厅，再点一次。"
                         : "未收到 Steam 好友房间的确认。请确认大厅仍开放；也可以向房主私下索取房间码，在加入页输入，不用更改隐身状态。读档请选带「续局」的房间。");
                 }
                 else if (now >= guest.RetryAt && ReadyMenu() is not null)
                 {
                     guest.RetryAt = now + 1250;
                     guest.UsedSteam = true;
-                    Send(guest.Host, guest.Member != 0 && guest.Host == guest.Member
+                    Send(guest.Host, guest.ResumeRequest is { } resume
+                        ? EasyTierResumeDiscovery.Request(resume, guest.Ticket, LanConnectConfig.ClientNetId)
+                        : guest.Member != 0 && guest.Host == guest.Member
                         ? EasyTierMemberDiscoveryWire.Request(guest.DiscoveryMarker!, guest.Ticket)
                         : guest.Member == 0 && guest.DiscoveryMarker is { } marker
                             ? EasyTierDiscoveryWire.BuildRequest(marker, guest.Ticket)
@@ -662,7 +778,9 @@ internal static class EasyTierSteamInvites
         bool memberOpen = _memberMarker is not null && _memberService is { } observed
             && ReferenceEquals(OpenMemberLobby(), observed);
         bool hostOpen = _discoveryMarker is not null && IsDiscoveryOpen();
-        if ((!memberOpen && !hostOpen) || !IsDiscoveryRequester(sender)) return false;
+        bool resumeOpen = _resumeRequestToken is not null && OpenResumeLobby() is not null;
+        if ((!memberOpen && !hostOpen && !resumeOpen) || !IsDiscoveryRequester(sender)) return false;
+        if (resumeOpen) return true;
         return EasyTierDiscoveryWire.MayReceiveRequest(memberOpen, true, _memberMarker)
             || EasyTierDiscoveryWire.MayReceiveRequest(hostOpen, true, _discoveryMarker);
     }
@@ -713,6 +831,11 @@ internal static class EasyTierSteamInvites
 
     private static void HandleMessage(ulong sender, string message, long now)
     {
+        if (message.StartsWith(EasyTierResumeDiscovery.Ask, StringComparison.Ordinal))
+        {
+            HandleResumeRequest(sender, message, now);
+            return;
+        }
         if (message.StartsWith(EasyTierMemberDiscoveryWire.RequestPrefix, StringComparison.Ordinal))
         {
             if (!EasyTierMemberDiscoveryWire.TryReadRequest(message, out string marker, out string nonce)
@@ -759,7 +882,27 @@ internal static class EasyTierSteamInvites
         }
         if (_guest is not { UsedSteam: true } guest || guest.Host != sender || now >= guest.ExpiresAt) return;
         string roomCode;
-        if (guest.Member != 0)
+        if (guest.ResumeRequest is { } requestToken)
+        {
+            var friend = new CSteamID(sender);
+            if (guest.DiscoveryScreen is not { } source || !DiscoveryScreenCurrent(source) || !SameGameFriend(friend)
+                || SteamFriends.GetFriendRichPresence(friend, EasyTierResumeDiscovery.RequestKey) != requestToken
+                || SteamFriends.GetFriendRichPresence(friend, EasyTierResumeLobby.PresenceKey) != guest.DiscoveryMarker)
+                return;
+            string deny = EasyTierResumeDiscovery.Deny + guest.Ticket + " ";
+            if (message == deny + "no" || message == deny + "seat")
+            {
+                _guest = null;
+                LanConnectPopupUtil.ShowInfo(message.EndsWith(" seat", StringComparison.Ordinal)
+                    ? "房主没有空出的同一存档席位。换电脑时，请先保留并使用自己的原 config.json。"
+                    : "房主未允许这个续局请求。");
+                return;
+            }
+            string expected = EasyTierResumeDiscovery.Grant + guest.Ticket + " ";
+            if (message.Length != expected.Length + 86 || !message.StartsWith(expected, StringComparison.Ordinal)) return;
+            roomCode = message[expected.Length..];
+        }
+        else if (guest.Member != 0)
         {
             if (guest.DiscoveryScreen is not { } via || !DiscoveryScreenCurrent(via)
                 || FriendMemberMarker(guest.Member) != guest.DiscoveryMarker) return;
@@ -791,6 +934,7 @@ internal static class EasyTierSteamInvites
         EasyTierRoom decoded;
         try { decoded = EasyTierRoom.Decode(roomCode); }
         catch (InvalidOperationException) { return; }
+        if (guest.ResumeRequest is not null && !EasyTierResumeLobby.Matches(decoded, guest.DiscoveryMarker)) return;
         _guest = null;
         _joining = true;
         _connectingFriendRoom = guest.DiscoveryScreen is not null ? guest : null;
