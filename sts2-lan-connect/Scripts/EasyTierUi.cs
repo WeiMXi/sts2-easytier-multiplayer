@@ -15,18 +15,34 @@ internal static class EasyTierUi
             DialogText = continuing
                 ? (sameCode ? "原队友可在「多人 → 加入」选择标记为「续局」的好友房间，或点「重进上次远程房间」。" : "请把本次房间码私下发给原队友一次。")
                   + (renewed ? "\n已更换远程网络，继续的仍是同一份存档。旧码不能加入这次大厅。" : "")
-                  + $"\n房间核对号：{room.CheckTag()}（不能用于加入）。"
+                  + $"\n房间核对号：{room.CheckTag()}（仅用于诊断，不要复制这个号码来加入）。"
                   + "\n请保持续局大厅打开，等待所有原队友加入并就绪。续局只对已持有当前房间码的 Steam 好友显示。"
                 : "Steam 好友可接受邀请自动加入。也可以私下分享房间码。\n远程房间开放期间请保持游戏运行。",
             DialogAutowrap = true,
             OkButtonText = "关闭"
         };
-        Button copy = dialog.AddButton("复制房间码", false, "copy_room");
+        string fullCode = room.Encode();
+        var fallback = new LineEdit { Editable = false, Visible = false, Text = fullCode };
+        dialog.AddChild(fallback);
+        Button copy = dialog.AddButton("复制完整房间码", false, "copy_room");
+        Button reveal = dialog.AddButton("显示完整码", false, "reveal_room");
+        void ShowFullCode()
+        {
+            fallback.Show();
+            fallback.GrabFocus();
+            fallback.SelectAll();
+            reveal.Disabled = true;
+            dialog.ResetSize();
+        }
         copy.Pressed += () =>
         {
-            DisplayServer.ClipboardSet(room.Encode());
-            copy.Text = "已复制";
+            DisplayServer.ClipboardSet(fullCode);
+            if (DisplayServer.ClipboardGet() == fullCode)
+                copy.Text = "已复制完整码";
+            else
+                ShowFullCode();
         };
+        reveal.Pressed += ShowFullCode;
         if (!continuing && EasyTierSteamInvites.CanInvite)
         {
             Button invite = dialog.AddButton("邀请 Steam 好友", true, "invite_friend");
