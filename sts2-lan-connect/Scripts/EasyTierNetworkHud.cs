@@ -9,6 +9,12 @@ namespace Sts2LanConnect.Scripts;
 
 internal sealed partial class EasyTierNetworkHud : CanvasLayer
 {
+    private static EasyTierNetworkHud? _placementHud;
+    private Rect2? _chatObstacle;
+    internal static event Action? ChatObstacleChanged;
+    internal static Rect2? ChatObstacle(Viewport viewport) => _placementHud is { } hud &&
+        IsInstanceValid(hud) && hud.IsInsideTree() && hud.GetViewport() == viewport ? hud._chatObstacle : null;
+
     private static readonly Color Ink = EasyTierOverlayStyle.Ink;
     private static readonly Color Muted = EasyTierOverlayStyle.Muted;
     private static readonly Color Teal = EasyTierOverlayStyle.Leaf;
@@ -106,6 +112,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _dragHandle.GuiInput += DragDock;
         frame.AddChild(_dragHandle);
         _panel.VisibilityChanged += EndDockDrag;
+        _root.VisibilityChanged += PublishChatObstacle;
+        _placementHud = this;
         GetWindow().FocusExited += EndDockDrag;
         _dock.MinimumSizeChanged += () => Callable.From(FitDock).CallDeferred();
         var bar = new HBoxContainer();
@@ -147,6 +155,11 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     public override void _ExitTree()
     {
+        if (ReferenceEquals(_placementHud, this))
+        {
+            _placementHud = null;
+            ChatObstacleChanged?.Invoke();
+        }
         if (IsInstanceValid(GetViewport())) GetViewport().SizeChanged -= Layout;
         if (IsInstanceValid(GetWindow())) GetWindow().FocusExited -= EndDockDrag;
         if (_job is not null) _ = _job.ContinueWith(t => _ = t.Exception,
@@ -336,7 +349,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         if (_dock is null || _scroll is null) return;
         Vector2 view = GetViewport().GetVisibleRect().Size;
         float width = Math.Min(_open ? (_tab == 2 ? 430 : 1004) : 460, Math.Max(260, view.X - 32));
-        float top = DefaultTop(view.Y);
+        float top = DefaultDockTop(view.Y);
         _dockWidth = width;
         _scroll.CustomMinimumSize = new Vector2(0, Math.Max(114, Math.Min(_tab == 2 ? 190 : 545, view.Y - top - 229)));
         _scroll.HorizontalScrollMode = _tab == 0 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
@@ -355,16 +368,25 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         Vector2 intended = new(Math.Max(_dockWidth, min.X), min.Y);
         if (_dock.Size != intended) _dock.Size = intended;
         PlaceDock();
+        PublishChatObstacle();
     }
 
-    private static float DefaultTop(float height) => MathF.Round(Math.Clamp(height * 0.09f, 36f, 96f));
+    private void PublishChatObstacle()
+    {
+        Rect2? obstacle = _panel.IsVisibleInTree() ? _dock.GetGlobalRect() : null;
+        if (_chatObstacle == obstacle) return;
+        _chatObstacle = obstacle;
+        ChatObstacleChanged?.Invoke();
+    }
+
+    internal static float DefaultDockTop(float height) => MathF.Round(Math.Clamp(height * 0.09f, 36f, 96f));
 
     private void PlaceDock()
     {
         if (!IsInsideTree() || !IsInstanceValid(_dock)) return;
         Vector2 view = GetViewport().GetVisibleRect().Size;
         Vector2 size = _dock.Size;
-        Vector2 rightDock = new(view.X - size.X - 16f, DefaultTop(view.Y));
+        Vector2 rightDock = new(view.X - size.X - 16f, DefaultDockTop(view.Y));
         // Reuse the dragged position when expanded. Keep the collapsed F9
         // button and recovery notices in the original top-right dock.
         Vector2 desired = _open ? _dockPlacement ?? rightDock : rightDock;
@@ -386,6 +408,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 _dockPlacement = null;
                 EndDockDrag();
                 PlaceDock();
+                PublishChatObstacle();
             }
             else
             {
@@ -408,8 +431,10 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private void EndDockDrag()
     {
+        bool moved = _dockGrabOffset.HasValue;
         _dockGrabOffset = null;
         if (IsInstanceValid(_dragHandle)) _dragHandle.MouseDefaultCursorShape = Control.CursorShape.Drag;
+        if (moved && IsInsideTree()) PublishChatObstacle();
     }
 
     private static string DescribeNodes(EasyTierHudSnapshot snapshot, EasyTierHudEndpoint? endpoint)
