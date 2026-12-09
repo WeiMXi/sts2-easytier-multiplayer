@@ -64,7 +64,7 @@ internal sealed class EasyTierFriendRoomBrowser
         scroll.AddChild(lists);
         _resumeStatus = new Label
         {
-            Text = "等待房主允许续局…（通过后自动连接）",
+            Text = "正在确认原存档席位…（首次由房主绑定）",
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false
         };
@@ -179,7 +179,7 @@ internal sealed class EasyTierFriendRoomBrowser
         string badge = "EasyTier" + (room.Resume ? " · 续局" : room.Dread ? " · 恐惧" : "")
             + (room.ViaMember ? " · 经好友加入" : "");
         button.TooltipText = $"{room.Name} · {badge}" + (room.Resume && !room.ViaMember && room.ResumeRequest is not null
-            ? "（如未保存房间码，点击请求房主允许）" : "");
+            ? "（首次由房主绑定原存档席位）" : "");
         button.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ =>
         {
             if (!_busy && _cards.ContainsKey(room) && _screen.IsVisibleInTree()) _join(room);
