@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.45 — private UI preview
+- Restyle LAN chat, network views, join controls and mod dialogs with a warm charcoal-and-brass palette. Replace the custom room badge icon with the EasyTier app icon. Networking, refresh cadence and save/seat logic are unchanged.
+
 ## v0.1.44 — private test
 - Let the original host explicitly bind a verified Steam friend to a free old multiplayer seat once per save. Later requests from the same Steam account use that seat on a different computer without rewriting the save or personal config. Quick SL retains the admitted native seat.
 

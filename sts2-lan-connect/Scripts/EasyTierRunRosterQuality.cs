@@ -139,7 +139,7 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
         FocusMode = FocusModeEnum.None;
         ZIndex = 1;
         _font ??= EasyTierNetworkHud.CreateHudFont();
-        var panel = EasyTierNetworkHud.Box(new Color("#142232"), new Color("#3d536b"), 5, 2);
+        var panel = EasyTierOverlayStyle.Box(new Color("#142232"), new Color("#3d536b"), 5, 2);
         panel.ContentMarginTop = 0;
         panel.ContentMarginBottom = 0;
         AddThemeStyleboxOverride("panel", panel);
