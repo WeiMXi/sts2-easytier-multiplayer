@@ -127,6 +127,12 @@ internal static class JoinFriendScreenPatches
         };
         sidebar.Theme = EasyTierOverlayStyle.Controls;
         sidebar.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Panel(14));
+        ScrollContainer scroll = new()
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill
+        };
         VBoxContainer container = new()
         {
             Name = LanConnectConstants.JoinContainerName,
@@ -185,6 +191,22 @@ internal static class JoinFriendScreenPatches
             CustomMinimumSize = new Vector2(0, 32),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
+        Button revealCode = new()
+        {
+            Text = "显示",
+            ToggleMode = true,
+            TooltipText = "切换显示或隐藏输入的房间码",
+            CustomMinimumSize = new Vector2(52, 32)
+        };
+        revealCode.Toggled += shown =>
+        {
+            roomCode.Secret = !shown;
+            revealCode.Text = shown ? "隐藏" : "显示";
+        };
+        HBoxContainer roomCodeRow = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        roomCodeRow.AddThemeConstantOverride("separation", 4);
+        roomCodeRow.AddChild(roomCode);
+        roomCodeRow.AddChild(revealCode);
         Button remoteJoin = new()
         {
             Text = "用房间码加入",
@@ -210,7 +232,7 @@ internal static class JoinFriendScreenPatches
         remoteJoin.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         codeActions.AddChild(paste);
         codeActions.AddChild(remoteJoin);
-        container.AddChild(roomCode);
+        container.AddChild(roomCodeRow);
         container.AddChild(codeActions);
         Button rejoin = new() { Name = RejoinButtonName, Text = "重进上次远程房间", Visible = LastJoinedRoom is not null };
         rejoin.Pressed += () =>
@@ -219,16 +241,21 @@ internal static class JoinFriendScreenPatches
                 TaskHelper.RunSafely(JoinRemoteAsync(screen, roomCode, remoteJoin, room));
         };
         container.AddChild(rejoin);
-        container.AddChild(new HSeparator());
+        container.AddChild(EasyTierOverlayStyle.Divider());
         container.AddChild(title);
         container.AddChild(endpointInput);
         container.AddChild(joinButton);
         container.AddChild(playerNameTitle);
         container.AddChild(playerNameInput);
+        container.AddChild(EasyTierOverlayStyle.Divider());
+        Button nodeSettings = EasyTierSettingsEntrypoints.MakeButton();
+        nodeSettings.CustomMinimumSize = new Vector2(0, 32);
+        container.AddChild(nodeSettings);
 
-        sidebar.AddChild(container);
+        scroll.AddChild(container);
+        sidebar.AddChild(scroll);
         EasyTierOverlayFont.Apply(sidebar);
-        // Only the manual room code, direct LAN and nickname fields go in the sidebar.
+        // Only the manual room code, direct LAN, nickname and node settings go in the sidebar.
         screen.AddChild(sidebar);
         screen.MoveChild(sidebar, nativePanel.GetIndex() + 1);
         var narrowButton = new Button
@@ -262,11 +289,14 @@ internal static class JoinFriendScreenPatches
         float available = screen.Size.X - rect.End.X - edge - gap;
         bool docked = available >= minDockedWidth;
         narrowButton.Visible = !docked;
+        float contentHeight = (FindJoinContainer(screen)?.GetCombinedMinimumSize().Y ?? 0f) + 32f;
+        float desiredHeight = Math.Max(sidebar.GetCombinedMinimumSize().Y, contentHeight);
         if (docked)
         {
             sidebar.Visible = true;
+            float maxHeight = Math.Max(180f, screen.Size.Y - rect.Position.Y - edge);
             sidebar.Position = new Vector2(rect.End.X + gap, rect.Position.Y);
-            sidebar.Size = new Vector2(Mathf.Min(available, preferredWidth), sidebar.GetCombinedMinimumSize().Y);
+            sidebar.Size = new Vector2(Mathf.Min(available, preferredWidth), Mathf.Min(desiredHeight, maxHeight));
         }
         else
         {
@@ -276,8 +306,10 @@ internal static class JoinFriendScreenPatches
             narrowButton.Position = new Vector2(screen.Size.X - edge - buttonWidth, edge);
             sidebar.Visible = sidebar.HasMeta("narrow_expanded") && sidebar.GetMeta("narrow_expanded").AsBool();
             float width = Mathf.Min(preferredWidth, screen.Size.X - 2 * edge);
-            sidebar.Position = new Vector2(screen.Size.X - edge - width, narrowButton.Position.Y + narrowButton.Size.Y + 8);
-            sidebar.Size = new Vector2(width, sidebar.GetCombinedMinimumSize().Y);
+            float top = narrowButton.Position.Y + narrowButton.Size.Y + 8;
+            float maxHeight = Math.Max(180f, screen.Size.Y - top - edge);
+            sidebar.Position = new Vector2(screen.Size.X - edge - width, top);
+            sidebar.Size = new Vector2(width, Mathf.Min(desiredHeight, maxHeight));
         }
     }
 
@@ -372,7 +404,6 @@ internal static class JoinFriendScreenPatches
             }
 
             // ENet owns the actual peer handshake; room codes are never saved as LAN addresses.
-            if (input is not null) input.Text = "";
             EasyTierClientInitializer initializer = new(confirmedSeat ?? LanConnectConfig.ClientNetId, lease);
             progress?.MarkNativeEntry();
             await screen.JoinGameAsync(initializer);
@@ -380,7 +411,11 @@ internal static class JoinFriendScreenPatches
                 && EasyTierSession.GetHudGameService() is { IsConnected: true } service
                 && ReferenceEquals(room, EasyTierSession.GetRoomForService(service, host: false));
             progress?.FinishJoin(joined);
-            if (joined) RememberJoinedRoom(room);
+            if (joined)
+            {
+                if (input is not null && GodotObject.IsInstanceValid(input)) input.Text = "";
+                RememberJoinedRoom(room);
+            }
             else EasyTierSession.Stop(lease);
         }
         catch (OperationCanceledException)

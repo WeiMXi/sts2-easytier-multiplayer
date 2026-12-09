@@ -38,14 +38,14 @@ internal sealed record EasyTierHudPeer(
     internal string Sent => Traffic(TxPackets, TxBytes);
     private static string Traffic(ulong? packets, ulong? bytes) =>
         $"{(packets.HasValue ? packets.Value.ToString("N0", CultureInfo.InvariantCulture) : "—")} 包 / {Size(bytes)}";
+    private static readonly string[] SizeUnits = ["B", "KiB", "MiB", "GiB", "TiB"];
     private static string Size(ulong? bytes)
     {
         if (!bytes.HasValue) return "—";
         double value = bytes.Value;
-        string[] units = { "B", "KiB", "MiB", "GiB", "TiB" };
         int unit = 0;
-        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-        return value.ToString(unit == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + " " + units[unit];
+        while (value >= 1024 && unit < SizeUnits.Length - 1) { value /= 1024; unit++; }
+        return value.ToString(unit == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + " " + SizeUnits[unit];
     }
 }
 
@@ -99,6 +99,8 @@ internal static class EasyTierHudReader
     {
         internal Task<EasyTierHudSnapshot>? Job;
         internal long CompletedAt;
+        internal Task<EasyTierHudSnapshot>? DiagJob;
+        internal long DiagCompletedAt;
     }
 
     internal static Task<EasyTierHudSnapshot> ReadAsync(EasyTierHudEndpoint endpoint)
@@ -120,7 +122,10 @@ internal static class EasyTierHudReader
                     // Avoid two simultaneous CLI spawn bursts. Diagnostics and the HUD
                     // share this same in-flight batch instead of starting their own.
                     var (overview, overviewIssue) = await TryQuery(endpoint, false).ConfigureAwait(false);
-                    var (details, detailIssue) = await TryQuery(endpoint, true).ConfigureAwait(false);
+                    (JsonDocument? details, EasyTierHudIssue detailIssue) =
+                        overviewIssue is EasyTierHudIssue.StartFailed or EasyTierHudIssue.TimedOut
+                            ? (null, overviewIssue)
+                            : await TryQuery(endpoint, true).ConfigureAwait(false);
                     using (overview)
                     using (details)
                     {
@@ -133,6 +138,39 @@ internal static class EasyTierHudReader
                 finally { lock (state) state.CompletedAt = Environment.TickCount64; }
             });
             return state.Job;
+        }
+    }
+
+    // Diagnostics only needs routes, tunnel protocols and counters from `-v peer list`,
+    // avoiding a second CLI spawn when no full HUD query is already in flight or fresh.
+    internal static Task<EasyTierHudSnapshot> ReadDiagnosticsAsync(EasyTierHudEndpoint endpoint)
+    {
+        var state = Queries.GetValue(endpoint, _ => new SnapshotQuery());
+        lock (state)
+        {
+            long now = Environment.TickCount64;
+            if (state.Job is { } full && (!full.IsCompleted ||
+                now - state.CompletedAt < (full.IsCompletedSuccessfully ? 1_800 : 400)))
+                return full;
+            if (state.DiagJob is { } diag && (!diag.IsCompleted ||
+                now - state.DiagCompletedAt < (diag.IsCompletedSuccessfully ? 1_800 : 400)))
+                return diag;
+            state.DiagJob = Task.Run(async () =>
+            {
+                try
+                {
+                    var (details, detailIssue) = await TryQuery(endpoint, true).ConfigureAwait(false);
+                    using (details)
+                    {
+                        if (details is null)
+                            throw new EasyTierHudReadException(EasyTierHudIssue.None, detailIssue);
+                        return Parse(default, details.RootElement, endpoint)
+                            with { OverviewIssue = EasyTierHudIssue.None, DetailIssue = detailIssue };
+                    }
+                }
+                finally { lock (state) state.DiagCompletedAt = Environment.TickCount64; }
+            });
+            return state.DiagJob;
         }
     }
 
@@ -176,9 +214,16 @@ internal static class EasyTierHudReader
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         try
         {
-            Task<string> output = ReadLimited(child.StandardOutput, timeout.Token);
+            Task<string> output = ReadLimited(child.StandardOutput, timeout);
             Task drain = child.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-            await Task.WhenAll(output, drain, child.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+            try
+            {
+                await Task.WhenAll(output, drain, child.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+            }
+            catch when (output.IsFaulted && output.Exception?.GetBaseException() is QueryException q)
+            {
+                throw q;
+            }
             if (child.ExitCode != 0) throw new QueryException(EasyTierHudIssue.RpcFailed);
             return await output.ConfigureAwait(false);
         }
@@ -190,14 +235,18 @@ internal static class EasyTierHudReader
         }
     }
 
-    private static async Task<string> ReadLimited(StreamReader reader, CancellationToken token)
+    private static async Task<string> ReadLimited(StreamReader reader, CancellationTokenSource timeout)
     {
         var buffer = new char[8192];
         var text = new StringBuilder();
         int n;
-        while ((n = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
+        while ((n = await reader.ReadAsync(buffer.AsMemory(), timeout.Token).ConfigureAwait(false)) > 0)
         {
-            if (text.Length + n > MaxJson) throw new QueryException(EasyTierHudIssue.OutputTooLarge);
+            if (text.Length + n > MaxJson)
+            {
+                timeout.Cancel();
+                throw new QueryException(EasyTierHudIssue.OutputTooLarge);
+            }
             text.Append(buffer, 0, n);
         }
         return text.ToString();

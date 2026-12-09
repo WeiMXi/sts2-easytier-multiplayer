@@ -179,7 +179,8 @@ internal static class EasyTierDiagnostics
         if (Has("network is unreachable") || Has("no route to host")) return "core.route.unreachable";
         if (Has("connect error") || Has("connect failed") || Has("failed to connect")) return "core.connect.failed";
         if (Has("new peer conn") || Has("tunnel connected") || Has("connect success")) return "core.peer.connected";
-        if (Has(" WARN ") || Has(" ERROR ") || Has("panicked at")) return "core.warning_or_error";
+        if (Has("panicked at")) return "core.panic";
+        if (Has(" WARN ") || Has(" ERROR ")) return "core.warning_or_error";
         return null;
     }
 
@@ -190,7 +191,7 @@ internal static class EasyTierDiagnostics
         {
             if (ClassifyCore(line) is not { } stage) return;
             int count = a.Counts.AddOrUpdate(stage, 1, (_, n) => n + 1);
-            if (count <= 3 || count is 10 or 30 or 100)
+            if ((stage == "core.panic" && count <= 10) || count <= 3 || count is 10 or 30 or 100)
                 Note(a, $"{stage} count={count}");
         }
         catch { /* A diagnostic must never stop output draining or the game. */ }
@@ -291,18 +292,19 @@ internal static class EasyTierDiagnostics
 
     private static bool QueueSnapshot(Attempt a, bool duringRecovery)
     {
-        if (_path is null || a.Endpoint is not { } endpoint ||
-            (!duringRecovery && Volatile.Read(ref a.SnapshotCount) >= 24) ||
-            a.Age.ElapsedMilliseconds - Interlocked.Read(ref a.LastSnapshot) < 1500 ||
+        if (_path is null || a.Endpoint is not { } endpoint) return false;
+        long now = a.Age.ElapsedMilliseconds;
+        long minInterval = !duringRecovery && Volatile.Read(ref a.SnapshotCount) >= 24 ? 60_000 : 1_500;
+        if (now - Interlocked.Read(ref a.LastSnapshot) < minInterval ||
             Interlocked.CompareExchange(ref a.SnapshotRunning, 1, 0) != 0) return false;
-        Interlocked.Exchange(ref a.LastSnapshot, a.Age.ElapsedMilliseconds);
+        Interlocked.Exchange(ref a.LastSnapshot, now);
         if (!duringRecovery) Interlocked.Increment(ref a.SnapshotCount);
         _ = Task.Run(async () =>
         {
             try
             {
                 if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
-                var snapshot = await EasyTierHudReader.ReadAsync(endpoint).ConfigureAwait(false);
+                var snapshot = await EasyTierHudReader.ReadDiagnosticsAsync(endpoint).ConfigureAwait(false);
                 var links = snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
                 var target = snapshot.Peers.FirstOrDefault(p => !p.Local && p.Ip == EasyTierRoom.HostIp);
                 if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
@@ -373,21 +375,74 @@ internal static class EasyTierDiagnostics
 
     private static async Task WriteLogAsync()
     {
-        await foreach (var entry in LogQueue.Reader.ReadAllAsync().ConfigureAwait(false))
+        var reader = LogQueue.Reader;
+        var batch = new List<LogEntry>(32);
+        while (await reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            if (entry.Flush is { } flush) { flush.TrySetResult(); continue; }
+            batch.Clear();
+            while (reader.TryRead(out var item))
+            {
+                batch.Add(item);
+                if (batch.Count >= 64) break;
+            }
+
+            StreamWriter? writer = null;
+            string? openPath = null;
+            long writtenBytes = 0;
             try
             {
-                string file = entry.Path;
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                if (new FileInfo(file) is { Exists: true, Length: >= FileLimit })
-                    File.Move(file, file + ".1", overwrite: true);
-                using var writer = File.AppendText(file);
-                if (Interlocked.Exchange(ref _opened, 1) == 0)
-                    writer.WriteLine($"{DateTime.UtcNow:O} version={typeof(EasyTierDiagnostics).Assembly.GetName().Version?.ToString(3) ?? "unknown"} diagnostic.begin os={(OperatingSystem.IsWindows() ? "windows" : "linux")} session={Guid.NewGuid():N}");
-                writer.WriteLine(entry.Line);
+                foreach (var entry in batch)
+                {
+                    if (entry.Flush is { } flush)
+                    {
+                        writer?.Flush();
+                        flush.TrySetResult();
+                        continue;
+                    }
+                    try
+                    {
+                        string file = entry.Path;
+                        bool rotate = writer is not null && openPath == file && writtenBytes >= FileLimit;
+                        if (writer is null || !string.Equals(openPath, file, StringComparison.Ordinal) || rotate)
+                        {
+                            writer?.Dispose();
+                            writer = null;
+                            openPath = null;
+                            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                            var info = new FileInfo(file);
+                            if (info.Exists && info.Length >= FileLimit)
+                            {
+                                File.Move(file, file + ".1", overwrite: true);
+                                writtenBytes = 0;
+                            }
+                            else
+                            {
+                                writtenBytes = info.Exists ? info.Length : 0;
+                            }
+                            writer = File.AppendText(file);
+                            openPath = file;
+                        }
+                        if (Interlocked.Exchange(ref _opened, 1) == 0)
+                        {
+                            string header = $"{DateTime.UtcNow:O} version={typeof(EasyTierDiagnostics).Assembly.GetName().Version?.ToString(3) ?? "unknown"} diagnostic.begin os={(OperatingSystem.IsWindows() ? "windows" : "linux")} session={Guid.NewGuid():N}";
+                            writer.WriteLine(header);
+                            writtenBytes += header.Length + 2;
+                        }
+                        writer.WriteLine(entry.Line);
+                        writtenBytes += entry.Line.Length + 2;
+                    }
+                    catch
+                    {
+                        writer?.Dispose();
+                        writer = null;
+                        openPath = null;
+                    }
+                }
             }
-            catch { /* Diagnostics are best effort. Never block or interrupt native networking. */ }
+            finally
+            {
+                writer?.Dispose();
+            }
         }
     }
 

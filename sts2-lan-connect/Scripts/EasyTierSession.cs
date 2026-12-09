@@ -97,13 +97,16 @@ internal static class EasyTierSession
 {
     private static readonly object Gate = new();
     private static Process? _process;
+    private sealed class ProcessWatch { internal volatile bool Exited; }
+    private static ProcessWatch? _processWatch;
     private static EasyTierHudEndpoint? _hudEndpoint;
     private static INetGameService? _hudService;
     private static Action<NetErrorInfo>? _onDisconnected;
     private static Lease? _lease;
     private static bool _connectionEstablished;
     private static bool _stopping;
-    private const long QuickHoldMs = 20_000;
+    private static long _nextStopRetryAt;
+    private const long QuickHoldMs = 45_000;
     private const long GuestLobbyQuitDrainMs = 750;
     private static long _guestLobbyQuitDrainUntil;
     private sealed class QuickHold(Lease lease, INetGameService service)
@@ -134,17 +137,31 @@ internal static class EasyTierSession
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
     }
 
+    private static bool IsProcessAliveFast() => _process is not null && !(_processWatch?.Exited ?? true);
+
+    private static bool HasProcessExited()
+    {
+        if (_process is null) return true;
+        if (_processWatch?.Exited == true) return true;
+        if (_process.HasExited)
+        {
+            if (_processWatch is not null) _processWatch.Exited = true;
+            return true;
+        }
+        return false;
+    }
+
     internal static bool IsRunning
     {
         get
         {
-            lock (Gate) return _process is not null && !_process.HasExited;
+            lock (Gate) return IsProcessAliveFast();
         }
     }
 
     internal static EasyTierHudEndpoint? GetHudEndpoint()
     {
-        lock (Gate) return _process is not null && !_process.HasExited ? _hudEndpoint : null;
+        lock (Gate) return IsProcessAliveFast() ? _hudEndpoint : null;
     }
 
     // A client service remains IsConnected=false past transport ACK, until native version checks finish.
@@ -207,7 +224,7 @@ internal static class EasyTierSession
         {
             if (_lease is not { } lease || !ReferenceEquals(lease.Room, room)
                 || !ReferenceEquals(service, _hudService) || !service.IsConnected
-                || _process is not { HasExited: false } || _stopping) return false;
+                || HasProcessExited() || _stopping) return false;
             _quickHold = new QuickHold(lease, service);
             return true;
         }
@@ -227,11 +244,11 @@ internal static class EasyTierSession
     internal static bool CanStartQuickReload(EasyTierRoom room, bool host)
     {
         lock (Gate)
-            return _process is null or { HasExited: true } || MatchesDetached(room, host);
+            return !IsProcessAliveFast() || MatchesDetached(room, host);
     }
 
     private static bool MatchesDetached(EasyTierRoom room, bool host) =>
-        !_stopping && _hudService is null && _process is { HasExited: false } &&
+        !_stopping && _hudService is null && IsProcessAliveFast() &&
         _quickHold is { Detached: true } hold && !hold.Expired(Environment.TickCount64) &&
         ReferenceEquals(hold.Lease, _lease) && ReferenceEquals(room, hold.Lease.Room) && host == hold.Lease.Host;
 
@@ -276,7 +293,7 @@ internal static class EasyTierSession
         {
             if (!ReferenceEquals(_lease, lease) || _stopping)
                 throw new OperationCanceledException("远程联机已取消。");
-            if (_process is null || _process.HasExited)
+            if (HasProcessExited())
                 throw new InvalidOperationException("EasyTier 进程已退出。");
             if (lease.EnetPath is { IsRunning: false })
                 throw new InvalidOperationException("EasyTier 本地 ENet 转发已退出。");
@@ -300,18 +317,19 @@ internal static class EasyTierSession
         lock (Gate)
         {
             if (_process is null) return;
-            if (_quickHold is { } hold && hold.Expired(Environment.TickCount64))
+            long now = Environment.TickCount64;
+            if (_quickHold is { } hold && hold.Expired(now))
             {
                 _quickHold = null;
                 if (hold.Detached) { StopCore(); return; }
             }
-            if (_process.HasExited || _lease?.EnetPath is { IsRunning: false })
+            if (HasProcessExited() || _lease?.EnetPath is { IsRunning: false })
             {
                 serviceToDisconnect = _hudService;
                 StopCore();
             }
-            else if (_stopping || (_guestLobbyQuitDrainUntil != 0 &&
-                Environment.TickCount64 >= _guestLobbyQuitDrainUntil))
+            else if ((_stopping && now >= _nextStopRetryAt)
+                || (_guestLobbyQuitDrainUntil != 0 && now >= _guestLobbyQuitDrainUntil))
             {
                 StopCore();
             }
@@ -338,7 +356,7 @@ internal static class EasyTierSession
     internal static INetGameService? GetHudGameService()
     {
         lock (Gate)
-            return _hudEndpoint is not null && _process is not null && !_process.HasExited
+            return _hudEndpoint is not null && IsProcessAliveFast()
                 ? _hudService : null;
     }
 
@@ -346,13 +364,13 @@ internal static class EasyTierSession
     {
         lock (Gate)
             return service is not null && ReferenceEquals(service, _hudService) &&
-                _process is not null && !_process.HasExited ? _hudEndpoint : null;
+                IsProcessAliveFast() ? _hudEndpoint : null;
     }
 
     internal static EasyTierHudEndpoint? GetRecoveryEndpointForService(INetGameService service)
     {
         lock (Gate)
-            return ReferenceEquals(service, _hudService) && _process is { HasExited: false } && !_stopping
+            return ReferenceEquals(service, _hudService) && IsProcessAliveFast() && !_stopping
                 && !(_quickHold is { } hold && ReferenceEquals(service, hold.Service)
                     && !hold.Expired(Environment.TickCount64)) ? _hudEndpoint : null;
     }
@@ -361,7 +379,7 @@ internal static class EasyTierSession
     {
         lock (Gate)
             return _lease is { } lease && lease.Host == host && ReferenceEquals(service, _hudService)
-                && _process is { HasExited: false } && !_stopping ? lease.Room : null;
+                && IsProcessAliveFast() && !_stopping ? lease.Room : null;
     }
 
     internal static async Task<Lease> StartAsync(EasyTierRoom room, bool host, bool quickReload = false,
@@ -419,14 +437,16 @@ internal static class EasyTierSession
             Add("--dhcp", "--port-forward", $"udp://127.0.0.1:{localPort}/{EasyTierRoom.HostIp}:{LanConnectConstants.DefaultPort}");
 
         var lease = new Lease(localPort, room, host) { Progress = progress };
-        var child = new Process { StartInfo = info };
+        var watch = new ProcessWatch();
+        var child = new Process { StartInfo = info, EnableRaisingEvents = true };
+        child.Exited += (_, _) => watch.Exited = true;
         child.OutputDataReceived += (_, e) => { if (lease.Diagnostic is { } a) EasyTierDiagnostics.CoreLine(a, e.Data); };
         child.ErrorDataReceived += (_, e) => { if (lease.Diagnostic is { } a) EasyTierDiagnostics.CoreLine(a, e.Data); };
         try
         {
             lock (Gate)
             {
-                if (_process is not null && (_process.HasExited || _stopping ||
+                if (_process is not null && (HasProcessExited() || _stopping ||
                     (_connectionEstablished && _hudService?.IsConnected == false)))
                     StopCore();
                 if (_process is not null)
@@ -437,6 +457,7 @@ internal static class EasyTierSession
                 EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.route_policy mode={(selection.LatencyFirst ? "latency_first" : "shortest_hop")}");
                 if (!child.Start()) throw new InvalidOperationException("未能启动 EasyTier。");
                 _process = child;
+                _processWatch = watch;
                 _lease = lease;
                 _hudEndpoint = new EasyTierHudEndpoint(rpcPort, cli, token, hostname, steamId, configuredPeers.Length, selection.LatencyFirst, selection.RecoveryGrace);
                 _hudService = null;
@@ -455,10 +476,10 @@ internal static class EasyTierSession
             {
                 cancellation.ThrowIfCancellationRequested();
                 EnsureRunning(child);
-                bool rpc = await RpcListening(rpcPort, cancellation);
+                bool rpc = await RpcListening(rpcPort, cancellation).ConfigureAwait(false);
                 bool udp = !host && rpc && UdpListenerExists(localPort);
                 int budget = (int)Math.Clamp(routeDeadline - elapsed.ElapsedMilliseconds, 1, 2000);
-                RouteProbe probe = udp ? await Task.Run(() => ProbeHostRoute(cli, rpcPort, cancellation, budget), cancellation)
+                RouteProbe probe = udp ? await Task.Run(() => ProbeHostRoute(cli, rpcPort, cancellation, budget), cancellation).ConfigureAwait(false)
                     : RouteProbe.NotProbed;
                 cancellation.ThrowIfCancellationRequested();
                 if (probe != lastProbe && probe != RouteProbe.NotProbed)
@@ -507,7 +528,7 @@ internal static class EasyTierSession
                     progress?.ShowRouteRetry(Environment.TickCount64 + retryWindow);
                     EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.route_probe.grace wait_ms={retryWindow}");
                 }
-                await Task.Delay((int)Math.Clamp(routeDeadline - elapsed.ElapsedMilliseconds, 0, pause), cancellation);
+                await Task.Delay((int)Math.Clamp(routeDeadline - elapsed.ElapsedMilliseconds, 0, pause), cancellation).ConfigureAwait(false);
             }
             throw new InvalidOperationException(host
                 ? "EasyTier 本地服务启动超时。请检查随包的二进制和系统防火墙。"
@@ -600,23 +621,30 @@ internal static class EasyTierSession
         _stopping = true;
         try
         {
-            if (!_process.HasExited)
+            if (!HasProcessExited())
             {
                 _process.Kill(entireProcessTree: true);
-                if (!_process.WaitForExit(350)) return;
+                if (!_process.WaitForExit(350))
+                {
+                    _nextStopRetryAt = Environment.TickCount64 + 1_500;
+                    return;
+                }
             }
         }
-        catch (InvalidOperationException) when (_process is not null && _process.HasExited) { }
+        catch (InvalidOperationException) when (_process is not null && HasProcessExited()) { }
         catch (System.ComponentModel.Win32Exception ex)
         {
+            _nextStopRetryAt = Environment.TickCount64 + 1_500;
             Log.Warn($"sts2_lan_connect EasyTier process stop will retry: {ex.GetType().Name}");
             return;
         }
         if (_lease?.Diagnostic is { } a) EasyTierDiagnostics.End(a, _process.ExitCode);
         _process.Dispose();
         _process = null;
+        _processWatch = null;
         _lease = null;
         _stopping = false;
+        _nextStopRetryAt = 0;
     }
 
     private static void EnsureRunning(Process child)
@@ -663,7 +691,7 @@ internal static class EasyTierSession
         using var client = new TcpClient(AddressFamily.InterNetwork);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(200);
-        try { await client.ConnectAsync(IPAddress.Loopback, port, timeout.Token); return true; }
+        try { await client.ConnectAsync(IPAddress.Loopback, port, timeout.Token).ConfigureAwait(false); return true; }
         catch (SocketException) { return false; }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { return false; }
     }
@@ -702,15 +730,18 @@ internal static class EasyTierSession
             {
                 Task<string> output = check.StandardOutput.ReadToEndAsync(deadline.Token);
                 Task drain = check.StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token);
-                await Task.WhenAll(output, drain, check.WaitForExitAsync(deadline.Token));
-                return check.ExitCode == 0 ? ParseHostRoute(await output) : RouteProbe.CommandFailed;
+                await Task.WhenAll(output, drain, check.WaitForExitAsync(deadline.Token)).ConfigureAwait(false);
+                return check.ExitCode == 0 ? ParseHostRoute(await output.ConfigureAwait(false)) : RouteProbe.CommandFailed;
             }
             catch (OperationCanceledException)
             {
-                try { if (!check.HasExited) check.Kill(entireProcessTree: true); }
-                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
                 cancellation.ThrowIfCancellationRequested();
                 return RouteProbe.TimedOut;
+            }
+            finally
+            {
+                try { if (!check.HasExited) check.Kill(entireProcessTree: true); }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             }
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)

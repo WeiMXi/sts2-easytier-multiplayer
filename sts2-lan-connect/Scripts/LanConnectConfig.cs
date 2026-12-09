@@ -138,12 +138,20 @@ internal static class LanConnectConfig
         }
     }
 
+    private static readonly JsonSerializerOptions WriteOptions = new()
+    {
+        WriteIndented = true
+    };
+
     public static void Load()
     {
         lock (Sync)
         {
             string path = GetConfigPath();
-            if (!File.Exists(path))
+            string legacyPath = GetLegacyConfigPath();
+            bool migrating = !File.Exists(path) && !string.Equals(path, legacyPath, StringComparison.OrdinalIgnoreCase) && File.Exists(legacyPath);
+            string readPath = migrating ? legacyPath : path;
+            if (!File.Exists(readPath))
             {
                 SaveUnsafe();
                 return;
@@ -151,9 +159,13 @@ internal static class LanConnectConfig
 
             try
             {
-                string json = File.ReadAllText(path, Encoding.UTF8);
+                string json = File.ReadAllText(readPath, Encoding.UTF8);
                 _data = JsonSerializer.Deserialize<LanConnectConfigData>(json) ?? new LanConnectConfigData();
                 _data.PreferredPlayerName = LanPlayerProfileRegistry.NormalizeDisplayName(_data.PreferredPlayerName);
+                if (migrating)
+                {
+                    SaveUnsafe();
+                }
             }
             catch (Exception ex)
             {
@@ -167,24 +179,56 @@ internal static class LanConnectConfig
     private static void SaveUnsafe()
     {
         string path = GetConfigPath();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string json = JsonSerializer.Serialize(_data, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        });
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
+            string? directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            string json = JsonSerializer.Serialize(_data, WriteOptions);
             File.WriteAllText(temp, json, Encoding.UTF8);
             File.Move(temp, path, overwrite: true);
         }
+        catch (Exception ex)
+        {
+            Log.Warn($"sts2_lan_connect failed to save config: {ex.GetType().Name}");
+        }
         finally
         {
-            if (File.Exists(temp)) File.Delete(temp);
+            try
+            {
+                if (File.Exists(temp))
+                {
+                    File.Delete(temp);
+                }
+            }
+            catch
+            {
+                // Ignore temp cleanup failures on restricted filesystems.
+            }
         }
     }
 
     private static string GetConfigPath()
+    {
+        string localAppData = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+        {
+            localAppData = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local", "share");
+        }
+
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            return Path.Combine(localAppData, "STS2 LAN Connect", ConfigFileName);
+        }
+
+        return GetLegacyConfigPath();
+    }
+
+    private static string GetLegacyConfigPath()
     {
         string modDirectory = ResolveModDirectory();
         return Path.Combine(modDirectory, ConfigFileName);

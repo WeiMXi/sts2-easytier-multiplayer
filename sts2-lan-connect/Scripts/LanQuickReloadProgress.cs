@@ -29,6 +29,8 @@ internal static class LanQuickReloadProgress
     private static string _display = "";
     private static bool _uiUnavailable;
 
+    internal static bool IsShowing => GodotObject.IsInstanceValid(_panel) && _panel!.Visible;
+
     internal static void BeginHost(EasyTierRoom room) =>
         _operation = new(room, true, Stage.HostNotice, System.Environment.TickCount64);
 
@@ -132,13 +134,21 @@ internal static class LanQuickReloadProgress
             string status = step.Length == 0 ? TextFor(state.Current) : step + "  ·  " + TextFor(state.Current);
             if (state.Current is not (Stage.HostWait or Stage.HostFailed or Stage.GuestReady or Stage.GuestFailed))
                 status += $"  ·  {seconds} 秒";
-            if (_display != status) _message!.Text = _display = status;
+            if (_display != status)
+            {
+                _message!.Text = _display = status;
+                _panel!.OffsetBottom = _panel.OffsetTop;
+            }
             float width = Math.Clamp(_panel!.GetViewportRect().Size.X - 30, 200, 500);
             _panel.OffsetLeft = -width * .5f;
             _panel.OffsetRight = width * .5f;
             _panel.Show();
         }
-        catch { _uiUnavailable = true; /* Never interfere with native reload or join. */ }
+        catch (Exception ex)
+        {
+            _uiUnavailable = true;
+            MegaCrit.Sts2.Core.Logging.Log.Warn($"sts2_lan_connect quick reload progress UI disabled: {ex.GetType().Name}");
+        }
     }
 
     private static string TextFor(Stage stage) => stage switch

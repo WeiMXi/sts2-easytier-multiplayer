@@ -39,7 +39,10 @@ internal static class EasyTierSettingsEntrypoints
         if (rows.GetNodeOrNull<Control>("LanguageLine/DisplayDropdownAnchor") is { } language)
         {
             if (language.GetNodeOrNull<Control>(language.FocusNeighborBottom) is { } next)
+            {
                 button.FocusNeighborBottom = next.GetPath();
+                next.FocusNeighborTop = button.GetPath();
+            }
             button.FocusNeighborTop = language.GetPath();
             language.FocusNeighborBottom = button.GetPath();
         }
