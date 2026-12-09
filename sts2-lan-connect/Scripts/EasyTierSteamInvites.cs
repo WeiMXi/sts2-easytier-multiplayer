@@ -235,13 +235,6 @@ internal static class EasyTierSteamInvites
             || !IsDiscoveryRequester(sender) || _resumeRequestToken != token || OpenResumeLobby() is not { } lobby
             || SeatScope(lobby) is not { } scope)
             return;
-        if (ResumeReplies.TryGetValue(sender, out var prior) && now < prior.Request.Expires)
-        {
-            if (prior.Request.Nonce == nonce && prior.Request.NetId == netId)
-                ReplyResume(prior.Request, prior.Seat, now);
-            return;
-        }
-
         var request = new ResumeApproval(sender, token, nonce, netId, now + 45_000);
         EasyTierResumeSeats seats;
         ulong[] available;
@@ -251,6 +244,12 @@ internal static class EasyTierSteamInvites
             if (seats.Find(scope, sender) is { } bound)
             {
                 ReplyResume(request, bound, now);
+                return;
+            }
+            if (ResumeReplies.TryGetValue(sender, out var prior) && now < prior.Request.Expires)
+            {
+                if (prior.Request.Nonce == nonce && prior.Request.NetId == netId)
+                    ReplyResume(prior.Request, prior.Seat, now);
                 return;
             }
             available = lobby.Run.Players.Select(p => p.NetId).Where(id => HasOpenSeat(lobby, id) &&
