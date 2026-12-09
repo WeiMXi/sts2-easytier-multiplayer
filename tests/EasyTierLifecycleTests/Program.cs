@@ -29,6 +29,18 @@ static bool IsAlive(int pid)
     catch (ArgumentException) { return false; }
 }
 
+var sampleRoom = EasyTierRoom.Create();
+string checkTag = sampleRoom.CheckTag();
+Check(checkTag.Length == 10 && checkTag.All(Uri.IsHexDigit)
+    && EasyTierRoom.Decode(sampleRoom.Encode()).CheckTag() == checkTag,
+    "copied room code gives matching, short diagnostic tag");
+Check(checkTag != (sampleRoom with { Secret = EasyTierRoom.Create().Secret }).CheckTag()
+    && checkTag != (sampleRoom with { Name = EasyTierRoom.Create().Name }).CheckTag(),
+    "check tag separates wrong room name and wrong secret without logging them");
+bool tagRejected = false;
+try { EasyTierRoom.Decode(checkTag); } catch (InvalidOperationException) { tagRejected = true; }
+Check(tagRejected, "diagnostic tag cannot be used to join");
+
 var startInfo = new ProcessStartInfo();
 startInfo.Environment["ET_TEST"] = "must not leak";
 startInfo.Environment["RUST_LOG"] = "debug";

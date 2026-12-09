@@ -196,7 +196,7 @@ internal static class MultiplayerSubmenuPatches
             {
                 if (!EasyTierSession.IsRunning)
                 {
-                    if (SaveManager.Instance.HasMultiplayerRunSave) OnLanContinuePressed(submenu, remote: true);
+                    if (SaveManager.Instance.HasMultiplayerRunSave) ChooseRemoteResume(submenu);
                     else ChooseRemoteMode(submenu);
                     return;
                 }
@@ -229,6 +229,37 @@ internal static class MultiplayerSubmenuPatches
         }
         remote.Visible = active || hostButton.Visible || continuing;
         remote.SetEnabled(CanUseRemoteSlot(active, continuing, hostButton.IsEnabled));
+    }
+
+    private static void ChooseRemoteResume(NMultiplayerSubmenu submenu)
+    {
+        if (EasyTierRememberedRooms.Current.Host is null)
+        {
+            OnLanContinuePressed(submenu, remote: true);
+            return;
+        }
+        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(submenu)) return;
+        var dialog = new AcceptDialog
+        {
+            Title = "继续远程联机",
+            DialogText = "通常复用原房间码。如果原队友连上中继却找不到房主路由，可以换新房间码，只重建 EasyTier 网络，不改变存档和原玩家名单。",
+            DialogAutowrap = true,
+            OkButtonText = "取消"
+        };
+        void Resume(bool renew)
+        {
+            dialog.QueueFree();
+            if (GodotObject.IsInstanceValid(submenu) && submenu.IsVisibleInTree()
+                && !EasyTierSession.IsRunning && SaveManager.Instance.HasMultiplayerRunSave)
+                TaskHelper.RunSafely(ContinueAsync(submenu, remote: true, renewRoom: renew));
+        }
+        dialog.AddButton("用原房间码续局", true, "reuse").Pressed += () => Resume(false);
+        dialog.AddButton("换新房间码续局", false, "renew").Pressed += () => Resume(true);
+        dialog.Confirmed += dialog.QueueFree;
+        dialog.CloseRequested += dialog.QueueFree;
+        tree.Root.AddChild(dialog);
+        EasyTierOverlayFont.Apply(dialog);
+        dialog.PopupCentered(new Vector2I(525, 0));
     }
 
     private static void ChooseRemoteMode(NMultiplayerSubmenu submenu)
@@ -280,7 +311,8 @@ internal static class MultiplayerSubmenuPatches
         TaskHelper.RunSafely(ContinueAsync(submenu, remote));
 
     internal static Task ContinueAsync(NMultiplayerSubmenu submenu, bool remote,
-        EasyTierRoom? previousRoom = null, SerializableRun? checkpoint = null, bool autoReady = false)
+        EasyTierRoom? previousRoom = null, SerializableRun? checkpoint = null, bool autoReady = false,
+        bool renewRoom = false)
     {
         if (checkpoint is null) SaveCurrentPlayerName(submenu);
 
@@ -292,7 +324,7 @@ internal static class MultiplayerSubmenuPatches
             return Task.CompletedTask;
         }
 
-        return LanConnectHostFlow.StartLanContinueAsync(loadingOverlay, stack, remote, previousRoom, checkpoint, autoReady);
+        return LanConnectHostFlow.StartLanContinueAsync(loadingOverlay, stack, remote, previousRoom, checkpoint, autoReady, renewRoom);
     }
 
     private static void ConfigureLanCreateButton(NSubmenuButton button)

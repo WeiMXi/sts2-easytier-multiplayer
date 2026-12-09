@@ -31,6 +31,11 @@ internal sealed record EasyTierRoom(string Name, string Secret)
 
     public override string ToString() => "EasyTier room (credentials hidden)";
 
+    // For matching host/guest diagnostics only. Not a credential or a join token.
+    internal string CheckTag() => Convert.ToHexString(
+        HMACSHA256.HashData(Convert.FromHexString(Secret),
+            Encoding.ASCII.GetBytes("sts2-easytier-room-check-v1:" + Name)).AsSpan(0, 5));
+
     internal string Encode() => $"{Prefix}.{Name}.{Secret}";
 
     internal static EasyTierRoom Decode(string text)
@@ -367,6 +372,7 @@ internal static class EasyTierSession
                 if (_process is not null)
                     throw new InvalidOperationException("已有远程联机网络。请先在多人菜单中选择「断开远程联机」。");
                 lease.Diagnostic = EasyTierDiagnostics.Begin(host);
+                EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.room.check tag={room.CheckTag()}");
                 EasyTierDiagnostics.Note(lease.Diagnostic, "easy.runtime mode=multi_thread");
                 EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.route_policy mode={(selection.LatencyFirst ? "latency_first" : "shortest_hop")}");
                 if (!child.Start()) throw new InvalidOperationException("未能启动 EasyTier。");
@@ -426,6 +432,7 @@ internal static class EasyTierSession
                         EasyTierDiagnostics.Note(lease.Diagnostic, $"easy.enet_datagram_limit configured={EasyTierEnetMtu.DatagramMtu}");
                     // A route is not an ENet handshake. The game still verifies protocol/mod compatibility.
                     EasyTierDiagnostics.Note(lease.Diagnostic, "easy.ready");
+                    if (host) EasyTierDiagnostics.ObserveHostBootstrap(lease.Diagnostic);
                     return lease;
                 }
                 long pause = host ? 120 : 450;
@@ -448,7 +455,7 @@ internal static class EasyTierSession
                     ? "EasyTier 本地服务或游戏转发未就绪。请检查随包文件及本地防火墙。"
                     : IsUnavailable(lastProbe)
                         ? "无法读取 EasyTier 路由状态。请确认房主仍在房间，并保留两端诊断日志。"
-                        : "未找到房主的 EasyTier 路由。请确认房主仍在房间，并检查双方的引导节点是否可达。");
+                        : $"未找到房主的 EasyTier 路由（核对号 {room.CheckTag()}）。请与房主核对当前大厅显示的号码。如果号码相同仍找不到路由，房主可以退出大厅后选「换新房间码续局」，再私下发送新码。");
         }
         catch (Exception ex)
         {
