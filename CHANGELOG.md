@@ -1,6 +1,22 @@
 # Changelog
 
-## v0.1.39 — private test
+## v0.1.44
+- Let the original host explicitly bind a verified Steam friend to a free old multiplayer seat once per save. Later requests from the same Steam account use that seat on a different computer without rewriting the save or personal config. Quick SL retains the admitted native seat.
+
+## v0.1.43 — private test
+- Show an open resume lobby of a visible Steam host friend without requiring a cached room code. In that case request the code privately via Steam after explicit host approval for an original roster seat; gameplay and existing save validation still use EasyTier and native LAN.
+
+## v0.1.42 — private test
+- Make full room-code copy/paste distinct from the diagnostic check number. Accept one complete code from common chat formatting, give specific feedback on missing/check-only/ambiguous inputs, and leave room credentials and roster validation unchanged.
+
+## v0.1.41 — private test
+- Fit EasyTier node settings to the game viewport. Keep Save and Cancel visible in a fixed footer while the settings body scrolls. Retain the v0.1.40 resume option.
+
+## v0.1.40 — private test
+- Resume the original multiplayer save with a newly generated EasyTier room code when reuse fails. Normal reuse, original roster, native join validation and Quick SL stay intact.
+- Add a non-joinable room check number and bounded host bootstrap diagnostics to distinguish mismatched codes from missing routes.
+
+## v0.1.39
 - During in-run EasyTier guest grace, check existing game heartbeats once a second, display elapsed recovery time, and offer native exit after five seconds of waiting. Existing EasyTier and ENet peers stay alive unless the game times out or the member leaves.
 - Keep native timeout, original-roster validation, Quick SL and opt-out behavior. After native teardown, show a manual rejoin hint; do not automatically enter a lobby, load saves or replay combat.
 
