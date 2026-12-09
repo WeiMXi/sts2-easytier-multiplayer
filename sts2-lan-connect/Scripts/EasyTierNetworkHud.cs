@@ -674,16 +674,21 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         title.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         line.AddChild(title);
+        if (!peer.Local && peer.Hops > 0)
+            line.AddChild(Pill(peer.Hops == 1 ? "直连" : $"{peer.Hops} 跳中继", peer.Hops == 1 ? Teal : Amber, borderTint: true));
         line.AddChild(Pill(peer.Local ? "本机" : peer.Public ? "中继" : "玩家", roleColor));
         stack.AddChild(line);
         Quality q = QualityForPeer(peer);
         if (!peer.Local)
         {
             var quality = new HBoxContainer();
-            PanelContainer pill = Pill(q.Delay() + "  ·  丢包 " + q.Drop, q.Color);
+            quality.AddThemeConstantOverride("separation", 8);
+            PanelContainer pill = Pill(q.Delay() + "  ·  丢包 " + q.Drop, q.Color, fixedWidth: false, borderTint: true);
+            var pillStyle = (StyleBoxFlat)pill.GetThemeStylebox("panel");
             var value = pill.GetChild<Label>(0);
             quality.AddChild(pill);
             var kind = Text(q.Known ? q.Game ? "游戏心跳" : "直连链路" : "", 13, Muted);
+            kind.VerticalAlignment = VerticalAlignment.Center;
             quality.AddChild(kind);
             stack.AddChild(quality);
             uint id = peer.Id;
@@ -697,6 +702,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 {
                     lastColor = next.Color;
                     value.AddThemeColorOverride("font_color", lastColor);
+                    pillStyle.BorderColor = lastColor.Darkened(0.25f);
                 }
             });
         }
@@ -760,13 +766,24 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         return v;
     }
 
-    private PanelContainer Pill(string text, Color color)
+    private PanelContainer Pill(string text, Color color, bool fixedWidth = true, bool borderTint = false)
     {
         var pill = new PanelContainer();
-        pill.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(new Color("#34271e"), EasyTierOverlayStyle.Hairline, 3, 4));
+        Color border = borderTint ? color.Darkened(0.25f) : EasyTierOverlayStyle.Hairline;
+        pill.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(new Color("#34271e"), border, 3, 4));
         var label = Text(text, 14, color);
-        label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        label.CustomMinimumSize = new Vector2(Math.Min(164, _hudFont.GetStringSize(text, fontSize: 14).X), 0);
+        if (fixedWidth)
+        {
+            label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            label.CustomMinimumSize = new Vector2(Math.Min(164, _hudFont.GetStringSize(text, fontSize: 14).X), 0);
+        }
+        else
+        {
+            // Word-wrap long quality readings when the available width is small.
+            label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            label.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            pill.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        }
         pill.AddChild(label);
         return pill;
     }

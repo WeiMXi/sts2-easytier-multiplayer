@@ -38,14 +38,14 @@ internal sealed record EasyTierHudPeer(
     internal string Sent => Traffic(TxPackets, TxBytes);
     private static string Traffic(ulong? packets, ulong? bytes) =>
         $"{(packets.HasValue ? packets.Value.ToString("N0", CultureInfo.InvariantCulture) : "—")} 包 / {Size(bytes)}";
+    private static readonly string[] SizeUnits = ["B", "KiB", "MiB", "GiB", "TiB"];
     private static string Size(ulong? bytes)
     {
         if (!bytes.HasValue) return "—";
         double value = bytes.Value;
-        string[] units = { "B", "KiB", "MiB", "GiB", "TiB" };
         int unit = 0;
-        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-        return value.ToString(unit == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + " " + units[unit];
+        while (value >= 1024 && unit < SizeUnits.Length - 1) { value /= 1024; unit++; }
+        return value.ToString(unit == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + " " + SizeUnits[unit];
     }
 }
 

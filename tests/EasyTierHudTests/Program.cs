@@ -187,6 +187,10 @@ if (!OperatingSystem.IsWindows())
 """;
         File.WriteAllText(Path.Combine(scratch, "summary"), brief);
         File.WriteAllText(Path.Combine(scratch, "details"), verbose);
+        Check(EasyTierHudIdentity.Clean("a😀b\u202E", 3) == "a😀",
+            "Clean preserves UTF-16 pairs without splitting");
+        Check(EasyTierHudIdentity.Clean("abcdef", 0) == string.Empty,
+            "Clean returns an empty string for a zero length limit");
         string cli = Path.Combine(scratch, "easytier-cli");
         File.WriteAllText(cli,
             "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\n" +
