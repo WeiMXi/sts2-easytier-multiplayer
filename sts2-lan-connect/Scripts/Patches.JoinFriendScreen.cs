@@ -125,18 +125,8 @@ internal static class JoinFriendScreenPatches
         {
             Name = SidebarName
         };
-        var frame = new StyleBoxFlat
-        {
-            BgColor = new Color("#171f29f5"),
-            BorderColor = new Color("#526576"),
-            ContentMarginLeft = 14,
-            ContentMarginRight = 14,
-            ContentMarginTop = 14,
-            ContentMarginBottom = 14
-        };
-        frame.SetBorderWidthAll(1);
-        frame.SetCornerRadiusAll(8);
-        sidebar.AddThemeStyleboxOverride("panel", frame);
+        sidebar.Theme = EasyTierOverlayStyle.Controls;
+        sidebar.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Panel(14));
         VBoxContainer container = new()
         {
             Name = LanConnectConstants.JoinContainerName,

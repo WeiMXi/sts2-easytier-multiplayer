@@ -166,15 +166,7 @@ internal static class LanQuickReloadProgress
             Name = "Sts2LanQuickReloadProgress", MouseFilter = Control.MouseFilterEnum.Ignore,
             AnchorLeft = .5f, AnchorRight = .5f, OffsetTop = 24, Visible = false
         };
-        var background = new StyleBoxFlat
-        {
-            BgColor = new Color(.08f, .10f, .15f, .96f),
-            BorderColor = new Color(.64f, .49f, .28f, .96f),
-            ContentMarginLeft = 14, ContentMarginRight = 14, ContentMarginTop = 10, ContentMarginBottom = 10
-        };
-        background.SetBorderWidthAll(1);
-        background.SetCornerRadiusAll(8);
-        panel.AddThemeStyleboxOverride("panel", background);
+        panel.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Panel());
         var text = new Label
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
