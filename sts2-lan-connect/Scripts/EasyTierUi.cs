@@ -6,14 +6,16 @@ namespace Sts2LanConnect.Scripts;
 
 internal static class EasyTierUi
 {
-    internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false, bool dread = false)
+    internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false, bool dread = false, bool renewed = false)
     {
         if (Engine.GetMainLoop() is not SceneTree tree) return;
         AcceptDialog dialog = new()
         {
             Title = continuing ? "远程续局大厅已启动" : dread ? "远程恐惧房间已启动" : "远程房间已启动",
             DialogText = continuing
-                ? (sameCode ? "原队友可在「多人 → 加入」选择标记为「续局」的好友房间，或点「重进上次远程房间」。" : "未找到当前存档的旧房间码。请把新房间码私下发给原队友一次。")
+                ? (sameCode ? "原队友可在「多人 → 加入」选择标记为「续局」的好友房间，或点「重进上次远程房间」。" : "请把本次房间码私下发给原队友一次。")
+                  + (renewed ? "\n已更换远程网络，继续的仍是同一份存档。旧码不能加入这次大厅。" : "")
+                  + $"\n房间核对号：{room.CheckTag()}（不能用于加入）。"
                   + "\n请保持续局大厅打开，等待所有原队友加入并就绪。续局只对已持有当前房间码的 Steam 好友显示。"
                 : "Steam 好友可接受邀请自动加入。也可以私下分享房间码。\n远程房间开放期间请保持游戏运行。",
             DialogAutowrap = true,

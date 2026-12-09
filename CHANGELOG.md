@@ -1,6 +1,10 @@
 # Changelog
 
-## v0.1.39 — private test
+## v0.1.40 — private test
+- Resume the original multiplayer save with a newly generated EasyTier room code when reuse fails. Normal reuse, original roster, native join validation and Quick SL stay intact.
+- Add a non-joinable room check number and bounded host bootstrap diagnostics to distinguish mismatched codes from missing routes.
+
+## v0.1.39
 - During in-run EasyTier guest grace, check existing game heartbeats once a second, display elapsed recovery time, and offer native exit after five seconds of waiting. Existing EasyTier and ENet peers stay alive unless the game times out or the member leaves.
 - Keep native timeout, original-roster validation, Quick SL and opt-out behavior. After native teardown, show a manual rejoin hint; do not automatically enter a lobby, load saves or replay combat.
 

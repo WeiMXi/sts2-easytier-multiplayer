@@ -208,6 +208,15 @@ static void Run(Assembly mod, string[] paths)
         rememberHost.Invoke(null, [syntheticRoom, save, 0]);
         Check(ReferenceEquals(forCheckpoint.Invoke(null, [save, 0]), syntheticRoom),
             $"{n} players: normal continue reuses the room of the same checkpoint");
+        var selectRoom = resume.GetMethod("SelectReusableRoom", s)!;
+        object? Select(object? quick, object? remembered, bool renew) =>
+            selectRoom.Invoke(null, [quick, remembered, renew]);
+        Check(ReferenceEquals(Select(null, syntheticRoom, false), syntheticRoom)
+            && Select(null, syntheticRoom, true) is null
+            && ReferenceEquals(Select(syntheticRoom, null, true), syntheticRoom),
+            $"{n} players: explicit room renewal only skips remembered network; Quick SL keeps its active network");
+        Check(save.Players.Select(p => p.NetId).SequenceEqual(ids) && save.StartTime == 117,
+            $"{n} players: room selection leaves old save roster and checkpoint unchanged");
         save.SerializableRng.Seed = "OTHER";
         Check(forCheckpoint.Invoke(null, [save, 0]) is null,
             $"{n} players: different saves never reuse an older room");

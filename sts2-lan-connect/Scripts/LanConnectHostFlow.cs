@@ -123,7 +123,8 @@ internal static class LanConnectHostFlow
     }
 
     public static async Task StartLanContinueAsync(Control loadingOverlay, NSubmenuStack stack,
-        bool remote = false, EasyTierRoom? previousRoom = null, SerializableRun? checkpoint = null, bool autoReady = false)
+        bool remote = false, EasyTierRoom? previousRoom = null, SerializableRun? checkpoint = null, bool autoReady = false,
+        bool renewRoom = false)
     {
         if (!LanExpandedLobby.CheckAvailable() || loadingOverlay.Visible) return;
         loadingOverlay.Visible = true;
@@ -150,7 +151,8 @@ internal static class LanConnectHostFlow
                 return;
             }
 
-            EasyTierRoom? reusableRoom = previousRoom ?? EasyTierResumeLobby.ForCheckpoint(run, SaveManager.Instance.CurrentProfileId);
+            EasyTierRoom? reusableRoom = remote ? EasyTierResumeLobby.SelectReusableRoom(previousRoom,
+                EasyTierResumeLobby.ForCheckpoint(run, SaveManager.Instance.CurrentProfileId), renewRoom) : null;
             EasyTierRoom? room = remote ? reusableRoom ?? EasyTierRoom.Create() : null;
             if (room is not null)
             {
@@ -191,7 +193,7 @@ internal static class LanConnectHostFlow
                         return;
                     }
                 }
-                EasyTierUi.ShowRoomCode(room, continuing: true, sameCode: reusableRoom is not null);
+                EasyTierUi.ShowRoomCode(room, continuing: true, sameCode: reusableRoom is not null, renewed: renewRoom);
                 return;
             }
             LanConnectPopupUtil.ShowEndpointOptions(
