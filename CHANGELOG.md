@@ -1,12 +1,18 @@
 # Changelog
 
+## v0.1.47
+- Leave a short forwarding drain after a guest quits the EasyTier preparation lobby so the host can retire the old peer before the same player joins again. Preserve the in-run and Quick SL paths.
+- Dock chat below the network button, retaining saved placements. Align expanded campfire seating with the original background and leave more clearance for the merchant in expanded shops.
+- Enable a community EdgeOne WSS 443 and a Beijing Tencent Cloud TCP relay in the default list. Shanghai Telecom `tcp://225284.xyz:11010` becomes opt-in; saved choices stay unchanged.
+- Include the UI preview changes below. Save format, Steam seat bindings, and EasyTier version are unchanged.
+
 ## v0.1.46 — private UI preview
 - Keep the network graph background fixed while nodes, links and labels pan and zoom. Drag the network panel by its title; double-click the title to restore its default position. Polling, room creation and save behavior are unchanged.
 
 ## v0.1.45 — private UI preview
 - Restyle LAN chat, network views, join controls and mod dialogs with a warm charcoal-and-brass palette. Replace the custom room badge icon with the EasyTier app icon. Networking, refresh cadence and save/seat logic are unchanged.
 
-## v0.1.44 — private test
+## v0.1.44
 - Let the original host explicitly bind a verified Steam friend to a free old multiplayer seat once per save. Later requests from the same Steam account use that seat on a different computer without rewriting the save or personal config. Quick SL retains the admitted native seat.
 
 ## v0.1.43 — private test

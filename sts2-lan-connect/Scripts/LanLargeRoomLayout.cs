@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
@@ -15,36 +16,49 @@ internal static class LanLargeRoomLayout
     internal static Vector2 DesignViewport(Vector2 size) =>
         size.X > 0 && size.Y > 0 ? size : DesignSize;
 
-    internal static Seat[] RestSeats(int count, Vector2 size)
-    {
-        if (count <= VanillaParty) return [];
-        size = DesignViewport(size);
-        float center = size.X * .5f;
-        float margin = size.X * .08f;
-        float gap = MathF.Min(96, size.X * .05f);
-        float high = size.Y * .43f;
-        float low = size.Y * .87f;
-        float rowHeight = (low - high) * .5f;
+    private readonly record struct RestSeat(Rect2 Bounds, Vector2 Origin);
+    private sealed record RestGuide(Vector2 FrontLeft, Vector2 FrontRight, Vector2 BackLeft, Vector2 BackRight);
+    private static readonly ConditionalWeakTable<Control, RestGuide> RestGuides = new();
 
-        // A two-sided aisle keeps the fire visible. Order goes front-left,
-        // front-right, then back-left/right, preserving per-player indexing
-        // and vanilla's alternating facing/confirmation conventions.
-        var seats = new Seat[count];
+    private static RestSeat[] RestSeats(int count, Rect2 visible, RestGuide guide)
+    {
+        float center = (guide.FrontLeft.X + guide.FrontRight.X + guide.BackLeft.X + guide.BackRight.X) * .25f;
+        float front = (guide.FrontLeft.Y + guide.FrontRight.Y) * .5f + 44;
+        float back = (guide.BackLeft.Y + guide.BackRight.Y) * .5f - 64;
+        float seam = (front + back) * .5f - 11;
+        float innerGap = Math.Clamp(visible.Size.X * .0625f, 68, 120);
+
+        // Both depth lines follow the authored background (not viewport
+        // percentages). Even/odd seats keep the game's matching facing.
+        var seats = new RestSeat[count];
         for (int row = 0, index = 0; row < 2; row++)
         {
             int occupied = RowCount(count, 2, row);
-            int left = RowCount(occupied, 2, 0);
-            int right = occupied / 2;
-            float sideWidth = center - margin - gap;
-            for (int column = 0; column < left; column++)
+            int left = occupied / 2 + (occupied % 2 != 0 && index % 2 == 0 ? 1 : 0);
+            int right = occupied - left;
+            int leftIndex = 0, rightIndex = 0;
+            Vector2 leftGuide = row == 0 ? guide.FrontLeft : guide.BackLeft;
+            Vector2 rightGuide = row == 0 ? guide.FrontRight : guide.BackRight;
+            float line = row == 0 ? front : back;
+            float top = Math.Max(visible.Position.Y + 7, row == 0 ? seam + 6 : back - 113);
+            float bottom = Math.Max(top + 1, Math.Min(visible.End.Y - 7, row == 0 ? front + 100 : seam - 6));
+            float y = Math.Clamp(line, top, bottom);
+            for (int column = 0; column < occupied; column++, index++)
             {
-                float leftWidth = MathF.Min(sideWidth, left * 285);
-                float rightWidth = MathF.Min(sideWidth, right * 285);
-                seats[index++] = Cell(center - gap - leftWidth, high + (1 - row) * rowHeight,
-                    leftWidth, rowHeight, left, left - 1 - column, row);
-                if (column < right)
-                    seats[index++] = Cell(center + gap, high + (1 - row) * rowHeight,
-                        rightWidth, rowHeight, right, column, row);
+                bool isLeft = index % 2 == 0;
+                int columns = isLeft ? left : right;
+                float min = isLeft ? Math.Max(visible.Position.X + 7, guide.FrontLeft.X - 340)
+                    : Math.Max(visible.Position.X + 7, center + innerGap);
+                float max = isLeft ? Math.Min(visible.End.X - 7, center - innerGap)
+                    : Math.Min(visible.End.X - 7, guide.FrontRight.X + 340);
+                float width = Math.Max(1, max - min);
+                float usable = Math.Min(width, columns * 225);
+                float first = Math.Clamp((isLeft ? leftGuide.X : rightGuide.X) - usable / 2, min,
+                    Math.Max(min, max - usable));
+                int cellIndex = isLeft ? columns - 1 - leftIndex++ : rightIndex++;
+                var bounds = Cell(first, top, usable, bottom - top, columns, cellIndex, row).Bounds;
+                var origin = new Vector2(bounds.GetCenter().X, y);
+                seats[index] = new RestSeat(bounds, origin);
             }
         }
         return seats;
@@ -55,7 +69,9 @@ internal static class LanLargeRoomLayout
         if (count <= VanillaParty) return [];
         size = DesignViewport(size);
         float minX = size.X * .075f;
-        float maxX = MathF.Max(minX + 1, MathF.Min(size.X * .61f, merchantLeft - size.X * .027f));
+        // A wider apron keeps the merchant's body, interaction reticle and
+        // left-hand hotkey separate from even the rightmost player.
+        float maxX = MathF.Max(minX + 1, MathF.Min(size.X * .52f, merchantLeft - size.X * .09f));
         float top = size.Y * .43f;
         float bottom = size.Y * .90f;
         int rows = (count + 3) / 4;
@@ -103,33 +119,56 @@ internal static class LanLargeRoomLayout
 
     internal static void LayoutRest(NRestSiteRoom room, List<Control> slots)
     {
-        var seats = RestSeats(room.Characters.Count, room.Size);
-        if (seats.Length == 0) return;
-        var roomTransform = room.GetGlobalTransform();
+        int count = room.Characters.Count;
+        if (count <= VanillaParty || slots.Count < count || slots[0].GetParent() is not Control background) return;
+
+        // Capture the native positions before changing any of the controls.
+        // Background art and these slots share the same coordinate system.
+        var guide = RestGuides.GetValue(background, _ => new RestGuide(
+            slots[0].Position, slots[1].Position, slots[2].Position, slots[3].Position));
+        var backgroundToRoom = room.GetGlobalTransform().AffineInverse() * background.GetGlobalTransform();
+        var visible = TransformRect(backgroundToRoom.AffineInverse(), new Rect2(Vector2.Zero, DesignViewport(room.Size)));
+        var seats = RestSeats(count, visible, guide);
         for (int i = 0; i < seats.Length; i++)
         {
             var slot = slots[i];
             var character = room.Characters[i];
             var hitbox = character.Hitbox;
-            if (hitbox is null || slot.GetParent() is not Control parent) continue;
-            Transform2D hitboxFromSlot = slot.GetGlobalTransform().AffineInverse() * hitbox.GetGlobalTransform();
-            var footprint = TransformRect(hitboxFromSlot, new Rect2(Vector2.Zero, hitbox.Size));
-            var roomToParent = parent.GetGlobalTransform().AffineInverse() * roomTransform;
-            var cell = TransformRect(roomToParent, seats[i].Bounds).Grow(-9);
-            slot.Scale = Vector2.One * FitScale(cell.Size, footprint.Size, .50f);
-            slot.Position = cell.GetCenter() - footprint.GetCenter() * slot.Scale.X;
+            if (hitbox is null || slot.GetParent() != background) continue;
+            Transform2D localFromGlobal = slot.GetGlobalTransform().AffineInverse();
+            var footprint = TransformRect(localFromGlobal * hitbox.GetGlobalTransform(), new Rect2(Vector2.Zero, hitbox.Size));
+            // Center the actual seated character, not its asymmetrical
+            // click box. Use the box only to fit each individual footprint.
+            Vector2 artOrigin = localFromGlobal * character.GlobalPosition;
+            footprint.Position -= artOrigin;
+            var bounds = seats[i].Bounds;
+            var origin = seats[i].Origin;
+            float scale = FitRestFootprint(footprint, origin, bounds);
+            slot.Scale = Vector2.One * scale;
+            slot.Position = origin - artOrigin * scale;
         }
+    }
+
+    private static float FitRestFootprint(Rect2 footprint, Vector2 origin, Rect2 bounds)
+    {
+        float padding = Math.Min(7, bounds.Size.X * .12f);
+        float left = (origin.X - bounds.Position.X - padding) / Math.Max(1, -footprint.Position.X);
+        float right = (bounds.End.X - origin.X - padding) / Math.Max(1, footprint.End.X);
+        float top = (origin.Y - bounds.Position.Y) / Math.Max(1, -footprint.Position.Y);
+        float bottom = (bounds.End.Y - origin.Y) / Math.Max(1, footprint.End.Y);
+        return Math.Clamp(Math.Min(Math.Min(left, right), Math.Min(top, bottom)), .01f, .50f);
     }
 
     internal static void LayoutMerchant(NMerchantRoom room, IReadOnlyList<NMerchantCharacter> visuals,
         IReadOnlyList<Vector2> baseScales)
     {
         var roomTransform = room.GetGlobalTransform();
+        var roomFromGlobal = roomTransform.AffineInverse();
         var roomSize = DesignViewport(room.Size);
         float left = roomSize.X * .63f;
         if (room.MerchantButton is { } merchant)
         {
-            var bounds = TransformRect(roomTransform.AffineInverse() * merchant.GetGlobalTransform(),
+            var bounds = TransformRect(roomFromGlobal * merchant.GetGlobalTransform(),
                 new Rect2(Vector2.Zero, merchant.Size));
             if (bounds.Size.X > 0f) left = bounds.Position.X;
         }
@@ -140,10 +179,14 @@ internal static class LanLargeRoomLayout
             if (!GodotObject.IsInstanceValid(visual) || visual.GetParent() is not Control parent) continue;
             var cell = seats[i].Bounds;
             Vector2 localFoot = new(cell.GetCenter().X, cell.Position.Y + cell.Size.Y * .84f);
-            visual.Position = parent.GetGlobalTransform().AffineInverse() * (roomTransform * localFoot);
-            // The merchant scene has no avatar hitbox; these conservative
-            // display dimensions leave a lane in front of the purchase button.
-            visual.Scale = baseScales[i] * FitScale(cell.Size * .88f, new Vector2(278, 226), .90f);
+            var parentFromRoom = parent.GetGlobalTransform().AffineInverse() * roomTransform;
+            visual.Position = parentFromRoom * localFoot;
+            // The merchant scene has no avatar hitbox. Fit a conservative
+            // footprint after accounting for the authored per-avatar scale
+            // and the scene container, not just the nominal local sprite.
+            var roomFromAvatar = parentFromRoom.AffineInverse() * Transform2D.Identity.Scaled(baseScales[i]);
+            var footprint = TransformRect(roomFromAvatar, new Rect2(-139, -226, 278, 226));
+            visual.Scale = baseScales[i] * FitScale(cell.Size * .85f, footprint.Size, .90f);
             float light = 1 - seats[i].Row * .07f;
             visual.Modulate = new Color(light, light, light, visual.Modulate.A);
         }

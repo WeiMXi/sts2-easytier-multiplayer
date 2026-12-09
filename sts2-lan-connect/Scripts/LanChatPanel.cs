@@ -8,6 +8,9 @@ internal sealed partial class LanChatPanel : PanelContainer
     private static readonly Vector2 ExpandedPanelSize = new(380f, 256f);
     private static readonly Vector2 CollapsedPanelSize = new(192f, 44f);
     private const float PanelMargin = 16f;
+    // Dock button's 37px natural height plus a visual gap. Both overlays use
+    // the same viewport-relative top margin, so UI scaling moves them together.
+    internal const float GapFromNetworkDock = 49f;
     private const double TranscriptRefreshSeconds = 0.20d;
     // At a full log window, each old paragraph removal is a separate native
     // mutation. Batch a large rollover into one text replacement instead.
@@ -87,6 +90,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         _layoutViewport.SizeChanged += ApplyLayout;
         Resized += ApplyLayout;
         VisibilityChanged += UpdateTranscriptActivity;
+        EasyTierNetworkHud.ChatObstacleChanged += ApplyLayout;
         SetProcess(false);
         ApplyCollapsedState(true);
         Callable.From(ApplyLayout).CallDeferred();
@@ -96,6 +100,7 @@ internal sealed partial class LanChatPanel : PanelContainer
     {
         if (GodotObject.IsInstanceValid(_layoutViewport))
             _layoutViewport!.SizeChanged -= ApplyLayout;
+        EasyTierNetworkHud.ChatObstacleChanged -= ApplyLayout;
         Resized -= ApplyLayout;
         VisibilityChanged -= UpdateTranscriptActivity;
         SetTranscriptActivity(false);
@@ -356,10 +361,36 @@ internal sealed partial class LanChatPanel : PanelContainer
     private void ApplyLayout()
     {
         Vector2 viewportSize = GetViewportRect().Size;
-        // A default panel is anchored by its lower-right corner. Expanding grows
-        // upward and leftward instead of sliding back onto the combat controls.
-        Vector2 requested = _savedPosition ?? viewportSize;
-        Position = ConstrainPosition(requested, viewportSize);
+        // Align right with the F9 network button and grow downward when opened.
+        // An explicitly dragged position remains the user's choice.
+        Vector2 requested = _savedPosition ?? new Vector2(
+            viewportSize.X - Size.X - PanelMargin, EasyTierNetworkHud.DefaultDockTop(viewportSize.Y) + GapFromNetworkDock);
+        Vector2 placed = ConstrainPosition(requested, viewportSize);
+        if (_savedPosition is null && EasyTierNetworkHud.ChatObstacle(GetViewport()) is Rect2 global)
+        {
+            // Convert the overlay's viewport rectangle to this parent’s
+            // coordinates. Dragging the HUD publishes only on release.
+            var canvasToParent = GetTransform() * GetGlobalTransformWithCanvas().AffineInverse();
+            var obstacle = new Rect2(canvasToParent * global.Position, canvasToParent * global.End - canvasToParent * global.Position).Abs();
+            if (new Rect2(placed, Size).Intersects(obstacle))
+            {
+                const float gap = 8f;
+                Vector2[] candidates =
+                [
+                    new(placed.X, obstacle.End.Y + gap),
+                    new(obstacle.Position.X - Size.X - gap, placed.Y),
+                    new(obstacle.End.X + gap, placed.Y)
+                ];
+                foreach (Vector2 candidate in candidates)
+                {
+                    Vector2 adjusted = ConstrainPosition(candidate, viewportSize);
+                    if (new Rect2(adjusted, Size).Intersects(obstacle)) continue;
+                    placed = adjusted;
+                    break;
+                }
+            }
+        }
+        Position = placed;
     }
 
     private Vector2 ConstrainPosition(Vector2 requested, Vector2 viewport)
