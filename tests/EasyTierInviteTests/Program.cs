@@ -144,5 +144,41 @@ Assert(!EasyTierResumeDiscovery.CanGrant(true, true, true, false, invited, invit
     && !EasyTierResumeDiscovery.CanGrant(true, true, true, true, invited, invited, wrong, resumeEpoch),
     "no secret to unapproved, closed, non-friend, changed lobby, wrong recipient or non-roster seat");
 Assert(EasyTierResumeDiscovery.CanGrant(true, true, true, true, invited, invited, resumeEpoch, resumeEpoch)
-    && EasyTierResumeDiscovery.Grant.Length + 32 + 1 + 86 <= EasyTierInviteWire.MaxPacket,
+    && EasyTierResumeDiscovery.Grant.Length + 32 + 1 + 20 + 1 + 86 <= EasyTierInviteWire.MaxPacket,
     "only explicitly approved original-seat friend gets a private bounded reply");
+
+Assert(EasyTierResumeDiscovery.TryRead(EasyTierResumeDiscovery.Request(resumeEpoch, resumeNonce, 0), out _, out _, out var noConfig)
+    && noConfig == 0, "new computer can request a seat with no local identity and no old config");
+string fixtureCode = "sts2et1.sts2-" + new string('a', 24) + "." + new string('b', 48);
+string seatReply = EasyTierResumeDiscovery.Reply(resumeNonce, ulong.MaxValue, fixtureCode);
+Assert(EasyTierResumeDiscovery.TryReadReply(seatReply, resumeNonce, out var originalSeat, out var parsedCode)
+    && originalSeat == ulong.MaxValue && parsedCode == fixtureCode,
+    "approved persistent seat travels privately with the full code and exact nonce");
+Assert(!EasyTierResumeDiscovery.TryReadReply(seatReply, wrong, out _, out _)
+    && !EasyTierResumeDiscovery.TryReadReply(EasyTierResumeDiscovery.Reply(resumeNonce, 1, fixtureCode), resumeNonce, out _, out _)
+    && !EasyTierResumeDiscovery.TryReadReply(seatReply + "x", resumeNonce, out _, out _),
+    "wrong nonce, host seat, and oversized credentials cannot select a native seat");
+string storePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sts2-seat-test-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var firstStore = new EasyTierResumeSeats(storePath);
+    string oldRun = "hostA:profile0:runA", nextRun = "hostA:profile0:runB", otherHost = "hostB:profile0:runA";
+    Assert(firstStore.Find(oldRun, invited) == null, "unbound Steam account cannot claim an old seat on its own");
+    Assert(firstStore.TryBind(oldRun, invited, ulong.MaxValue), "explicit host decision persists a one-to-one old-seat binding");
+    var restartedHost = new EasyTierResumeSeats(storePath);
+    Assert(restartedHost.Find(oldRun, invited) == ulong.MaxValue && restartedHost.Find(oldRun, uninvited) == null,
+        "new guest device using the same Steam account recovers the old seat after host restart with no guest config");
+    Assert(!restartedHost.TryBind(oldRun, uninvited, ulong.MaxValue) && !restartedHost.TryBind(oldRun, invited, 2)
+        && !restartedHost.TryBind(oldRun, invited, 1),
+        "no stealing an assigned seat, switching an existing binding, or assigning the host");
+    Assert(restartedHost.Find(nextRun, invited) == null && restartedHost.Find(otherHost, invited) == null
+        && restartedHost.TryBind(nextRun, uninvited, ulong.MaxValue),
+        "bindings are scoped to the original run and host account");
+    var path = System.IO.Path.Combine(storePath, "resume-seats-v1.json");
+    System.IO.File.WriteAllText(path, "{}");
+    bool closed = false;
+    try { new EasyTierResumeSeats(storePath).Find(oldRun, invited); }
+    catch (System.Text.Json.JsonException) { closed = true; }
+    Assert(closed, "corrupt binding store fails closed rather than reassigning a seat");
+}
+finally { if (System.IO.Directory.Exists(storePath)) System.IO.Directory.Delete(storePath, true); }

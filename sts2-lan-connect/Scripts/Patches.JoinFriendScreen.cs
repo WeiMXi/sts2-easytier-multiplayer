@@ -29,7 +29,7 @@ internal static class JoinFriendScreenPatches
         SaveCurrentPlayerName(screen);
         if (room.Resume)
         {
-            if (EasyTierSteamInvites.ResolveFriendResume(room) is { } known)
+            if (room.ResumeRequest is null && EasyTierSteamInvites.ResolveFriendResume(room) is { } known)
                 TaskHelper.RunSafely(JoinRemoteAsync(screen, null, null, known));
             else
                 EasyTierSteamInvites.JoinFriendRoom(screen, room);
@@ -340,18 +340,18 @@ internal static class JoinFriendScreenPatches
         TaskHelper.RunSafely(screen.JoinGameAsync(initializer));
     }
 
-    internal static async Task JoinQuickReloadAsync(NJoinFriendScreen screen, EasyTierRoom room, NSubmenuStack stack)
+    internal static async Task JoinQuickReloadAsync(NJoinFriendScreen screen, EasyTierRoom room, NSubmenuStack stack, ulong confirmedSeat)
     {
         await Task.Yield();
         if (GodotObject.IsInstanceValid(screen) && screen.IsInsideTree() && screen.IsVisibleInTree())
         {
-            await JoinRemoteAsync(screen, null, null, room, quickReload: true);
+            await JoinRemoteAsync(screen, null, null, room, quickReload: true, confirmedSeat: confirmedSeat);
             if (GodotObject.IsInstanceValid(stack) && stack.IsInsideTree())
                 EasyTierResumeLobby.AutoReadyGuest(stack.Peek(), room);
         }
     }
 
-    private static async Task JoinRemoteAsync(NJoinFriendScreen screen, LineEdit? input, Button? button, EasyTierRoom? knownRoom = null, bool quickReload = false)
+    private static async Task JoinRemoteAsync(NJoinFriendScreen screen, LineEdit? input, Button? button, EasyTierRoom? knownRoom = null, bool quickReload = false, ulong? confirmedSeat = null)
     {
         bool blockedByNetwork = quickReload && knownRoom is not null
             ? !EasyTierSession.CanStartQuickReload(knownRoom, host: false) : EasyTierSession.IsRunning;
@@ -383,7 +383,7 @@ internal static class JoinFriendScreenPatches
 
             // ENet owns the actual peer handshake; room codes are never saved as LAN addresses.
             if (input is not null) input.Text = "";
-            EasyTierClientInitializer initializer = new(LanConnectConfig.ClientNetId, lease);
+            EasyTierClientInitializer initializer = new(confirmedSeat ?? LanConnectConfig.ClientNetId, lease);
             progress?.MarkNativeEntry();
             await screen.JoinGameAsync(initializer);
             bool joined = GodotObject.IsInstanceValid(screen) && !screen.IsVisibleInTree()
