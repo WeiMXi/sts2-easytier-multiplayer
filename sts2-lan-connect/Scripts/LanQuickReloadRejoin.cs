@@ -56,6 +56,7 @@ internal static class LanQuickReloadRejoin
     {
         internal NetClientGameService Client { get; } = client;
         internal EasyTierRoom Room { get; } = room;
+        internal ulong ConfirmedSeat { get; } = client.NetId;
         internal ulong Token { get; } = token;
         internal long ExpiresAt { get; } = expiresAt;
         internal bool HostQuit { get; set; }
@@ -166,7 +167,7 @@ internal static class LanQuickReloadRejoin
 
     private static async Task JoinWithProgressAsync(NJoinFriendScreen screen, GuestNotice offer, NSubmenuStack stack)
     {
-        try { await JoinFriendScreenPatches.JoinQuickReloadAsync(screen, offer.Room, stack); }
+        try { await JoinFriendScreenPatches.JoinQuickReloadAsync(screen, offer.Room, stack, offer.ConfirmedSeat); }
         finally
         {
             // Leaving the join screen before claim must not leave the old child running.

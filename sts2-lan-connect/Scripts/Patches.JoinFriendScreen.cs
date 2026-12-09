@@ -29,10 +29,10 @@ internal static class JoinFriendScreenPatches
         SaveCurrentPlayerName(screen);
         if (room.Resume)
         {
-            if (EasyTierSteamInvites.ResolveFriendResume(room) is { } known)
+            if (room.ResumeRequest is null && EasyTierSteamInvites.ResolveFriendResume(room) is { } known)
                 TaskHelper.RunSafely(JoinRemoteAsync(screen, null, null, known));
             else
-                LanConnectPopupUtil.ShowInfo("该好友续局已变化或关闭，请重新选择。");
+                EasyTierSteamInvites.JoinFriendRoom(screen, room);
         }
         else EasyTierSteamInvites.JoinFriendRoom(screen, room);
         if (FriendRoomRows.TryGetValue(screen, out var browser)) browser.Refresh(RoomJoinBusy);
@@ -189,9 +189,9 @@ internal static class JoinFriendScreenPatches
 
         LineEdit roomCode = new()
         {
-            PlaceholderText = "粘贴远程房间码",
+            PlaceholderText = "粘贴完整房间码（sts2et1. 开头）",
             Secret = true,
-            MaxLength = 96,
+            MaxLength = EasyTierRoom.MaxPastedCodeLength,
             CustomMinimumSize = new Vector2(0, 32),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
@@ -201,12 +201,27 @@ internal static class JoinFriendScreenPatches
             TooltipText = "直接通过 EasyTier 连接，不需要切换 Steam 隐身状态。请向房主私下索取房间码。",
             CustomMinimumSize = new Vector2(0, 32)
         };
+        var paste = new Button { Text = "粘贴", TooltipText = "从剪贴板读取房主发来的完整房间码", CustomMinimumSize = new Vector2(0, 32) };
+        paste.Pressed += () =>
+        {
+            try
+            {
+                roomCode.Text = EasyTierRoom.Decode(DisplayServer.ClipboardGet()).Encode();
+                roomCode.CaretColumn = roomCode.Text.Length;
+            }
+            catch (InvalidOperationException ex) { EasyTierUi.ShowFailure(ex); }
+        };
         remoteJoin.Pressed += () => TaskHelper.RunSafely(JoinRemoteAsync(screen, roomCode, remoteJoin));
         roomCode.TextSubmitted += _ => TaskHelper.RunSafely(JoinRemoteAsync(screen, roomCode, remoteJoin));
         container.AddThemeConstantOverride("separation", 7);
         container.AddChild(new Label { Text = "远程房间码" });
+        var codeActions = new HBoxContainer();
+        paste.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        remoteJoin.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        codeActions.AddChild(paste);
+        codeActions.AddChild(remoteJoin);
         container.AddChild(roomCode);
-        container.AddChild(remoteJoin);
+        container.AddChild(codeActions);
         Button rejoin = new() { Name = RejoinButtonName, Text = "重进上次远程房间", Visible = LastJoinedRoom is not null };
         rejoin.Pressed += () =>
         {
@@ -325,18 +340,18 @@ internal static class JoinFriendScreenPatches
         TaskHelper.RunSafely(screen.JoinGameAsync(initializer));
     }
 
-    internal static async Task JoinQuickReloadAsync(NJoinFriendScreen screen, EasyTierRoom room, NSubmenuStack stack)
+    internal static async Task JoinQuickReloadAsync(NJoinFriendScreen screen, EasyTierRoom room, NSubmenuStack stack, ulong confirmedSeat)
     {
         await Task.Yield();
         if (GodotObject.IsInstanceValid(screen) && screen.IsInsideTree() && screen.IsVisibleInTree())
         {
-            await JoinRemoteAsync(screen, null, null, room, quickReload: true);
+            await JoinRemoteAsync(screen, null, null, room, quickReload: true, confirmedSeat: confirmedSeat);
             if (GodotObject.IsInstanceValid(stack) && stack.IsInsideTree())
                 EasyTierResumeLobby.AutoReadyGuest(stack.Peek(), room);
         }
     }
 
-    private static async Task JoinRemoteAsync(NJoinFriendScreen screen, LineEdit? input, Button? button, EasyTierRoom? knownRoom = null, bool quickReload = false)
+    private static async Task JoinRemoteAsync(NJoinFriendScreen screen, LineEdit? input, Button? button, EasyTierRoom? knownRoom = null, bool quickReload = false, ulong? confirmedSeat = null)
     {
         bool blockedByNetwork = quickReload && knownRoom is not null
             ? !EasyTierSession.CanStartQuickReload(knownRoom, host: false) : EasyTierSession.IsRunning;
@@ -350,7 +365,13 @@ internal static class JoinFriendScreenPatches
         EasyTierSession.Lease? lease = null;
         try
         {
-            EasyTierRoom room = knownRoom ?? EasyTierRoom.Decode(input!.Text);
+            EasyTierRoom room;
+            try { room = knownRoom ?? EasyTierRoom.Decode(input!.Text); }
+            catch (InvalidOperationException)
+            {
+                EasyTierDiagnostics.Note(null, "easy.room.input_invalid");
+                throw;
+            }
             SaveCurrentPlayerName(screen);
             lease = await EasyTierSession.StartAsync(room, host: false, quickReload: quickReload, progress: progress);
             progress?.Token.ThrowIfCancellationRequested();
@@ -362,7 +383,7 @@ internal static class JoinFriendScreenPatches
 
             // ENet owns the actual peer handshake; room codes are never saved as LAN addresses.
             if (input is not null) input.Text = "";
-            EasyTierClientInitializer initializer = new(LanConnectConfig.ClientNetId, lease);
+            EasyTierClientInitializer initializer = new(confirmedSeat ?? LanConnectConfig.ClientNetId, lease);
             progress?.MarkNativeEntry();
             await screen.JoinGameAsync(initializer);
             bool joined = GodotObject.IsInstanceValid(screen) && !screen.IsVisibleInTree()
