@@ -39,23 +39,16 @@ internal static class EasyTierNodeSettings
         var panel = new PanelContainer
         {
             Name = "NodeSettingsPanel",
-            Theme = new Theme { DefaultFont = EasyTierOverlayFont.Regular, DefaultFontSize = 18 }
+            Theme = EasyTierOverlayStyle.Controls
         };
-        panel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
-        {
-            BgColor = new Color("#1b2228"),
-            BorderColor = new Color("#48525b"),
-            BorderWidthTop = 1, BorderWidthBottom = 1, BorderWidthLeft = 1, BorderWidthRight = 1,
-            CornerRadiusTopLeft = 10, CornerRadiusTopRight = 10,
-            CornerRadiusBottomLeft = 10, CornerRadiusBottomRight = 10,
-            ContentMarginLeft = 16, ContentMarginRight = 16, ContentMarginTop = 12, ContentMarginBottom = 12
-        });
+        panel.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Panel(12));
         overlay.AddChild(panel);
         var shell = new VBoxContainer();
         shell.AddThemeConstantOverride("separation", 8);
         panel.AddChild(shell);
         var title = new Label { Text = "EasyTier 节点设置" };
         title.AddThemeFontSizeOverride("font_size", 22);
+        title.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
         shell.AddChild(title);
         var scroll = new ScrollContainer
         {
@@ -70,7 +63,7 @@ internal static class EasyTierNodeSettings
         root.AddChild(new Label
         {
             Text = (forRemotePlay ? "远程联机尚未启用节点。请选择并保存后，再重试创建或加入。\n" : "")
-                + "跨网联机默认使用四个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
+                + $"跨网联机默认使用 {EasyTierPeerCatalog.Defaults.Length} 个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
                 + "可手动勾选或添加信任的节点。自建时请确保全队至少启用一个共同可达的节点。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
@@ -118,7 +111,7 @@ internal static class EasyTierNodeSettings
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
 
-        shell.AddChild(new HSeparator());
+        shell.AddChild(EasyTierOverlayStyle.Divider());
         var status = new Label
         {
             Name = "NodeSettingsStatus",

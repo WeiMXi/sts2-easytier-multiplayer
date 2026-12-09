@@ -19,6 +19,8 @@ using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 
+using MegaCrit.Sts2.Core.Runs;
+
 namespace Sts2LanConnect.Scripts;
 
 internal sealed record EasyTierRoom(string Name, string Secret)
@@ -102,6 +104,8 @@ internal static class EasyTierSession
     private static bool _connectionEstablished;
     private static bool _stopping;
     private const long QuickHoldMs = 20_000;
+    private const long GuestLobbyQuitDrainMs = 750;
+    private static long _guestLobbyQuitDrainUntil;
     private sealed class QuickHold(Lease lease, INetGameService service)
     {
         internal readonly Lease Lease = lease;
@@ -175,12 +179,27 @@ internal static class EasyTierSession
                         lease.EnetPath = null;
                         EasyTierDiagnostics.Note(lease.Diagnostic, "easy.quick_reload.held");
                     }
+                    else if (ShouldDrainGuestLobbyQuit(lease.Host, _stopping, reason.GetReason(),
+                        reason.SelfInitiated, RunManager.Instance is { IsInProgress: true }))
+                    {
+                        // Native lobby cleanup flushes Quit into the loopback adapter, then
+                        // raises this event synchronously before destroying ENet. Destroying
+                        // the adapter/child now can drop that datagram and leave the host's
+                        // native peer occupied until timeout. Keep only the old forwarding path.
+                        _guestLobbyQuitDrainUntil = Environment.TickCount64 + GuestLobbyQuitDrainMs;
+                        DetachGameService();
+                        EasyTierDiagnostics.Note(lease.Diagnostic, "easy.guest_lobby_quit.draining");
+                    }
                     else StopCore();
                 }
             };
             service.Disconnected += _onDisconnected;
         }
     }
+
+    internal static bool ShouldDrainGuestLobbyQuit(bool host, bool stopping, NetError reason,
+        bool selfInitiated, bool runInProgress) =>
+        !host && !stopping && reason == NetError.Quit && selfInitiated && !runInProgress;
 
     internal static bool TryArmQuickReload(INetGameService service, EasyTierRoom room)
     {
@@ -291,7 +310,8 @@ internal static class EasyTierSession
                 serviceToDisconnect = _hudService;
                 StopCore();
             }
-            else if (_stopping)
+            else if (_stopping || (_guestLobbyQuitDrainUntil != 0 &&
+                Environment.TickCount64 >= _guestLobbyQuitDrainUntil))
             {
                 StopCore();
             }
@@ -573,6 +593,7 @@ internal static class EasyTierSession
         DetachGameService();
         _hudEndpoint = null;
         _quickHold = null;
+        _guestLobbyQuitDrainUntil = 0;
         _lease?.EnetPath?.Dispose();
         if (_lease is not null) _lease.EnetPath = null;
         if (_process is null) return;

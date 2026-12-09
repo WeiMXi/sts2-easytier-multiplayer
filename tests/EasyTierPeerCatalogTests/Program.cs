@@ -10,25 +10,28 @@ string[] stock017 = [.. stock013To016, https];
 const string edgeOne = "wss://et.chinokou.cn";
 const string replacement = "tcp://225284.xyz:11010";
 string[] stock018To036 = [.. stock013To016.Take(3), edgeOne];
-string[] wanted = [.. stock013To016.Take(3), replacement];
+const string newWss = "wss://eo.w0m.top";
+const string beijing = "tcp://1.14.63.143:11010";
+string[] stock037To046 = [.. stock013To016.Take(3), replacement];
+string[] wanted = [.. stock013To016.Take(3), newWss, beijing];
 string[] stock012 = [wanted[0], wanted[1], retiredDefault, stock013To016[3]];
 try
 {
-    Check(EasyTierPeerCatalog.Public.Count == 16 && EasyTierPeerCatalog.Public.All(p => EasyTierPeerCatalog.TryEndpoint(p.Endpoint, out _)),
-        "all 16 bundled addresses are distinct supported public inputs");
-    Check(EasyTierPeerCatalog.Public.DistinctBy(p => EasyTierPeerCatalog.Key(p.Endpoint)).Count() == 16,
+    Check(EasyTierPeerCatalog.Public.Count == 18 && EasyTierPeerCatalog.Public.All(p => EasyTierPeerCatalog.TryEndpoint(p.Endpoint, out _)),
+        "all 18 bundled addresses are distinct supported public inputs");
+    Check(EasyTierPeerCatalog.Public.DistinctBy(p => EasyTierPeerCatalog.Key(p.Endpoint)).Count() == 18,
         "no duplicated bundled endpoints");
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "fresh install enables the three retained TCP nodes and the new Shanghai Telecom default");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "fresh install enables the three retained TCP nodes, a 443 WSS relay, and a Beijing TCP relay");
     Check(EasyTierPeerCatalog.Load(saved, legacy).RecoveryGrace, "fresh settings enable the in-run guest recovery window by default");
-    Check(EasyTierPeerCatalog.Defaults.SequenceEqual(wanted), "exactly four approved bootstrap nodes are default");
+    Check(EasyTierPeerCatalog.Defaults.SequenceEqual(wanted), "exactly five approved bootstrap nodes are default");
     File.WriteAllText(legacy, "# shipped no-peer file\n");
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "an old v0.1.28 comment-only bootstrap uses current defaults on upgrade");
     File.WriteAllLines(legacy, ["# old file", "tcp://public.easytier.cn:11010", "tcp://225284.xyz:11010",
         "tcp://easytier.weiai.org.cn:11010", "tcp://et.sumnight.top:11010"]);
-    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "old unedited stock file upgrades to the current four defaults");
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted), "old unedited stock file upgrades to the current defaults");
     File.WriteAllLines(legacy, stock012);
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
-        "older stock bootstrap migrates to the current four defaults");
+        "older stock bootstrap migrates to the current defaults");
     Check(EasyTierPeerCatalog.Public.Any(p => p.Endpoint == retiredDefault && !p.Default),
         "Zaozhuang remains available but not enabled by default");
     File.WriteAllLines(legacy, stock013To016.Reverse());
@@ -42,10 +45,17 @@ try
     File.Delete(saved);
     File.WriteAllLines(legacy, stock018To036.Reverse());
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
-        "an unmodified prior EdgeOne stock list migrates to the new TCP default");
+        "an unmodified prior EdgeOne stock list migrates to the current defaults");
     Check(EasyTierPeerCatalog.Public.Any(p => p.Endpoint == edgeOne && !p.Default)
-        && EasyTierPeerCatalog.Public.Any(p => p.Endpoint == replacement && p.Default),
-        "EdgeOne WSS remains selectable and the Shanghai TCP relay becomes a default");
+        && EasyTierPeerCatalog.Public.Any(p => p.Endpoint == replacement && !p.Default),
+        "prior EdgeOne and Shanghai Telecom nodes remain selectable, neither is default");
+    File.WriteAllLines(legacy, stock037To046.Reverse());
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
+        "v0.1.44 stock migrates to the new WSS and Beijing defaults");
+    EasyTierPeerCatalog.Save(saved, new(stock037To046, []));
+    Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(stock037To046),
+        "explicitly saved v0.1.44 settings keep the user's selected Shanghai relay");
+    File.Delete(saved);
     EasyTierPeerCatalog.Save(saved, new(stock018To036, [], RecoveryGrace: true));
     var explicitlySavedStock = EasyTierPeerCatalog.Load(saved, legacy);
     Check(explicitlySavedStock.Enabled.SequenceEqual(stock018To036) && explicitlySavedStock.RecoveryGrace,
@@ -57,7 +67,7 @@ try
     File.WriteAllLines(legacy, wanted);
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(wanted),
         "explicitly bundled bootstrap matches the baked-in defaults");
-    Check(EasyTierPeerCatalog.Public.Count(p => p.Default) == 4 && EasyTierPeerCatalog.Public.Any(p => p.Endpoint == https && !p.Default),
+    Check(EasyTierPeerCatalog.Public.Count(p => p.Default) == 5 && EasyTierPeerCatalog.Public.Any(p => p.Endpoint == https && !p.Default),
         "other community candidates remain available without being selected");
     EasyTierPeerCatalog.Save(saved, new(stock013To016, []));
     Check(EasyTierPeerCatalog.Load(saved, legacy).Enabled.SequenceEqual(stock013To016),
