@@ -23,6 +23,7 @@ internal sealed partial class LanChatPanel : PanelContainer
     private RichTextLabel? _transcript;
     private RichTextLabel? _combatLog;
     private Control? _chatPage;
+    private Label? _titleLabel;
     private Button? _chatTab;
     private Button? _combatLogTab;
     private int _lastCombatLogVersion = -1;
@@ -61,6 +62,9 @@ internal sealed partial class LanChatPanel : PanelContainer
     private Control? _content;
     private Button? _toggleButton;
     private int _lastChatVersion = -1;
+    private int _seenChatVersion = -1;
+    private int _lastUnreadVersion = -1;
+    private int _lastUnreadSeenVersion = -1;
     private int _lastProfileVersion = -1;
     private bool _isDragging;
     private Vector2 _dragPointerOffset;
@@ -76,6 +80,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         AnchorRight = 0f;
         AnchorBottom = 0f;
         _savedPosition = LanConnectConfig.ChatPanelPosition;
+        _seenChatVersion = LanChatSync.Version;
 
         if (GetChildCount() == 0)
         {
@@ -98,6 +103,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         Resized -= ApplyLayout;
         VisibilityChanged -= UpdateTranscriptActivity;
         SetTranscriptActivity(false);
+        _transcriptTimer?.Stop();
         _layoutViewport = null;
     }
 
@@ -115,36 +121,85 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     private void RefreshVisibleTranscript()
     {
-        if (_collapsed || !IsVisibleInTree())
+        if (!IsVisibleInTree())
             return;
 
+        if (_collapsed)
+        {
+            UpdateUnreadTitle();
+            return;
+        }
+
         if (_combatLog?.IsVisibleInTree() == true)
+        {
             RefreshCombatLog();
+            UpdateUnreadTitle();
+        }
         else
+        {
             RefreshTranscript();
+        }
+    }
+
+    private void UpdateUnreadTitle()
+    {
+        if (_titleLabel == null)
+            return;
+
+        int chatVersion = LanChatSync.Version;
+        if (chatVersion == _lastUnreadVersion && _seenChatVersion == _lastUnreadSeenVersion)
+            return;
+
+        if (chatVersion < _seenChatVersion)
+            _seenChatVersion = chatVersion;
+
+        int unread = 0;
+        if (chatVersion > _seenChatVersion)
+        {
+            int count = LanChatSync.GetEntriesSnapshot().Count;
+            if (count == 0)
+                _seenChatVersion = chatVersion;
+            else
+                unread = Math.Min(chatVersion - _seenChatVersion, count);
+        }
+
+        _lastUnreadVersion = chatVersion;
+        _lastUnreadSeenVersion = _seenChatVersion;
+        string text = unread > 0 ? $"LAN 聊天 ({Math.Min(unread, 99)}{(unread > 99 ? "+" : "")})" : "LAN 聊天";
+        if (_titleLabel.Text != text)
+            _titleLabel.Text = text;
     }
 
     private void BuildUi()
     {
+        AddThemeStyleboxOverride("panel", EasyTierNetworkHud.Box(new Color(0.045f, 0.085f, 0.115f, 0.94f), new Color("#3e646c"), 8, 8));
+
         VBoxContainer root = new()
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill
         };
+        root.AddThemeConstantOverride("separation", 6);
 
         HBoxContainer titleBar = new()
         {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseDefaultCursorShape = CursorShape.Move
         };
+        titleBar.AddThemeConstantOverride("separation", 6);
 
         titleBar.Connect(Control.SignalName.GuiInput, Callable.From<InputEvent>(OnTitleBarGuiInput));
 
-        Label title = new()
+        _titleLabel = new Label
         {
             Text = "LAN 聊天",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            VerticalAlignment = VerticalAlignment.Center,
+            ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             MouseFilter = MouseFilterEnum.Ignore
         };
+        _titleLabel.AddThemeColorOverride("font_color", new Color("#e9f6f3"));
 
         ButtonGroup tabs = new();
         _chatTab = new Button
@@ -164,6 +219,8 @@ internal sealed partial class LanChatPanel : PanelContainer
             FocusMode = FocusModeEnum.None,
             Visible = false
         };
+        StyleChatButton(_chatTab);
+        StyleChatButton(_combatLogTab);
         _chatTab.Pressed += () => ShowCombatLog(show: false);
         _combatLogTab.Pressed += () => ShowCombatLog(show: true);
 
@@ -177,9 +234,11 @@ internal sealed partial class LanChatPanel : PanelContainer
             Threaded = true,
             ScrollFollowing = true,
             SelectionEnabled = true,
+            FocusMode = FocusModeEnum.None,
             BbcodeEnabled = false,
             CustomMinimumSize = new Vector2(0f, 180f)
         };
+        _transcript.AddThemeColorOverride("default_color", new Color("#d8ece8"));
 
         _combatLog = new RichTextLabel
         {
@@ -191,53 +250,64 @@ internal sealed partial class LanChatPanel : PanelContainer
             Threaded = true,
             ScrollFollowing = true,
             SelectionEnabled = true,
+            FocusMode = FocusModeEnum.None,
             BbcodeEnabled = false,
             Visible = false,
             CustomMinimumSize = new Vector2(0f, 180f)
         };
+        _combatLog.AddThemeColorOverride("default_color", new Color("#c8dce4"));
 
         HBoxContainer inputRow = new()
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
+        inputRow.AddThemeConstantOverride("separation", 6);
 
         _chatPage = new VBoxContainer
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill
         };
+        _chatPage.AddThemeConstantOverride("separation", 6);
 
         _content = new VBoxContainer
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill
         };
+        _content.AddThemeConstantOverride("separation", 6);
 
         _input = new NMegaLineEdit
         {
             Name = LanConnectConstants.ChatInputName,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            PlaceholderText = "输入消息后按回车发送"
+            MaxLength = LanConnectConstants.MaxChatMessageLength,
+            PlaceholderText = "输入消息后按回车发送（Esc 失焦）"
         };
 
         Button sendButton = new()
         {
             Name = LanConnectConstants.ChatSendButtonName,
             Text = "发送",
+            FocusMode = FocusModeEnum.None,
             CustomMinimumSize = new Vector2(88f, 0f)
         };
+        StyleChatButton(sendButton);
 
         _toggleButton = new Button
         {
             Text = "展开",
+            FocusMode = FocusModeEnum.None,
             CustomMinimumSize = new Vector2(72f, 0f)
         };
+        StyleChatButton(_toggleButton);
 
         _input.Connect(LineEdit.SignalName.TextSubmitted, Callable.From<string>(_ => SubmitMessage()));
+        _input.Connect(Control.SignalName.GuiInput, Callable.From<InputEvent>(OnInputGuiInput));
         sendButton.Connect(Button.SignalName.Pressed, Callable.From(SubmitMessage));
         _toggleButton.Connect(Button.SignalName.Pressed, Callable.From(ToggleCollapsed));
 
-        titleBar.AddChild(title);
+        titleBar.AddChild(_titleLabel);
         titleBar.AddChild(_chatTab);
         titleBar.AddChild(_combatLogTab);
         titleBar.AddChild(_toggleButton);
@@ -254,6 +324,24 @@ internal sealed partial class LanChatPanel : PanelContainer
         _transcriptTimer = new Godot.Timer { WaitTime = TranscriptRefreshSeconds };
         _transcriptTimer.Timeout += RefreshVisibleTranscript;
         AddChild(_transcriptTimer);
+    }
+
+    private static void StyleChatButton(Button button)
+    {
+        button.AddThemeColorOverride("font_color", new Color("#e9f6f3"));
+        button.AddThemeColorOverride("font_pressed_color", new Color("#e9f6f3"));
+        button.AddThemeStyleboxOverride("normal", EasyTierNetworkHud.Box(new Color("#203743"), new Color("#48717b"), 6, 4));
+        button.AddThemeStyleboxOverride("hover", EasyTierNetworkHud.Box(new Color("#2d5260"), new Color("#77e6cf"), 6, 4));
+        button.AddThemeStyleboxOverride("pressed", EasyTierNetworkHud.Box(new Color("#225651"), new Color("#77e6cf"), 6, 4));
+    }
+
+    private void OnInputGuiInput(InputEvent inputEvent)
+    {
+        if (inputEvent is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape } && _input != null)
+        {
+            _input.ReleaseFocus();
+            _input.AcceptEvent();
+        }
     }
 
     private void SubmitMessage()
@@ -274,7 +362,8 @@ internal sealed partial class LanChatPanel : PanelContainer
         }
 
         _input.Text = string.Empty;
-        _input.GrabFocus();
+        _input.ReleaseFocus();
+        RefreshTranscript();
     }
 
     private void OnTitleBarGuiInput(InputEvent inputEvent)
@@ -289,10 +378,12 @@ internal sealed partial class LanChatPanel : PanelContainer
             _isDragging = true;
             SetProcess(true);
             _dragPointerOffset = GetLocalMousePosition();
+            AcceptEvent();
         }
         else if (_isDragging)
         {
             FinishDrag();
+            AcceptEvent();
         }
     }
 
@@ -321,9 +412,23 @@ internal sealed partial class LanChatPanel : PanelContainer
         Size = CustomMinimumSize;
         ApplyLayout();
         UpdateTranscriptActivity();
+        if (!collapsed)
+            RefreshVisibleTranscript();
+        else
+            UpdateUnreadTitle();
     }
 
-    private void UpdateTranscriptActivity() => SetTranscriptActivity(!_collapsed && IsVisibleInTree());
+    private void UpdateTranscriptActivity()
+    {
+        bool visible = IsVisibleInTree();
+        SetTranscriptActivity(!_collapsed && visible);
+        if (_transcriptTimer == null)
+            return;
+        if (visible && _transcriptTimer.IsStopped())
+            _transcriptTimer.Start();
+        else if (!visible && !_transcriptTimer.IsStopped())
+            _transcriptTimer.Stop();
+    }
 
     private void SetTranscriptActivity(bool active)
     {
@@ -332,15 +437,9 @@ internal sealed partial class LanChatPanel : PanelContainer
 
         _transcriptCountedVisible = active;
         if (active)
-        {
             _visibleTranscriptCount++;
-            _transcriptTimer?.Start();
-        }
         else
-        {
             _visibleTranscriptCount--;
-            _transcriptTimer?.Stop();
-        }
     }
 
     private void ApplyLayout()
@@ -380,6 +479,7 @@ internal sealed partial class LanChatPanel : PanelContainer
             _input?.ReleaseFocus();
         _chatPage.Visible = !show;
         _combatLog.Visible = show;
+        RefreshVisibleTranscript();
     }
 
     private void RefreshCombatLog()
@@ -401,6 +501,8 @@ internal sealed partial class LanChatPanel : PanelContainer
     {
         int chatVersion = LanChatSync.Version;
         int profileVersion = LanPlayerProfileRegistry.Version;
+        _seenChatVersion = chatVersion;
+        UpdateUnreadTitle();
         if (_transcript == null || (chatVersion == _lastChatVersion && profileVersion == _lastProfileVersion) ||
             !_transcript.IsFinished())
             return;
@@ -446,7 +548,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         else
         {
             for (int i = 0; i < evicted; ++i)
-                label.RemoveParagraph(0, noInvalidate: true);
+                label.RemoveParagraph(0, noInvalidate: i < evicted - 1 || kept < entries.Count);
         }
 
         if (kept == entries.Count)

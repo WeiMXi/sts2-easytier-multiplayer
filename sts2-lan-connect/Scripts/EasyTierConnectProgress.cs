@@ -29,9 +29,25 @@ internal static partial class EasyTierConnectProgress
                         Build(tree);
                     }
                     string status = op.Text(now);
-                    if (_message!.Text != status) _message.Text = status;
-                    if (_cancelButton!.Visible != op.CanCancel) _cancelButton.Visible = op.CanCancel;
-                    float width = Math.Clamp(_panel!.GetViewportRect().Size.X - 24, 200, 550);
+                    float top = LanQuickReloadProgress.IsShowing ? 78 : 24;
+                    bool resized = false;
+                    if (_panel!.OffsetTop != top)
+                    {
+                        _panel.OffsetTop = top;
+                        resized = true;
+                    }
+                    if (_message!.Text != status)
+                    {
+                        _message.Text = status;
+                        resized = true;
+                    }
+                    if (_cancelButton!.Visible != op.CanCancel)
+                    {
+                        _cancelButton.Visible = op.CanCancel;
+                        resized = true;
+                    }
+                    if (resized) _panel.OffsetBottom = top;
+                    float width = Math.Clamp(_panel.GetViewportRect().Size.X - 24, 200, 550);
                     _panel.OffsetLeft = -width / 2;
                     _panel.OffsetRight = width / 2;
                     _panel.Show();
@@ -41,7 +57,11 @@ internal static partial class EasyTierConnectProgress
             }
             if (GodotObject.IsInstanceValid(_panel)) _panel!.Hide();
         }
-        catch { _unavailable = true; }
+        catch (Exception ex)
+        {
+            _unavailable = true;
+            MegaCrit.Sts2.Core.Logging.Log.Warn($"sts2_lan_connect connect progress UI disabled: {ex.GetType().Name}");
+        }
     }
 
     private static void Build(SceneTree tree)
@@ -66,9 +86,14 @@ internal static partial class EasyTierConnectProgress
         var message = new Label
         {
             MouseFilter = Control.MouseFilterEnum.Ignore, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            HorizontalAlignment = HorizontalAlignment.Center, AutowrapMode = TextServer.AutowrapMode.WordSmart
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
         var cancel = new Button { Text = "取消", FocusMode = Control.FocusModeEnum.None, Visible = false };
+        cancel.AddThemeColorOverride("font_color", new Color("#e9f6f3"));
+        cancel.AddThemeStyleboxOverride("normal", EasyTierNetworkHud.Box(new Color("#3d1f21"), new Color("#c96f6b"), 6, 6));
+        cancel.AddThemeStyleboxOverride("hover", EasyTierNetworkHud.Box(new Color("#56292c"), new Color("#ff908a"), 6, 6));
+        cancel.AddThemeStyleboxOverride("pressed", EasyTierNetworkHud.Box(new Color("#471f22"), new Color("#ff908a"), 6, 6));
         cancel.Pressed += () => _current?.Cancel();
         row.AddChild(message);
         row.AddChild(cancel);

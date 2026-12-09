@@ -10,7 +10,10 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
     private const string BadgeName = "LanConnectQualityBadge";
     private const float BadgeHeight = 19;
     private static Font? _font;
+    private static StyleBoxFlat? _panelStyle;
     private Label _text = null!;
+    private Color _lastColor;
+    private bool _hasColor;
     private float _originalMinY, _expandedMinY;
     private long _refreshAt;
     private ulong _sampledPlayer;
@@ -51,9 +54,13 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
 
         string value = EasyTierHudText.RosterQuality(local, quality.Rtt, quality.Loss);
         if (badge._text.Text != value)
-        {
             badge._text.Text = value;
-            badge._text.AddThemeColorOverride("font_color", local ? new Color("#b1cbf3") : quality.Color);
+        Color color = local ? new Color("#b1cbf3") : quality.Color;
+        if (!badge._hasColor || badge._lastColor != color)
+        {
+            badge._hasColor = true;
+            badge._lastColor = color;
+            badge._text.AddThemeColorOverride("font_color", color);
         }
     }
 
@@ -64,17 +71,20 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
         Position = pos;
         _originalMinY = row.CustomMinimumSize.Y;
         ZIndex = 1;
-        var style = EasyTierNetworkHud.Box(new Color("#142232"), new Color("#3d536b"), 5, 2);
-        style.ContentMarginTop = 0;
-        style.ContentMarginBottom = 0;
-        AddThemeStyleboxOverride("panel", style);
+        if (_panelStyle is null)
+        {
+            _panelStyle = EasyTierNetworkHud.Box(new Color("#142232"), new Color("#3d536b"), 5, 2);
+            _panelStyle.ContentMarginTop = 0;
+            _panelStyle.ContentMarginBottom = 0;
+        }
+        AddThemeStyleboxOverride("panel", _panelStyle);
         _text = EasyTierNetworkHud.MakeLabel(_font, "", 13, new Color("#b4c9d1"));
         _text.VerticalAlignment = VerticalAlignment.Center;
         _text.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         AddChild(_text);
         row.AddChild(this);
         Position = pos;
-        Size = new Vector2(116, Math.Max(BadgeHeight, GetCombinedMinimumSize().Y));
+        Size = new Vector2(132, Math.Max(BadgeHeight, GetCombinedMinimumSize().Y));
         _expandedMinY = Math.Max(_originalMinY, pos.Y + Size.Y + 1);
     }
 

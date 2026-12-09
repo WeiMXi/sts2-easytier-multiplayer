@@ -33,18 +33,33 @@ internal static class LanLargeRoomLayout
         for (int row = 0, index = 0; row < 2; row++)
         {
             int occupied = RowCount(count, 2, row);
-            int left = RowCount(occupied, 2, 0);
-            int right = occupied / 2;
+            bool rightFirst = (index & 1) == 1;
+            int left = rightFirst ? occupied / 2 : RowCount(occupied, 2, 0);
+            int right = rightFirst ? RowCount(occupied, 2, 0) : occupied / 2;
             float sideWidth = center - margin - gap;
-            for (int column = 0; column < left; column++)
+            float leftWidth = MathF.Min(sideWidth, Math.Max(1, left) * 285);
+            float rightWidth = MathF.Min(sideWidth, Math.Max(1, right) * 285);
+            int pairs = Math.Max(left, right);
+            for (int column = 0; column < pairs; column++)
             {
-                float leftWidth = MathF.Min(sideWidth, left * 285);
-                float rightWidth = MathF.Min(sideWidth, right * 285);
-                seats[index++] = Cell(center - gap - leftWidth, high + (1 - row) * rowHeight,
-                    leftWidth, rowHeight, left, left - 1 - column, row);
-                if (column < right)
-                    seats[index++] = Cell(center + gap, high + (1 - row) * rowHeight,
-                        rightWidth, rowHeight, right, column, row);
+                if (rightFirst)
+                {
+                    if (column < right)
+                        seats[index++] = Cell(center + gap, high + (1 - row) * rowHeight,
+                            rightWidth, rowHeight, right, column, row);
+                    if (column < left)
+                        seats[index++] = Cell(center - gap - leftWidth, high + (1 - row) * rowHeight,
+                            leftWidth, rowHeight, left, left - 1 - column, row);
+                }
+                else
+                {
+                    if (column < left)
+                        seats[index++] = Cell(center - gap - leftWidth, high + (1 - row) * rowHeight,
+                            leftWidth, rowHeight, left, left - 1 - column, row);
+                    if (column < right)
+                        seats[index++] = Cell(center + gap, high + (1 - row) * rowHeight,
+                            rightWidth, rowHeight, right, column, row);
+                }
             }
         }
         return seats;
@@ -75,6 +90,7 @@ internal static class LanLargeRoomLayout
     {
         var seats = new Seat[count];
         if (count == 0) return seats;
+        size = DesignViewport(size);
         int rows = (count + 5) / 6;
         int columns = (count + rows - 1) / rows;
         float cellWidth = size.X * .94f / columns;
@@ -115,7 +131,9 @@ internal static class LanLargeRoomLayout
             Transform2D hitboxFromSlot = slot.GetGlobalTransform().AffineInverse() * hitbox.GetGlobalTransform();
             var footprint = TransformRect(hitboxFromSlot, new Rect2(Vector2.Zero, hitbox.Size));
             var roomToParent = parent.GetGlobalTransform().AffineInverse() * roomTransform;
-            var cell = TransformRect(roomToParent, seats[i].Bounds).Grow(-9);
+            var rawCell = TransformRect(roomToParent, seats[i].Bounds);
+            float inset = MathF.Min(9f, MathF.Min(rawCell.Size.X, rawCell.Size.Y) * 0.25f);
+            var cell = rawCell.Grow(-inset);
             slot.Scale = Vector2.One * FitScale(cell.Size, footprint.Size, .50f);
             slot.Position = cell.GetCenter() - footprint.GetCenter() * slot.Scale.X;
         }
@@ -134,6 +152,8 @@ internal static class LanLargeRoomLayout
             if (bounds.Size.X > 0f) left = bounds.Position.X;
         }
         var seats = MerchantSeats(visuals.Count, roomSize, left);
+        if (seats.Length == 0) return;
+        var byParent = new Dictionary<Node, List<(NMerchantCharacter Visual, int Row, int Order)>>();
         for (int i = 0; i < seats.Length; i++)
         {
             var visual = visuals[i];
@@ -146,6 +166,18 @@ internal static class LanLargeRoomLayout
             visual.Scale = baseScales[i] * FitScale(cell.Size * .88f, new Vector2(278, 226), .90f);
             float light = 1 - seats[i].Row * .07f;
             visual.Modulate = new Color(light, light, light, visual.Modulate.A);
+            if (!byParent.TryGetValue(parent, out var list))
+                byParent[parent] = list = new();
+            list.Add((visual, seats[i].Row, i));
+        }
+
+        // Paint back rows behind front rows while preserving relative order against other siblings.
+        foreach (var (parent, items) in byParent)
+        {
+            int[] slots = items.Select(item => item.Visual.GetIndex()).OrderBy(idx => idx).ToArray();
+            var ordered = items.OrderByDescending(item => item.Row).ThenBy(item => item.Order).ToArray();
+            for (int k = 0; k < ordered.Length; k++)
+                parent.MoveChild(ordered[k].Visual, slots[k]);
         }
     }
 
