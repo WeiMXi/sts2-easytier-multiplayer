@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.41 — private test
+- Fit EasyTier node settings to the game viewport. Keep Save and Cancel visible in a fixed footer while the settings body scrolls. Retain the v0.1.40 resume option.
+
 ## v0.1.40 — private test
 - Resume the original multiplayer save with a newly generated EasyTier room code when reuse fails. Normal reuse, original roster, native join validation and Quick SL stay intact.
 - Add a non-joinable room check number and bounded host bootstrap diagnostics to distinguish mismatched codes from missing routes.
