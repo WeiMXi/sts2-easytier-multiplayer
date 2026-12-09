@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.43 — private test
+- Show an open resume lobby of a visible Steam host friend without requiring a cached room code. In that case request the code privately via Steam after explicit host approval for an original roster seat; gameplay and existing save validation still use EasyTier and native LAN.
+
 ## v0.1.42 — private test
 - Make full room-code copy/paste distinct from the diagnostic check number. Accept one complete code from common chat formatting, give specific feedback on missing/check-only/ambiguous inputs, and leave room credentials and roster validation unchanged.
 
