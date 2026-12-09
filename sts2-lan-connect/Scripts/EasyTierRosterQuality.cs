@@ -64,7 +64,7 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
         Position = pos;
         _originalMinY = row.CustomMinimumSize.Y;
         ZIndex = 1;
-        var style = EasyTierNetworkHud.Box(new Color("#142232"), new Color("#3d536b"), 5, 2);
+        var style = EasyTierOverlayStyle.Box(new Color("#142232"), new Color("#3d536b"), 5, 2);
         style.ContentMarginTop = 0;
         style.ContentMarginBottom = 0;
         AddThemeStyleboxOverride("panel", style);

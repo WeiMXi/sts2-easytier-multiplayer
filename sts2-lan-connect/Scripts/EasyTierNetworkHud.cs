@@ -9,11 +9,10 @@ namespace Sts2LanConnect.Scripts;
 
 internal sealed partial class EasyTierNetworkHud : CanvasLayer
 {
-    private static readonly Color Ink = new("#e9f6f3");
-    private static readonly Color Muted = new("#b4c9d1");
-    private static readonly Color Teal = new("#77e6cf");
+    private static readonly Color Ink = EasyTierOverlayStyle.Ink;
+    private static readonly Color Muted = EasyTierOverlayStyle.Muted;
+    private static readonly Color Teal = EasyTierOverlayStyle.Leaf;
     private static readonly Color Amber = new("#ffc67c");
-    private static readonly Color Surface = new(0.045f, 0.085f, 0.115f, 0.96f);
     private const string Notes = "直连链路累计计数，含协议流量。— 表示未上报。好友昵称在本机查询。";
     private Font _hudFont = null!;
     private readonly Button[] _tabs = new Button[3];
@@ -24,8 +23,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private GridContainer? _detailGrid;
     private EasyTierTopologyViewport? _graphViewport;
     private readonly EasyTierGraphCamera _graphCamera = new();
-    private static readonly Color Blue = new("#9ecbff");
-    private static readonly Color Violet = new("#d4b5ff");
+    private static readonly Color Blue = EasyTierOverlayStyle.Blue;
+    private static readonly Color Violet = EasyTierOverlayStyle.Violet;
     private PanelContainer _panel = null!;
     private Label _status = null!;
     private Label _recovery = null!;
@@ -62,7 +61,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         Layer = 45;
         _hudFont = CreateHudFont();
         _root = new Control { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false,
-            TextureFilter = CanvasItem.TextureFilterEnum.Linear };
+            Theme = EasyTierOverlayStyle.Controls, TextureFilter = CanvasItem.TextureFilterEnum.Linear };
         AddChild(_root);
         _root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _dock = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -93,7 +92,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _dock.AddChild(_cancelRecovery);
 
         _panel = new PanelContainer { Visible = false };
-        _panel.AddThemeStyleboxOverride("panel", Box(Surface, new Color("#3e646c"), 12, 12));
+        _panel.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Panel());
         _dock.AddChild(_panel);
         var frame = new VBoxContainer();
         frame.AddThemeConstantOverride("separation", 8);
@@ -108,6 +107,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             bar.AddChild(_tabs[i]);
         }
         frame.AddChild(bar);
+        frame.AddChild(EasyTierOverlayStyle.Divider());
         _status = Text("EasyTier", 16, Teal);
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         frame.AddChild(_status);
@@ -563,7 +563,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     {
         var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         Color roleColor = peer.Public ? Violet : peer.Local ? Blue : Teal;
-        card.AddThemeStyleboxOverride("panel", Box(new Color("#111d2a"), new Color("#334255"), 12, 12));
+        card.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(new Color("#211814"), EasyTierOverlayStyle.Hairline, 5, 12));
         var stack = new VBoxContainer();
         stack.AddThemeConstantOverride("separation", 8);
         card.AddChild(stack);
@@ -599,7 +599,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 }
             });
         }
-        stack.AddChild(new HSeparator());
+        stack.AddChild(EasyTierOverlayStyle.Divider());
 
         if (!peer.Local)
         {
@@ -662,7 +662,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private PanelContainer Pill(string text, Color color)
     {
         var pill = new PanelContainer();
-        pill.AddThemeStyleboxOverride("panel", Box(new Color("#213249"), new Color("#385069"), 9, 4));
+        pill.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(new Color("#34271e"), EasyTierOverlayStyle.Hairline, 3, 4));
         var label = Text(text, 14, color);
         label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         label.CustomMinimumSize = new Vector2(Math.Min(164, _hudFont.GetStringSize(text, fontSize: 14).X), 0);
@@ -687,30 +687,20 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         b.AddThemeFontOverride("font", _hudFont);
         b.AddThemeFontSizeOverride("font_size", 17);
         b.AddThemeColorOverride("font_color", Ink);
-        b.AddThemeColorOverride("font_pressed_color", Ink);
-        b.AddThemeStyleboxOverride("normal", Box(new Color("#203743"), new Color("#48717b"), 7, 8));
-        b.AddThemeStyleboxOverride("hover", Box(new Color("#2d5260"), Teal, 7, 8));
-        b.AddThemeStyleboxOverride("pressed", Box(new Color("#225651"), Teal, 7, 8));
         b.Pressed += () => handler();
         return b;
     }
 
-    internal static StyleBoxFlat Box(Color bg, Color border, int radius, int padding)
-    {
-        var box = new StyleBoxFlat { BgColor = bg, BorderColor = border,
-            ContentMarginLeft = padding, ContentMarginRight = padding,
-            ContentMarginTop = padding, ContentMarginBottom = padding };
-        box.SetCornerRadiusAll(radius);
-        box.SetBorderWidthAll(1);
-        return box;
-    }
+
 }
 
 internal sealed partial class EasyTierTopologyView : Control
 {
     private const float CardWidth = 240, CardHeight = 158, Gap = 73, RowGap = 22, Left = 17;
     private const int Header = 50;
-    private static readonly Color Blue = new("#91bbfb"), Violet = new("#c4a1f7"), Mint = new("#83dacc");
+    private static readonly Color Blue = EasyTierOverlayStyle.Blue, Violet = EasyTierOverlayStyle.Violet, Mint = EasyTierOverlayStyle.Leaf;
+    private static readonly Color SolidTrail = new("#c5a16a"), RelayTrail = new("#ab8aaf");
+    private static StyleBoxFlat? _localCard, _playerCard, _relayCard;
     private readonly EasyTierHudSnapshot? _snapshot;
     private readonly Dictionary<uint, Rect2> _nodes = new();
     private readonly List<(Vector2[] Points, bool Dashed)> _wires = new();
@@ -787,7 +777,7 @@ internal sealed partial class EasyTierTopologyView : Control
                 peer.Public ? peer.Name : _nickname!(peer), 17, roleColor);
             PlaceLabel(new Rect2(box.End.X - 50, y0 + 7, 42, 27), role, 13, roleColor, centered: true);
             PlaceLabel(new Rect2(x, y0 + 43, CardWidth - 24, 20),
-                "IP  " + (peer.Ip ?? "—"), 15, new Color("#c4cfe0"));
+                "IP  " + (peer.Ip ?? "—"), 15, EasyTierOverlayStyle.Ink);
             if (peer.Local)
                 PlaceLabel(new Rect2(x, y0 + 67, CardWidth - 24, 20), peer.Name, 15, Blue);
             else
@@ -795,9 +785,9 @@ internal sealed partial class EasyTierTopologyView : Control
                 var qualityLabel = PlaceLabel(new Rect2(x, y0 + 66, CardWidth - 24, 22),
                     q.Delay() + "  ·  丢包 " + q.Drop, 16, q.Color);
                 if (!peer.Public && peer.Name != _nickname!(peer))
-                    PlaceLabel(new Rect2(x, y0 + 89, CardWidth - 24, 20), "主机  " + peer.Name, 14, new Color("#a6b7cd"));
-                var sent = PlaceLabel(new Rect2(x, y0 + 111, CardWidth - 24, 20), "↑ " + peer.Sent, 14, new Color("#c4cfe0"));
-                var received = PlaceLabel(new Rect2(x, y0 + 132, CardWidth - 24, 20), "↓ " + peer.Received, 14, new Color("#c4cfe0"));
+                    PlaceLabel(new Rect2(x, y0 + 89, CardWidth - 24, 20), "主机  " + peer.Name, 14, EasyTierOverlayStyle.Muted);
+                var sent = PlaceLabel(new Rect2(x, y0 + 111, CardWidth - 24, 20), "↑ " + peer.Sent, 14, EasyTierOverlayStyle.Ink);
+                var received = PlaceLabel(new Rect2(x, y0 + 132, CardWidth - 24, 20), "↓ " + peer.Received, 14, EasyTierOverlayStyle.Ink);
                 uint id = peer.Id;
                 Color last = q.Color;
                 _refresh.Add(peers =>
@@ -845,19 +835,16 @@ internal sealed partial class EasyTierTopologyView : Control
     public override void _Draw()
     {
         if (_snapshot is null) return;
-        DrawRect(new Rect2(Vector2.Zero, Size), new Color("#0c141f"));
-        var dots = new List<Vector2>();
-        for (int x = 12; x < Size.X; x += 23)
-            for (int y = 12; y < Size.Y; y += 23)
-            {
-                dots.Add(new Vector2(x, y));
-                dots.Add(new Vector2(x + 1.3f, y));
-            }
-        if (dots.Count > 0) DrawMultiline(dots.ToArray(), new Color("#304158"), 1.6f, true);
+        DrawRect(new Rect2(Vector2.Zero, Size), EasyTierOverlayStyle.Recess);
+        // A quiet map surface: no checkerboard or per-cell allocation.
+        for (int x = 24; x < Size.X; x += 64)
+            DrawLine(new Vector2(x, 0), new Vector2(x, Size.Y), new Color("#4b35272e"));
+        for (int y = 24; y < Size.Y; y += 64)
+            DrawLine(new Vector2(0, y), new Vector2(Size.X, y), new Color("#4b35272e"));
         foreach (var wire in _wires)
         {
             var points = wire.Points;
-            Color tint = wire.Dashed ? new Color("#9676bd") : new Color("#688dbb");
+            Color tint = wire.Dashed ? RelayTrail : SolidTrail;
             if (wire.Dashed)
                 for (int i = 0; i < points.Length - 1; i += 3)
                     DrawLine(points[i], points[Math.Min(i + 2, points.Length - 1)], tint, 2, true);
@@ -868,11 +855,14 @@ internal sealed partial class EasyTierTopologyView : Control
         foreach (var peer in _snapshot.Peers)
         {
             if (!_nodes.TryGetValue(peer.Id, out Rect2 box)) continue;
-            var color = peer.Public ? new Color("#654d8a") : peer.Local ? new Color("#446b9c") : new Color("#377878");
-            var inner = peer.Public ? new Color("#312441") : peer.Local ? new Color("#213b5b") : new Color("#203b3c");
-            DrawStyleBox(EasyTierNetworkHud.Box(new Color("#142131"), color, 10, 0), box);
-            var band = new Rect2(box.Position + new Vector2(1, 1), new Vector2(box.Size.X - 2, 36));
-            DrawStyleBox(EasyTierNetworkHud.Box(inner, inner, 9, 0), band);
+            var card = peer.Public
+                ? (_relayCard ??= EasyTierOverlayStyle.Box(new Color("#2a2026"), RelayTrail, 5, 0))
+                : peer.Local
+                    ? (_localCard ??= EasyTierOverlayStyle.Box(new Color("#34271a"), SolidTrail, 5, 0))
+                    : (_playerCard ??= EasyTierOverlayStyle.Box(new Color("#26231b"), new Color("#8e9874"), 5, 0));
+            DrawStyleBox(card, box);
+            DrawLine(box.Position + new Vector2(9, 37),
+                box.Position + new Vector2(box.Size.X - 9, 37), EasyTierOverlayStyle.Hairline);
         }
     }
 }
