@@ -15,6 +15,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private EasyTierTopologyView? _graph;
     private MouseButton _drag;
     private Vector2 _previous;
+    private int _lastZoomPercent = -1;
 
     public EasyTierTopologyViewport() { }
 
@@ -32,10 +33,12 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         var toolbar = new HBoxContainer();
         toolbar.AddThemeConstantOverride("separation", 5);
         _zoom = EasyTierNetworkHud.MakeLabel(_font, "100%", 14, EasyTierOverlayStyle.Muted);
-        _zoom.CustomMinimumSize = new Vector2(42, 0);
+        _zoom.CustomMinimumSize = new Vector2(48, 0);
+        _zoom.HorizontalAlignment = HorizontalAlignment.Center;
         toolbar.AddChild(ControlButton("−", () => ZoomAtCenter(1 / 1.2f)));
         toolbar.AddChild(ControlButton("+", () => ZoomAtCenter(1.2f)));
         toolbar.AddChild(_zoom);
+        toolbar.AddChild(ControlButton("100%", () => ZoomAtCenter(1f / Math.Max(_camera.Zoom, 0.01f))));
         toolbar.AddChild(ControlButton("适应", () => { _camera.Reset(); Present(); }));
         AddChild(toolbar);
         _frame = new Panel
@@ -45,7 +48,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             ClipContents = true,
             MouseFilter = MouseFilterEnum.Stop,
             MouseForcePassScrollEvents = false,
-            MouseDefaultCursorShape = CursorShape.Drag
+            MouseDefaultCursorShape = CursorShape.PointingHand
         };
         _frame.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(EasyTierOverlayStyle.Recess, EasyTierOverlayStyle.Hairline, 4, 0));
         _frame.GuiInput += CanvasInput;
@@ -158,7 +161,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private void EndDrag()
     {
         _drag = MouseButton.None;
-        _frame.MouseDefaultCursorShape = CursorShape.Drag;
+        _frame.MouseDefaultCursorShape = CursorShape.PointingHand;
     }
 
     private void ZoomAtCenter(float factor)
@@ -181,7 +184,12 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             _graph.Scale = new Vector2(_camera.Zoom, _camera.Zoom);
             _graph.Position = new Vector2(_camera.Offset.X, _camera.Offset.Y);
         }
-        _zoom.Text = $"{Mathf.RoundToInt(_camera.Zoom * 100)}%";
+        int percent = Mathf.RoundToInt(_camera.Zoom * 100);
+        if (_lastZoomPercent != percent)
+        {
+            _lastZoomPercent = percent;
+            _zoom.Text = $"{percent}%";
+        }
     }
 
     private static CameraVector ToCamera(Vector2 point) => new(point.X, point.Y);

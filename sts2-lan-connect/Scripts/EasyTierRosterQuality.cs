@@ -10,10 +10,13 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
     private const string BadgeName = "LanConnectQualityBadge";
     private const float BadgeHeight = 19;
     private static Font? _font;
+    private static StyleBoxFlat? _panelStyle;
     private Label _text = null!;
     private float _originalMinY, _expandedMinY;
     private long _refreshAt;
     private ulong _sampledPlayer;
+    private Color _lastColor;
+    private bool _hasColor;
 
     internal static void Refresh(Control row, ulong playerId, bool lobby)
     {
@@ -51,9 +54,13 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
 
         string value = EasyTierHudText.RosterQuality(local, quality.Rtt, quality.Loss);
         if (badge._text.Text != value)
-        {
             badge._text.Text = value;
-            badge._text.AddThemeColorOverride("font_color", local ? new Color("#b1cbf3") : quality.Color);
+        Color color = local ? EasyTierOverlayStyle.Blue : quality.Color;
+        if (!badge._hasColor || badge._lastColor != color)
+        {
+            badge._lastColor = color;
+            badge._hasColor = true;
+            badge._text.AddThemeColorOverride("font_color", color);
         }
     }
 
@@ -64,17 +71,21 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
         Position = pos;
         _originalMinY = row.CustomMinimumSize.Y;
         ZIndex = 1;
-        var style = EasyTierOverlayStyle.Box(new Color("#142232"), new Color("#3d536b"), 5, 2);
-        style.ContentMarginTop = 0;
-        style.ContentMarginBottom = 0;
-        AddThemeStyleboxOverride("panel", style);
-        _text = EasyTierNetworkHud.MakeLabel(_font, "", 13, new Color("#b4c9d1"));
+        if (_panelStyle is null)
+        {
+            var style = EasyTierOverlayStyle.Box(new Color("#211814"), EasyTierOverlayStyle.Hairline, 4, 4);
+            style.ContentMarginTop = 0;
+            style.ContentMarginBottom = 0;
+            _panelStyle = style;
+        }
+        AddThemeStyleboxOverride("panel", _panelStyle);
+        _text = EasyTierNetworkHud.MakeLabel(_font, "", 13, EasyTierOverlayStyle.Muted);
         _text.VerticalAlignment = VerticalAlignment.Center;
         _text.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         AddChild(_text);
         row.AddChild(this);
         Position = pos;
-        Size = new Vector2(116, Math.Max(BadgeHeight, GetCombinedMinimumSize().Y));
+        Size = new Vector2(132, Math.Max(BadgeHeight, GetCombinedMinimumSize().Y));
         _expandedMinY = Math.Max(_originalMinY, pos.Y + Size.Y + 1);
     }
 

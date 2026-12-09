@@ -11,6 +11,7 @@ Check(LanPlayerDisplayName.Prefer("", " Steam 名字 ") == "Steam 名字", "a va
 Check(LanPlayerDisplayName.Prefer(null, "[unknown]") == "", "Steam unavailable leaves the fallback intact");
 Check(LanPlayerDisplayName.Prefer(null, "A\u202EB\t") == "AB", "remove control and display-order manipulation characters");
 Check(LanPlayerDisplayName.Normalize(new string('a', 23) + "😀") == new string('a', 23), "name cap cannot split a surrogate pair");
+Check(LanPlayerDisplayName.Normalize("玩家😀\u200B测试") == "玩家😀测试", "normalize preserves surrogate pairs while stripping format characters");
 
 Check(LanPlayerDisplayName.Prefer("自定义", "好友备注", "Steam 资料名", "发送方资料名") == "自定义",
     "explicit custom names beat even the receiver’s private Steam alias");

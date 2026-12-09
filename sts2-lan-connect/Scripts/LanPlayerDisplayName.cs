@@ -52,12 +52,14 @@ internal static class LanPlayerDisplayName
     internal static string Normalize(string? value, int maxLength = LanConnectConstants.MaxDisplayNameLength)
     {
         if (string.IsNullOrWhiteSpace(value) || maxLength <= 0) return string.Empty;
-        var result = new StringBuilder();
+        var result = new StringBuilder(Math.Min(value.Length, maxLength));
+        Span<char> buffer = stackalloc char[2];
         foreach (Rune rune in value.Trim().EnumerateRunes())
         {
             if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format) continue;
             if (result.Length + rune.Utf16SequenceLength > maxLength) break;
-            result.Append(rune.ToString());
+            int written = rune.EncodeToUtf16(buffer);
+            result.Append(buffer[..written]);
         }
         return result.ToString().Trim();
     }

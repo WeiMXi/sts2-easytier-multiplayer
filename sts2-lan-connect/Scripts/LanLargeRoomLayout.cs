@@ -91,6 +91,7 @@ internal static class LanLargeRoomLayout
     {
         var seats = new Seat[count];
         if (count == 0) return seats;
+        size = DesignViewport(size);
         int rows = (count + 5) / 6;
         int columns = (count + rows - 1) / rows;
         float cellWidth = size.X * .94f / columns;
