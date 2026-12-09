@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.48
+- Take selected improvements from PR #5 (thanks to horseman314159): build only the active expanded treasure layout and improve controller focus navigation; clearer network route and quality badges; reset topology zoom to 100%.
+- Reduce HUD text and traffic formatting allocations. Keep the v0.1.47 room, EasyTier defaults, save format, and player binding behavior unchanged.
+
 ## v0.1.47
 - Leave a short forwarding drain after a guest quits the EasyTier preparation lobby so the host can retire the old peer before the same player joins again. Preserve the in-run and Quick SL paths.
 - Dock chat below the network button, retaining saved placements. Align expanded campfire seating with the original background and leave more clearance for the merchant in expanded shops.
