@@ -88,7 +88,10 @@ internal sealed class EasyTierEnetMtu : IDisposable
                     or SocketError.MessageSize or SocketError.WouldBlock or SocketError.TryAgain
                     or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable
                     or SocketError.HostUnreachable or SocketError.NetworkUnreachable))
+                {
+                    EasyTierDiagnostics.Note(null, $"easy.enet_mtu.pump_stopped socket_error={ex.SocketErrorCode}");
                     break;
+                }
             }
         }
     }

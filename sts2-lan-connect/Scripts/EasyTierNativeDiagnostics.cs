@@ -99,7 +99,17 @@ internal static class EasyTierNativeDiagnostics
             if (message.Length == 0 || message[0] != '[') return;
             int end = message.IndexOf(']');
             if (end < 2 || end > 24) return;
-            EasyTierDiagnostics.Native(message[1..end], message[(end + 1)..]);
+            ReadOnlySpan<char> tag = message.AsSpan(1, end - 1);
+            string? context = tag switch
+            {
+                "ENetClient" => "ENetClient",
+                "ENetHost" => "ENetHost",
+                "HandshakeManager" => "HandshakeManager",
+                "JoinFlow" => "JoinFlow",
+                _ => null
+            };
+            if (context is null) return;
+            EasyTierDiagnostics.Native(context, message[(end + 1)..]);
         }
         catch { /* An observer cannot throw into the game's logger. */ }
     }

@@ -23,12 +23,15 @@ internal static class EasyTierHudIdentity
 
     internal static string Clean(string value, int limit)
     {
-        var text = new StringBuilder();
+        if (string.IsNullOrEmpty(value) || limit <= 0) return string.Empty;
+        var text = new StringBuilder(Math.Min(value.Length, limit));
+        Span<char> buffer = stackalloc char[2];
         foreach (Rune rune in value.EnumerateRunes())
         {
             if (text.Length + rune.Utf16SequenceLength > limit) break;
             if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format) continue;
-            text.Append(rune.ToString());
+            int written = rune.EncodeToUtf16(buffer);
+            text.Append(buffer[..written]);
         }
         return text.ToString().Trim();
     }

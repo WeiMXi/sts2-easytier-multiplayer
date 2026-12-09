@@ -211,7 +211,7 @@ internal static class LanExpandedLobby
     {
         // The native method fills Characters, initializes its hitboxes and
         // hooks the player's synchronized choices. Only add slots it needs.
-        if (index == 0 && RestState.GetValue(room) is IRunState state && state.Players.Count > slots.Count)
+        if (RestState.GetValue(room) is IRunState state && state.Players.Count > slots.Count)
         {
             var template = slots[^1];
             var parent = template.GetParent();
@@ -278,14 +278,36 @@ internal static class LanExpandedLobby
     {
         if (RunManager.Instance.TreasureRoomRelicSynchronizer.CurrentRelics?.Count is not int count || count == 0) return;
         var layouts = (List<Control>)ChestLayouts.GetValue(__instance)!;
-        if (count <= layouts.Count) return;
+        if (count <= layouts.Count && layouts[count - 1].GetChildCount() >= count) return;
 
-        var template = layouts[^1];
+        var template = layouts.FirstOrDefault(l => l.GetChildren().OfType<NTreasureRoomRelicHolder>().Any());
+        if (template is null) return;
         var parent = (Control)template.GetParent();
         var holderTemplate = template.GetChildren().OfType<NTreasureRoomRelicHolder>().First();
-        // Native code indexes layouts by relic count - 1; build each missing size.
-        while (layouts.Count < count)
-            layouts.Add(BuildRelicLayout(parent, holderTemplate, layouts.Count + 1));
+        // Native code indexes layouts by relic count - 1. Pad unused intermediate
+        // indices with lightweight placeholders and only duplicate holders for count.
+        while (layouts.Count < count - 1)
+        {
+            var placeholder = new Control
+            {
+                Name = $"LanConnectRelicsPlaceholder{layouts.Count + 1}",
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                Visible = false
+            };
+            parent.AddChild(placeholder);
+            layouts.Add(placeholder);
+        }
+        var built = BuildRelicLayout(parent, holderTemplate, count);
+        if (count <= layouts.Count)
+        {
+            var old = layouts[count - 1];
+            layouts[count - 1] = built;
+            old.QueueFree();
+        }
+        else
+        {
+            layouts.Add(built);
+        }
     }
 
     private static Control BuildRelicLayout(Control parent, NTreasureRoomRelicHolder template, int count)
@@ -299,6 +321,7 @@ internal static class LanExpandedLobby
         parent.AddChild(layout);
         layout.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 
+        Vector2 templateSize = template.Size;
         var holders = new List<NTreasureRoomRelicHolder>(count);
         for (int i = 0; i < count; i++)
         {
@@ -319,7 +342,7 @@ internal static class LanExpandedLobby
             {
                 var holder = holders[i];
                 var cell = seats[i].Bounds;
-                holder.Size = template.Size;
+                holder.Size = templateSize;
                 holder.PivotOffset = holder.Size / 2f;
                 holder.Scale = Vector2.One * LanLargeRoomLayout.FitScale(cell.Size * .87f, holder.Size, .90f);
                 holder.Position = cell.GetCenter() - holder.PivotOffset;
@@ -342,8 +365,12 @@ internal static class LanExpandedLobby
         for (int i = 0; i < seats.Length; i++)
         {
             var holder = holders[i];
-            holder.FocusNeighborTop = holders[LanLargeRoomLayout.Neighbor(seats, i, -1)].GetPath();
-            holder.FocusNeighborBottom = holders[LanLargeRoomLayout.Neighbor(seats, i, 1)].GetPath();
+            int up = LanLargeRoomLayout.Neighbor(seats, i, -1);
+            int down = LanLargeRoomLayout.Neighbor(seats, i, 1);
+            holder.FocusNeighborTop = up != i ? holders[up].GetPath() : new NodePath();
+            holder.FocusNeighborBottom = down != i ? holders[down].GetPath() : new NodePath();
+            holder.FocusNeighborLeft = i > 0 && seats[i - 1].Row == seats[i].Row ? holders[i - 1].GetPath() : new NodePath();
+            holder.FocusNeighborRight = i + 1 < seats.Length && seats[i + 1].Row == seats[i].Row ? holders[i + 1].GetPath() : new NodePath();
         }
     }
 }

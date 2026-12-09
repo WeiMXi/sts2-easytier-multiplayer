@@ -171,6 +171,10 @@ Check(EasyTierDiagnostics.ClassifyCore("get_redirected_url: https://example.inva
     == "core.https.discovery", "HTTPS discovery logged as a category, not a URL");
 Check(EasyTierDiagnostics.ClassifyCore("get txt record: " + sensitive) == "core.txt.answer", "TXT phase classified");
 Check(EasyTierDiagnostics.ClassifyCore("srv_lookup response: " + sensitive) == "core.srv.answer", "SRV phase classified");
+Check(EasyTierDiagnostics.ClassifyCore("thread 'tokio-runtime-worker' panicked at " + sensitive) == "core.panic",
+    "core panic classified separately from generic warnings");
+Check(EasyTierDiagnostics.ClassifyCore("2026-12-08 WARN " + sensitive) == "core.warning_or_error",
+    "core warnings keep warning classification");
 Check(EasyTierDiagnostics.ClassifyNative("ENetHost", "Acknowledging handshake for peer with ID " + sensitive)
     == "game.enet.host_ack_attempt", "native host ACK classified");
 Check(EasyTierDiagnostics.ClassifyNative("UnrelatedMod", "Sending handshake with net ID " + sensitive) is null,
