@@ -32,7 +32,7 @@ internal static class JoinFriendScreenPatches
             if (EasyTierSteamInvites.ResolveFriendResume(room) is { } known)
                 TaskHelper.RunSafely(JoinRemoteAsync(screen, null, null, known));
             else
-                LanConnectPopupUtil.ShowInfo("该好友续局已变化或关闭，请重新选择。");
+                EasyTierSteamInvites.JoinFriendRoom(screen, room);
         }
         else EasyTierSteamInvites.JoinFriendRoom(screen, room);
         if (FriendRoomRows.TryGetValue(screen, out var browser)) browser.Refresh(RoomJoinBusy);

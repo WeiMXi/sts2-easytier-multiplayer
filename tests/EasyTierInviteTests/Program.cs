@@ -118,3 +118,31 @@ Assert(!EasyTierDiscoveryWire.TryReadReply(discoveryReply, false, true, host, ho
     gate.RevokePeer(b);
     Assert(!gate.MayReply(c, issued, 11, InLobby), "B leaving revokes the pending join");
 }
+
+
+string resumeMarker = EasyTierInviteWire.CreateTicket(), resumeEpoch = EasyTierInviteWire.CreateTicket();
+string resumeNonce = EasyTierInviteWire.CreateTicket();
+Assert(EasyTierResumeDiscovery.Visible(true, resumeMarker, resumeEpoch, false),
+    "a Steam host friend's open resume appears with no locally saved code");
+Assert(!EasyTierResumeDiscovery.Visible(true, resumeMarker, null, false)
+    && EasyTierResumeDiscovery.Visible(true, resumeMarker, null, true)
+    && !EasyTierResumeDiscovery.Visible(false, resumeMarker, resumeEpoch, false)
+    && !EasyTierResumeDiscovery.Visible(true, "", resumeEpoch, false),
+    "old cached behavior stays, closed and non-friend resumes stay hidden");
+string resumeAsk = EasyTierResumeDiscovery.Request(resumeEpoch, resumeNonce, invited);
+Assert(EasyTierResumeDiscovery.TryRead(resumeAsk, out var parsedResumeEpoch, out var nonce42, out ulong seat42)
+    && parsedResumeEpoch == resumeEpoch && nonce42 == resumeNonce && seat42 == invited, "request carries exact lobby token, nonce and claimed old seat");
+Assert(!EasyTierResumeDiscovery.TryRead(resumeAsk + " extra", out _, out _, out _)
+    && !EasyTierResumeDiscovery.TryRead(EasyTierResumeDiscovery.Request(resumeEpoch, resumeNonce, 1), out _, out _, out _)
+    && !EasyTierResumeDiscovery.TryRead(EasyTierResumeDiscovery.Request("bad", resumeNonce, invited), out _, out _, out _),
+    "malformed request and reserved host seat rejected");
+Assert(!EasyTierResumeDiscovery.CanGrant(true, true, true, false, invited, invited, resumeEpoch, resumeEpoch)
+    && !EasyTierResumeDiscovery.CanGrant(true, false, true, true, invited, invited, resumeEpoch, resumeEpoch)
+    && !EasyTierResumeDiscovery.CanGrant(true, true, false, true, invited, invited, resumeEpoch, resumeEpoch)
+    && !EasyTierResumeDiscovery.CanGrant(false, true, true, true, invited, invited, resumeEpoch, resumeEpoch)
+    && !EasyTierResumeDiscovery.CanGrant(true, true, true, true, invited, host, resumeEpoch, resumeEpoch)
+    && !EasyTierResumeDiscovery.CanGrant(true, true, true, true, invited, invited, wrong, resumeEpoch),
+    "no secret to unapproved, closed, non-friend, changed lobby, wrong recipient or non-roster seat");
+Assert(EasyTierResumeDiscovery.CanGrant(true, true, true, true, invited, invited, resumeEpoch, resumeEpoch)
+    && EasyTierResumeDiscovery.Grant.Length + 32 + 1 + 86 <= EasyTierInviteWire.MaxPacket,
+    "only explicitly approved original-seat friend gets a private bounded reply");

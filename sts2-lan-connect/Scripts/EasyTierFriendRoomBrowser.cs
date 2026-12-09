@@ -11,6 +11,7 @@ internal sealed class EasyTierFriendRoomBrowser
 {
     private readonly NJoinFriendScreen _screen;
     private readonly HFlowContainer _cardList;
+    private readonly Label _resumeStatus;
     private readonly Control _nativeButtons;
     private readonly Control? _nativeEmptyLayer;
     private readonly Action<EasyTierSteamInvites.FriendRoom> _join;
@@ -61,6 +62,14 @@ internal sealed class EasyTierFriendRoomBrowser
 
         margin.AddChild(scroll);
         scroll.AddChild(lists);
+        _resumeStatus = new Label
+        {
+            Text = "等待房主允许续局…（通过后自动连接）",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false
+        };
+        EasyTierOverlayFont.Apply(_resumeStatus);
+        lists.AddChild(_resumeStatus);
         lists.AddChild(_cardList);
         // The game positions the cards using floor(container height / card
         // height), but its custom container doesn't report a minimum size.
@@ -128,6 +137,7 @@ internal sealed class EasyTierFriendRoomBrowser
             }
         }
 
+        _resumeStatus.Visible = EasyTierSteamInvites.WaitingResume(_screen);
         if (_busy == busy) return;
         _busy = busy;
         foreach (var card in _cards.Values)
@@ -168,7 +178,8 @@ internal sealed class EasyTierFriendRoomBrowser
         var button = NJoinFriendButton.Create(room.Host);
         string badge = "EasyTier" + (room.Resume ? " · 续局" : room.Dread ? " · 恐惧" : "")
             + (room.ViaMember ? " · 经好友加入" : "");
-        button.TooltipText = $"{room.Name} · {badge}";
+        button.TooltipText = $"{room.Name} · {badge}" + (room.Resume && !room.ViaMember && room.ResumeRequest is not null
+            ? "（如未保存房间码，点击请求房主允许）" : "");
         button.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ =>
         {
             if (!_busy && _cards.ContainsKey(room) && _screen.IsVisibleInTree()) _join(room);
