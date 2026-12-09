@@ -214,17 +214,10 @@ internal sealed class EasyTierFriendRoomBrowser
         badgeLine.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.TopWide);
         badgeLine.OffsetLeft = 12; badgeLine.OffsetTop = 50;
         badgeLine.OffsetRight = -12; badgeLine.OffsetBottom = 73;
-        badgeLine.AddChild(new TextureRect
-        {
-            Texture = _networkIcon ??= CreateIcon(),
-            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            CustomMinimumSize = new Vector2(14, 15),
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        });
+        badgeLine.AddChild(CreateBadgeIcon());
         var tag = new Label { Text = badge, MouseFilter = Control.MouseFilterEnum.Ignore };
         tag.AddThemeFontSizeOverride("font_size", 15);
-        tag.AddThemeColorOverride("font_color", new Color("#acd9d5"));
+        tag.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
         badgeLine.AddChild(tag);
         EasyTierOverlayFont.Apply(title);
         EasyTierOverlayFont.Apply(badgeLine);
@@ -232,15 +225,23 @@ internal sealed class EasyTierFriendRoomBrowser
         return button;
     }
 
-    private static Texture2D CreateIcon()
+    private static TextureRect CreateBadgeIcon() => new()
+        {
+            Texture = _networkIcon ??= CreateIcon(),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            CustomMinimumSize = new Vector2(20, 20),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+
+    private static Texture2D? CreateIcon()
     {
-        var image = new Image();
-        image.LoadSvgFromString("""
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-              <path d="M4 12L8 4L12 12H4Z" fill="none" stroke="#acd9d5" stroke-width="1.35"/>
-              <g fill="#acd9d5"><circle cx="8" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/></g>
-            </svg>
-            """);
-        return ImageTexture.CreateFromImage(image);
+        // The PCK includes raw resources, not Godot's generated import cache.
+        const string path = "res://assets/sts2_lan_connect/easytier-app-icon.png";
+        if (!Godot.FileAccess.FileExists(path)) return null;
+        using var icon = new Image();
+        return icon.LoadPngFromBuffer(Godot.FileAccess.GetFileAsBytes(path)) == Error.Ok
+            ? ImageTexture.CreateFromImage(icon) : null;
     }
 }

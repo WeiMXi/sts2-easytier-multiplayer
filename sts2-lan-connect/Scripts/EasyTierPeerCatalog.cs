@@ -25,7 +25,9 @@ internal static class EasyTierPeerCatalog
         new("tcp://183.230.36.171:11010", "重庆 · 移动 · 支持中转", true),
         new("tcp://et1.fuis.top:11010", "上海 · 火山云 · 支持中转", true),
         new("wss://et.南梁.com", "海外组 · Cloudflare · 支持中转（未标注城市）"),
-        new("tcp://225284.xyz:11010", "上海 · 电信 · 支持中转", true),
+        new("tcp://225284.xyz:11010", "上海 · 电信 · 支持中转"),
+        new("wss://eo.w0m.top", "山东枣庄 · 联通云 / EdgeOne · WSS 443 · 限速中转", true),
+        new("tcp://1.14.63.143:11010", "北京 · 腾讯云 · 支持中转", true),
         new("udp://et.basd1.de:11010", "社区备选 · BGP · 支持中转"),
         new("https://et-public.lctn.top/", "云南 · 联通 · HTTPS 发现 · 限速中转"),
         new("wss://et.chinokou.cn", "国内组 · EdgeOne 全球可用区 · WSS 443 · 限速中转"),
@@ -78,6 +80,16 @@ internal static class EasyTierPeerCatalog
         "tcp://183.230.36.171:11010",
         "tcp://et1.fuis.top:11010",
         "wss://et.chinokou.cn"
+    ];
+
+    // v0.1.37–0.1.46 shipped this unedited text file. Explicit JSON
+    // selections remain authoritative, even if they match the old defaults.
+    private static readonly string[] Stock037To046 =
+    [
+        "tcp://easytier.weiai.org.cn:11010",
+        "tcp://183.230.36.171:11010",
+        "tcp://et1.fuis.top:11010",
+        "tcp://225284.xyz:11010"
     ];
 
     internal static string PreferencesPath()
@@ -136,7 +148,8 @@ internal static class EasyTierPeerCatalog
         var legacyKeys = legacy.Select(Key).ToHashSet(StringComparer.Ordinal);
         if (legacy.Length == 0 || legacyKeys.SetEquals(LegacyDefaults.Select(Key)) || legacyKeys.SetEquals(Stock012.Select(Key))
             || legacyKeys.SetEquals(Stock013To016.Select(Key)) || legacyKeys.SetEquals(Stock017.Select(Key))
-            || legacyKeys.SetEquals(Stock018To036.Select(Key)) || legacyKeys.SetEquals(Defaults.Select(Key)))
+            || legacyKeys.SetEquals(Stock018To036.Select(Key)) || legacyKeys.SetEquals(Stock037To046.Select(Key))
+            || legacyKeys.SetEquals(Defaults.Select(Key)))
             return new(Defaults, []);
         return Validate(new(legacy, UnknownNodes(legacy)));
     }

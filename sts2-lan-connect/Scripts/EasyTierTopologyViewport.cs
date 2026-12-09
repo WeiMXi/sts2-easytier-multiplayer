@@ -9,6 +9,8 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private EasyTierGraphCamera _camera = null!;
     private Font _font = null!;
     private Panel _frame = null!;
+    private Control _grid = null!;
+    private static readonly Color GridInk = new("#4b35272e");
     private Label _zoom = null!;
     private EasyTierTopologyView? _graph;
     private MouseButton _drag;
@@ -29,7 +31,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         if (_camera is null) return;
         var toolbar = new HBoxContainer();
         toolbar.AddThemeConstantOverride("separation", 5);
-        _zoom = EasyTierNetworkHud.MakeLabel(_font, "100%", 14, new Color("#b4c9d1"));
+        _zoom = EasyTierNetworkHud.MakeLabel(_font, "100%", 14, EasyTierOverlayStyle.Muted);
         _zoom.CustomMinimumSize = new Vector2(42, 0);
         toolbar.AddChild(ControlButton("−", () => ZoomAtCenter(1 / 1.2f)));
         toolbar.AddChild(ControlButton("+", () => ZoomAtCenter(1.2f)));
@@ -45,7 +47,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             MouseForcePassScrollEvents = false,
             MouseDefaultCursorShape = CursorShape.Drag
         };
-        _frame.AddThemeStyleboxOverride("panel", EasyTierNetworkHud.Box(new Color("#0c141f"), new Color("#304158"), 7, 0));
+        _frame.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(EasyTierOverlayStyle.Recess, EasyTierOverlayStyle.Hairline, 4, 0));
         _frame.GuiInput += CanvasInput;
         _frame.Resized += UpdateLayout;
         _frame.MouseExited += () =>
@@ -57,6 +59,21 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             if (!IsVisibleInTree() && _drag != MouseButton.None) EndDrag();
         };
         AddChild(_frame);
+        // Camera transforms apply only to the graph, never to this cached grid.
+        _grid = new Control { Name = "EasyTierTopologyBackground", MouseFilter = MouseFilterEnum.Ignore };
+        _frame.AddChild(_grid);
+        _grid.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _grid.Draw += DrawGrid;
+        _grid.Resized += _grid.QueueRedraw;
+    }
+
+    private void DrawGrid()
+    {
+        Vector2 size = _grid.Size;
+        for (int x = 24; x < size.X; x += 64)
+            _grid.DrawLine(new Vector2(x, 0), new Vector2(x, size.Y), GridInk);
+        for (int y = 24; y < size.Y; y += 64)
+            _grid.DrawLine(new Vector2(0, y), new Vector2(size.X, y), GridInk);
     }
 
     internal void SetHeight(float height)
@@ -84,10 +101,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         var b = new Button { Text = title, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(34, 30) };
         b.AddThemeFontOverride("font", _font);
         b.AddThemeFontSizeOverride("font_size", 15);
-        b.AddThemeColorOverride("font_color", new Color("#dbebff"));
-        b.AddThemeStyleboxOverride("normal", EasyTierNetworkHud.Box(new Color("#1a2a3d"), new Color("#3a516c"), 6, 4));
-        b.AddThemeStyleboxOverride("hover", EasyTierNetworkHud.Box(new Color("#263e55"), new Color("#79aee2"), 6, 4));
-        b.AddThemeStyleboxOverride("pressed", EasyTierNetworkHud.Box(new Color("#2e5462"), new Color("#8bcee5"), 6, 4));
+        b.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Ink);
         b.Pressed += action;
         return b;
     }
