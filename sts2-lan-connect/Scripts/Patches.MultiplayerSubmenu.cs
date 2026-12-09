@@ -177,10 +177,44 @@ internal static class MultiplayerSubmenuPatches
             bool hasSave = SaveManager.Instance.HasMultiplayerRunSave;
             lanContinueButton.Visible = hasSave;
             lanContinueButton.SetEnabled(hasSave);
+            WireSiblingFocus(hostButton.GetParent(), hostButton);
         }
         catch (Exception ex)
         {
             Log.Error($"sts2_lan_connect failed to inject LAN multiplayer buttons: {ex}");
+        }
+    }
+
+    private static void WireSiblingFocus(Node parent, Control template)
+    {
+        bool vertical = parent is VBoxContainer
+            || !string.IsNullOrEmpty(template.FocusNeighborTop?.ToString())
+            || !string.IsNullOrEmpty(template.FocusNeighborBottom?.ToString());
+        bool horizontal = parent is HBoxContainer
+            || (!vertical && (!string.IsNullOrEmpty(template.FocusNeighborLeft?.ToString())
+                || !string.IsNullOrEmpty(template.FocusNeighborRight?.ToString())));
+        if (!vertical && !horizontal) return;
+
+        var visible = new List<Control>();
+        for (int i = 0, count = parent.GetChildCount(); i < count; i++)
+        {
+            if (parent.GetChild(i) is Control { Visible: true } child && child.FocusMode != Control.FocusModeEnum.None)
+                visible.Add(child);
+        }
+        for (int i = 0; i < visible.Count; i++)
+        {
+            NodePath prev = i > 0 ? visible[i - 1].GetPath() : new NodePath();
+            NodePath next = i + 1 < visible.Count ? visible[i + 1].GetPath() : new NodePath();
+            if (vertical)
+            {
+                visible[i].FocusNeighborTop = prev;
+                visible[i].FocusNeighborBottom = next;
+            }
+            else
+            {
+                visible[i].FocusNeighborLeft = prev;
+                visible[i].FocusNeighborRight = next;
+            }
         }
     }
 
@@ -231,28 +265,32 @@ internal static class MultiplayerSubmenuPatches
         remote.SetEnabled(CanUseRemoteSlot(active, continuing, hostButton.IsEnabled));
     }
 
+    private static AcceptDialog? _modeDialog;
+
     private static void ChooseRemoteMode(NMultiplayerSubmenu submenu)
     {
-        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(submenu)) return;
+        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(submenu)
+            || GodotObject.IsInstanceValid(_modeDialog)) return;
         bool unlocked = LanConnectHostFlow.DreadUnlocked();
         var dialog = new AcceptDialog
         {
             Title = "创建远程房间",
             DialogText = unlocked ? "选择 EasyTier 房间的游戏模式。" : "恐惧模式尚未在当前存档解锁。",
             DialogAutowrap = true,
-            OkButtonText = "取消"
+            OkButtonText = "标准房间"
         };
+        _modeDialog = dialog;
         void Create(GameMode mode)
         {
             dialog.QueueFree();
             if (GodotObject.IsInstanceValid(submenu) && submenu.IsVisibleInTree() && !EasyTierSession.IsRunning)
                 OnLanCreatePressed(submenu, remote: true, mode: mode);
         }
-        dialog.AddButton("标准房间", true, "normal").Pressed += () => Create(GameMode.Standard);
         var dread = dialog.AddButton("恐惧房间", false, "dread");
         dread.Disabled = !unlocked;
         dread.Pressed += () => Create(GameMode.Dread);
-        dialog.Confirmed += dialog.QueueFree;
+        dialog.AddButton("取消", false, "cancel").Pressed += dialog.QueueFree;
+        dialog.Confirmed += () => Create(GameMode.Standard);
         dialog.CloseRequested += dialog.QueueFree;
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(dialog);

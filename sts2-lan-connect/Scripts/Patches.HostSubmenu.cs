@@ -40,10 +40,35 @@ internal static class HostSubmenuPatches
             lanButton.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => OnLanHostPressed(submenu)));
             parent.AddChild(lanButton);
             parent.MoveChild(lanButton, template.GetIndex() + 1);
+            WireFocus(template, lanButton);
         }
         catch (Exception ex)
         {
             Log.Error($"sts2_lan_connect failed to inject LAN host button: {ex}");
+        }
+    }
+
+    private static void WireFocus(Control template, Control inserted)
+    {
+        if (!string.IsNullOrEmpty(template.FocusNeighborBottom?.ToString()))
+        {
+            if (template.GetNodeOrNull<Control>(template.FocusNeighborBottom) is { } next)
+            {
+                inserted.FocusNeighborBottom = next.GetPath();
+                next.FocusNeighborTop = inserted.GetPath();
+            }
+            inserted.FocusNeighborTop = template.GetPath();
+            template.FocusNeighborBottom = inserted.GetPath();
+        }
+        else if (!string.IsNullOrEmpty(template.FocusNeighborRight?.ToString()))
+        {
+            if (template.GetNodeOrNull<Control>(template.FocusNeighborRight) is { } next)
+            {
+                inserted.FocusNeighborRight = next.GetPath();
+                next.FocusNeighborLeft = inserted.GetPath();
+            }
+            inserted.FocusNeighborLeft = template.GetPath();
+            template.FocusNeighborRight = inserted.GetPath();
         }
     }
 
@@ -105,7 +130,7 @@ internal static class HostSubmenuPatches
     {
         MegaLabel title = button.GetNode<MegaLabel>("%Title");
         MegaRichTextLabel description = button.GetNode<MegaRichTextLabel>("%Description");
-        title.SetTextAutoSize("Host LAN");
+        title.SetTextAutoSize("局域网创建");
         description.Text = "创建一个局域网房间（标准模式），好友可通过 IP 直连。";
     }
 
