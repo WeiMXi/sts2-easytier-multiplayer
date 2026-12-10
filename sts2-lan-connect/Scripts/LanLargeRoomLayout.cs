@@ -174,6 +174,8 @@ internal static class LanLargeRoomLayout
             if (bounds.Size.X > 0f) left = bounds.Position.X;
         }
         var seats = MerchantSeats(visuals.Count, roomSize, left);
+        if (seats.Length == 0) return;
+        var byParent = new Dictionary<Node, List<(NMerchantCharacter Visual, int Row, int Order)>>();
         for (int i = 0; i < seats.Length; i++)
         {
             var visual = visuals[i];
@@ -190,6 +192,27 @@ internal static class LanLargeRoomLayout
             visual.Scale = baseScales[i] * FitScale(cell.Size * .85f, footprint.Size, .90f);
             float light = 1 - seats[i].Row * .07f;
             visual.Modulate = new Color(light, light, light, visual.Modulate.A);
+            if (!byParent.TryGetValue(parent, out var list))
+                byParent[parent] = list = new();
+            list.Add((visual, seats[i].Row, i));
+        }
+
+        // Paint back rows behind front rows while preserving relative order against other siblings.
+        foreach (var (parent, items) in byParent)
+        {
+            int[] slots = items.Select(item => item.Visual.GetIndex()).OrderBy(idx => idx).ToArray();
+            var ordered = items.OrderByDescending(item => item.Row).ThenBy(item => item.Order).ToArray();
+            bool alreadyOrdered = true;
+            for (int k = 0; k < ordered.Length; k++)
+            {
+                if (ordered[k].Visual.GetIndex() != slots[k]) { alreadyOrdered = false; break; }
+            }
+            if (alreadyOrdered) continue;
+            int endIndex = parent.GetChildCount() - 1;
+            for (int k = 0; k < ordered.Length; k++)
+                parent.MoveChild(ordered[k].Visual, endIndex);
+            for (int k = 0; k < ordered.Length; k++)
+                parent.MoveChild(ordered[k].Visual, slots[k]);
         }
     }
 

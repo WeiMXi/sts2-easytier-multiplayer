@@ -211,7 +211,10 @@ internal static class LanConnectHostFlow
             progress?.Finish(EasyTierConnectProgress.Stage.HostFailed);
             if (netService?.IsConnected == true) netService.Disconnect(NetError.Quit, now: true);
             MegaCrit.Sts2.Core.Logging.Log.Warn($"sts2_lan_connect resume failed: {ex.GetType().Name}");
-            LanConnectPopupUtil.ShowInfo("未能打开续局大厅。你的存档仍可从多人菜单继续。");
+            if (remote && ex is EasyTierNodesNotConfiguredException or InvalidOperationException)
+                EasyTierUi.ShowFailure(ex);
+            else
+                LanConnectPopupUtil.ShowInfo("未能打开续局大厅。你的存档仍可从多人菜单继续。");
         }
         finally
         {

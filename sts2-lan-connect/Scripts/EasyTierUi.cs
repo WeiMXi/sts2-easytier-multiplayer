@@ -6,9 +6,13 @@ namespace Sts2LanConnect.Scripts;
 
 internal static class EasyTierUi
 {
+    private static AcceptDialog? _roomCodeDialog;
+    private static AcceptDialog? _friendsDialog;
+
     internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false, bool dread = false, bool renewed = false)
     {
         if (Engine.GetMainLoop() is not SceneTree tree) return;
+        if (GodotObject.IsInstanceValid(_roomCodeDialog)) _roomCodeDialog!.QueueFree();
         AcceptDialog dialog = new()
         {
             Title = continuing ? "远程续局大厅已启动" : dread ? "远程恐惧房间已启动" : "远程房间已启动",
@@ -21,6 +25,7 @@ internal static class EasyTierUi
             DialogAutowrap = true,
             OkButtonText = "关闭"
         };
+        _roomCodeDialog = dialog;
         string fullCode = room.Encode();
         var fallback = new LineEdit { Editable = false, Visible = false, Text = fullCode };
         dialog.AddChild(fallback);
@@ -62,46 +67,92 @@ internal static class EasyTierUi
             LanConnectPopupUtil.ShowInfo("Steam 或远程房间未就绪，可以用手动房间码。");
             return;
         }
+        if (GodotObject.IsInstanceValid(_friendsDialog)) return;
 
         const EFriendFlags flags = EFriendFlags.k_EFriendFlagImmediate;
-        var friends = new List<CSteamID>();
-        OptionButton chooser = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        AppId_t currentApp = SteamUtils.GetAppID();
+        var allFriends = new List<(CSteamID Id, string Name, string Label, int Rank)>();
         for (int i = 0, count = SteamFriends.GetFriendCount(flags); i < count; i++)
         {
             CSteamID friend = SteamFriends.GetFriendByIndex(i, flags);
             if (!friend.IsValid()) continue;
-            friends.Add(friend);
-            chooser.AddItem(SteamFriends.GetFriendPersonaName(friend));
+            string alias = EasyTierHudText.SteamName(SteamFriends.GetPlayerNickname(friend));
+            string persona = EasyTierHudText.SteamName(SteamFriends.GetFriendPersonaName(friend));
+            string name = alias.Length != 0 ? alias : persona.Length != 0 ? persona : EasyTierHudIdentity.Clean(SteamFriends.GetFriendPersonaName(friend) ?? "", 48);
+            bool inGame = SteamFriends.GetFriendGamePlayed(friend, out FriendGameInfo_t game) && game.m_gameID.AppID() == currentApp;
+            EPersonaState state = SteamFriends.GetFriendPersonaState(friend);
+            int rank = inGame ? 0
+                : state is EPersonaState.k_EPersonaStateOnline or EPersonaState.k_EPersonaStateLookingToPlay or EPersonaState.k_EPersonaStateLookingToTrade ? 1
+                : state != EPersonaState.k_EPersonaStateOffline ? 2 : 3;
+            string tag = rank switch { 0 => "[游戏中]", 1 => "[在线]", 2 => "[离开]", _ => "[离线]" };
+            allFriends.Add((friend, name, $"{tag} {name}", rank));
         }
-        if (friends.Count == 0)
+        if (allFriends.Count == 0)
         {
             LanConnectPopupUtil.ShowInfo("未读到 Steam 好友列表，可以用手动房间码。");
             return;
         }
 
-        chooser.Select(0);
+        allFriends.Sort((a, b) =>
+        {
+            int cmp = a.Rank.CompareTo(b.Rank);
+            return cmp != 0 ? cmp : StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name);
+        });
+
+        var shownIds = new List<CSteamID>(allFriends.Count);
+        OptionButton chooser = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        LineEdit filter = new()
+        {
+            PlaceholderText = "搜索好友昵称…",
+            ClearButtonEnabled = true,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
         AcceptDialog picker = new()
         {
             Title = "邀请 Steam 好友", OkButtonText = "关闭", DialogAutowrap = true
         };
-        VBoxContainer body = new() { CustomMinimumSize = new Vector2(380, 0) };
-        Label result = new() { Text = "选择好友后再发送邀请。", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _friendsDialog = picker;
+        VBoxContainer body = new() { CustomMinimumSize = new Vector2(400, 0) };
+        body.AddThemeConstantOverride("separation", 6);
+        Label result = new() { Text = "选择好友后再发送邀请（已按游戏中/在线排序）。", AutowrapMode = TextServer.AutowrapMode.WordSmart };
         Button send = new() { Text = "发送 Steam 邀请" };
+        bool sending = false;
+
+        void Populate(string query)
+        {
+            string trimmed = query.Trim();
+            chooser.Clear();
+            shownIds.Clear();
+            foreach (var friend in allFriends)
+            {
+                if (trimmed.Length != 0 && !friend.Name.Contains(trimmed, StringComparison.OrdinalIgnoreCase)) continue;
+                shownIds.Add(friend.Id);
+                chooser.AddItem(friend.Label);
+            }
+            if (shownIds.Count > 0) chooser.Select(0);
+            send.Disabled = sending || shownIds.Count == 0;
+        }
+
+        Populate("");
+        filter.TextChanged += Populate;
         body.AddChild(result);
+        body.AddChild(filter);
         body.AddChild(chooser);
         body.AddChild(send);
         picker.AddChild(body);
         send.Pressed += () =>
         {
             int selected = chooser.Selected;
-            if (selected < 0 || selected >= friends.Count) return;
+            if (sending || selected < 0 || selected >= shownIds.Count) return;
+            sending = true;
             send.Disabled = true;
             result.Text = "正在准备邀请…";
-            EasyTierSteamInvites.Invite(friends[selected], message =>
+            EasyTierSteamInvites.Invite(shownIds[selected], message =>
             {
+                sending = false;
                 if (!GodotObject.IsInstanceValid(result) || !GodotObject.IsInstanceValid(send)) return;
                 result.Text = message;
-                send.Disabled = false;
+                send.Disabled = shownIds.Count == 0;
             });
         };
         picker.Confirmed += picker.QueueFree;
