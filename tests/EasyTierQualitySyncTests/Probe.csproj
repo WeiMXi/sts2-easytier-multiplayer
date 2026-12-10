@@ -1,0 +1,9 @@
+<Project Sdk="Godot.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup><Reference Include="sts2"><HintPath>$(Sts2DataDir)/sts2.dll</HintPath></Reference></ItemGroup>
+</Project>

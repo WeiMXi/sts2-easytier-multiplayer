@@ -13,8 +13,6 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
     private static StyleBoxFlat? _panelStyle;
     private Label _text = null!;
     private float _originalMinY, _expandedMinY;
-    private long _refreshAt;
-    private ulong _sampledPlayer;
     private Color _lastColor;
     private bool _hasColor;
 
@@ -22,7 +20,7 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
     {
         if (!row.IsNodeReady()) return;
         var badge = row.GetNodeOrNull<EasyTierRosterQuality>(BadgeName);
-        if (EasyTierSession.GetHudGameService() is not NetHostGameService { IsConnected: true } host)
+        if (EasyTierGameQuality.Current is not { Service: NetHostGameService { IsConnected: true } host } sample)
         {
             badge?.Deactivate(row);
             return;
@@ -38,20 +36,8 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
         }
 
         badge.Activate(row);
-        long now = System.Environment.TickCount64;
-        if (badge._sampledPlayer == playerId && now < badge._refreshAt) return;
-        badge._sampledPlayer = playerId;
-        badge._refreshAt = now + EasyTierNetworkHud.QualityRefreshMs;
-        EasyTierNetworkHud.Quality quality = default;
         bool local = playerId == host.NetId;
-        if (!local && playerId != 0)
-            foreach (var peer in host.ConnectedPeers)
-                if (peer.peerId == playerId && peer.readyForBroadcasting)
-                {
-                    quality = EasyTierNetworkHud.SampleGame(host, playerId);
-                    break;
-                }
-
+        var quality = sample.For(playerId);
         string value = EasyTierHudText.RosterQuality(local, quality.Rtt, quality.Loss);
         if (badge._text.Text != value)
             badge._text.Text = value;
@@ -100,7 +86,6 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
     {
         if (!Visible) return;
         Hide();
-        _refreshAt = 0;
         if (Mathf.IsEqualApprox(row.CustomMinimumSize.Y, _expandedMinY))
             row.CustomMinimumSize = new Vector2(row.CustomMinimumSize.X, _originalMinY);
     }

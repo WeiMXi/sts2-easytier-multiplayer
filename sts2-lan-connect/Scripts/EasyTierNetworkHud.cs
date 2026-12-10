@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Nodes;
 
 namespace Sts2LanConnect.Scripts;
 
@@ -48,19 +49,18 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private readonly List<Action<IReadOnlyDictionary<uint, EasyTierHudPeer>>>[] _metricRefresh = [[], [], []];
     private EasyTierTopologyView? _graph;
     private double _paintAfter = -1;
-    private double _untilDockPaint;
-    private string? _buttonTitle, _buttonHint, _hostSummary;
+    private EasyTierGameQuality? _paintedGameQuality;
     private EasyTierHudEndpoint? _source;
     private EasyTierHudEndpoint? _jobSource;
     private EasyTierHudSnapshot? _snapshot;
+    private long? _snapshotAt;
     private Task<EasyTierHudSnapshot>? _job;
     private readonly EasyTierHudPollCadence _poll = new();
-    private double _untilState, _untilQuality;
+    private double _untilState;
     private bool _open, _stale;
     private string? _readFailureHint;
     private int _tab = 2;
 
-    internal const long QualityRefreshMs = EasyTierHudPollCadence.RefreshMs;
     internal bool IsExpanded => _open && _source is not null;
     internal static Font CreateHudFont() => EasyTierOverlayFont.Regular;
 
@@ -168,7 +168,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     public override void _UnhandledKeyInput(InputEvent @event)
     {
-        if (_source is null || @event is not InputEventKey { Pressed: true, Echo: false, Keycode: Key.F9 }) return;
+        if (_source is null || @event is not InputEventKey { Pressed: true, Echo: false, Keycode: Key.F9 }
+            || NativeTransitionBlocksHud()) return;
         Toggle();
         GetViewport().SetInputAsHandled();
     }
@@ -182,9 +183,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _untilState = 0.25;
             endpoint = EasyTierSession.GetHudEndpoint();
             var notice = endpoint is null ? EasyTierRunRecovery.TerminalNotice : EasyTierRunRecovery.Notice;
-            bool show = endpoint is not null || notice is not null;
-            if (_root.Visible != show) _root.Visible = show;
             if (_dockButtons.Visible != (endpoint is not null)) _dockButtons.Visible = endpoint is not null;
+            bool invite = endpoint is not null && EasyTierSteamInvites.CanInvite;
+            if (_invite.Visible != invite) _invite.Visible = invite;
             if (_recovery.Visible != (notice is not null)) _recovery.Visible = notice is not null;
             if (notice is not null && _recovery.Text != notice) _recovery.Text = notice;
             long? cancelIn = endpoint is not null ? EasyTierRunRecovery.SecondsUntilCancel : null;
@@ -196,15 +197,28 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 if (_cancelRecovery.Disabled != (seconds > 0)) _cancelRecovery.Disabled = seconds > 0;
             }
         }
+        // F9 draws above the game's normal canvas so it can be dragged anywhere.
+        // Honor native fades on this existing UI frame, not on the slower data
+        // sampling clock. The separate connection / Quick SL progress overlays
+        // are intentionally unaffected.
+        bool show = (endpoint is not null || _recovery.Visible) && !NativeTransitionBlocksHud();
+        if (_root.Visible != show)
+        {
+            _root.Visible = show;
+            if (!show) EndDockDrag();
+            else if (_open && endpoint is not null) RequestPaint();
+        }
         if (!ReferenceEquals(_source, endpoint))
         {
             _source = endpoint;
             _snapshot = null;
+            _snapshotAt = null;
             _graphCamera.Reset();
             _stale = false;
             _readFailureHint = null;
             _poll.Reset();
-            _untilQuality = _untilDockPaint = 0;
+            _paintedGameQuality = null;
+            PaintDock(null);
             // Never show another room's cached controls after changing the connection.
             for (int i = 0; i < _views.Length; i++) ClearView(i);
             SyncTabs();
@@ -217,6 +231,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             if (finished.IsCompletedSuccessfully && ReferenceEquals(_jobSource, _source))
             {
                 _snapshot = finished.Result;
+                _snapshotAt = System.Environment.TickCount64;
                 _stale = false;
                 _readFailureHint = null;
                 if (_open && _source is not null) RequestPaint();
@@ -233,36 +248,47 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             }
         }
 
-        _untilQuality -= delta;
-        _untilDockPaint -= delta;
-        if (_source is not null && _untilQuality <= 0)
+        var gameQuality = GameQuality;
+        if (!ReferenceEquals(gameQuality, _paintedGameQuality))
         {
-            _untilQuality = 0.35;
-            SampleDock();
-        }
-        if (_source is not null && _untilDockPaint <= 0)
-        {
-            _untilDockPaint = EasyTierHudPollCadence.RefreshSeconds;
-            PaintDock();
-            if (_open && _tab == 2 && _snapshot is null) RequestPaint();
+            _paintedGameQuality = gameQuality;
+            PaintDock(gameQuality);
+            // A native sample doesn't have to wait for a CLI response or tab switch.
+            if (show && _open && _source is not null)
+            {
+                _paintAfter = -1;
+                Render();
+            }
         }
         _poll.Advance(delta);
         if (_source is null) return;
-        if (_open && _paintAfter >= 0 && (_paintAfter -= delta) <= 0)
+        if (show && _open && _paintAfter >= 0 && (_paintAfter -= delta) <= 0)
         {
             _paintAfter = -1;
             Render();
         }
-        if (_poll.TryTake(_open, pending: _job is not null))
+        if (_poll.TryTake(show && _open, pending: _job is not null))
         {
             _jobSource = _source;
             _job = EasyTierHudReader.ReadAsync(_source);
         }
     }
 
+    private static bool NativeTransitionBlocksHud()
+    {
+        var game = NGame.Instance;
+        if (!IsInstanceValid(game)) return false;
+        var transition = game.Transition;
+        if (!IsInstanceValid(transition) || !transition.IsInsideTree()) return false;
+        // Fade-in can clear InTransition before the last frames finish.
+        // The stock screen continues blocking input until that fade is done.
+        return transition.InTransition ||
+            (transition.MouseFilter == Control.MouseFilterEnum.Stop && transition.IsVisibleInTree());
+    }
+
     private void Toggle()
     {
-        if (_source is null) return;
+        if (_source is null || NativeTransitionBlocksHud()) return;
         _open = !_open;
         SyncTabs();
         if (_open) RequestPaint();
@@ -291,57 +317,25 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         Layout();
     }
 
-    private void SampleDock()
-    {
-        if (_toggle is null) return;
-        bool invite = _source is not null && EasyTierSteamInvites.CanInvite;
-        if (_invite.Visible != invite) _invite.Visible = invite;
-        string? hostSummary = null;
-        string title = "网络 · F9";
-        string hint = "展开或收起网络面板";
-        if (_source is not null)
-        {
-            var service = EasyTierSession.GetHudGameService();
-            switch (service)
-            {
-                case NetClientGameService client when client.IsConnected:
-                    var guest = SampleGame(client, client.HostNetId);
-                    EasyTierDiagnostics.ObserveGameQuality(_source, 1, guest.Rtt, guest.Loss);
-                    title = EasyTierHudText.DockQuality(false, 1, guest.Rtt, guest.Loss) + "  ·  F9";
-                    hint = "到房主的游戏心跳往返时间和丢包估计";
-                    break;
-                case NetHostGameService host when host.IsConnected:
-                    int online = 0;
-                    double? worst = null, worstLoss = null;
-                    foreach (var peer in host.ConnectedPeers)
-                    {
-                        if (!peer.readyForBroadcasting) continue;
-                        online++;
-                        var sample = SampleGame(host, peer.peerId);
-                        if (sample.Rtt is double rtt && (worst is null || rtt > worst.Value)) worst = rtt;
-                        if (sample.Loss is double loss && (worstLoss is null || loss > worstLoss.Value)) worstLoss = loss;
-                    }
-                    EasyTierDiagnostics.ObserveGameQuality(_source, online, worst, worstLoss);
-                    title = EasyTierHudText.DockQuality(true, online, worst, null) + "  ·  F9";
-                    hostSummary = EasyTierHudText.HostSummary(online, worst, worstLoss);
-                    hint = "房主与已连接玩家之间的最高可用游戏 RTT";
-                    break;
-                default:
-                    EasyTierDiagnostics.ObserveGameQuality(_source, 0, null, null);
-                    hint = "展开或收起网络面板";
-                    break;
-            }
-        }
-        (_buttonTitle, _buttonHint, _hostSummary) = (title, hint, hostSummary);
-    }
+    private EasyTierGameQuality? GameQuality => EasyTierGameQuality.Current is { } frame
+        && ReferenceEquals(frame.Endpoint, _source) ? frame : null;
 
-    private void PaintDock()
+    private void PaintDock(EasyTierGameQuality? frame)
     {
-        if (_buttonTitle is { } title && _toggle.Text != title) _toggle.Text = title;
-        if (_buttonHint is { } hint && _toggle.TooltipText != hint) _toggle.TooltipText = hint;
-        bool show = _hostSummary is not null;
+        string title = "网络 · F9", hint = "展开或收起网络面板";
+        string? hostSummary = null;
+        if (frame is { } game)
+        {
+            int online = game.Peers.Count;
+            title = EasyTierHudText.DockQuality(game.Host, online, game.WorstRtt, game.WorstLoss) + "  ·  F9";
+            if (game.Host) hostSummary = EasyTierHudText.HostSummary(online, game.WorstRtt, game.WorstLoss);
+            hint = game.Host ? "房主与已连接玩家之间的最高可用游戏 RTT" : "到房主的游戏心跳往返时间和丢包估计";
+        }
+        if (_toggle.Text != title) _toggle.Text = title;
+        if (_toggle.TooltipText != hint) _toggle.TooltipText = hint;
+        bool show = hostSummary is not null;
         if (_hostQuality.Visible != show) _hostQuality.Visible = show;
-        if (show && _hostQuality.Text != _hostSummary) _hostQuality.Text = _hostSummary;
+        if (show && _hostQuality.Text != hostSummary) _hostQuality.Text = hostSummary!;
     }
 
     private void Layout()
@@ -466,25 +460,31 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         if (tab == 1) _detailGrid = null;
     }
 
+    private bool LinkSampleOld => _stale || _snapshotAt is long taken &&
+        System.Environment.TickCount64 - taken >= 2 * EasyTierHudPollCadence.RefreshMs;
+
     private void Render()
     {
         string status = _snapshot is null
             ? (_stale ? "暂时读不到本机 EasyTier 数据，正在重试" : "正在读取本机 EasyTier 数据…")
-            : (_stale ? "采集暂不可用 · 显示上次记录" : DescribeNodes(_snapshot, _source));
-        bool useGameCompact = _tab == 2 && _snapshot is null && EasyTierSession.GetHudGameService() is { IsConnected: true };
+            : (_stale ? "线路采集暂不可用 · 显示上次线路记录"
+                : LinkSampleOld ? "线路正在刷新 · 显示上次线路记录" : DescribeNodes(_snapshot, _source));
+        var frame = GameQuality;
+        bool useGameCompact = _tab == 2 && frame is not null && (frame.Host || _snapshot is null);
         if (_stale && _readFailureHint is { } reason) status += $" · {reason}";
         if (useGameCompact) status += " · 下方显示游戏实测";
         if (_status.Text != status) _status.Text = status;
         string footer = _tab switch
         {
-            0 => "拖动平移 · 滚轮缩放 · 适应重置。实线＝直连，虚线＝已知下一跳。 " + Notes,
+            0 => "拖动平移 · 滚轮缩放 · 适应重置。实线＝直连，虚线＝下一跳；连线数字为链路 RTT。— 表示未上报。",
             1 => Notes + " 路径仅展示可识别的节点，多于两跳时可能省略。",
-            _ => "优先显示游戏实测 RTT，其次是直连 RTT；未测量显示 —。"
+            _ => useGameCompact ? "与成员列表使用同一组游戏心跳 RTT。"
+                : "游戏心跳与直连链路分别标注，未测量显示 —。"
         };
         if (_footer.Text != footer) _footer.Text = footer;
         if (useGameCompact)
         {
-            PaintGameCompact();
+            PaintGameCompact(frame!);
             return;
         }
         if (_snapshot is not { Peers.Count: > 0 } snapshot)
@@ -543,9 +543,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             CompactRow("玩家", "延迟", header: true);
             foreach (var peer in shown.Peers.Where(p => !p.Public))
             {
-                var delay = CompactRow(Nickname(peer), Latency(peer));
+                var delay = CompactRow(Nickname(peer), CompactLatency(peer));
                 uint id = peer.Id;
-                _metricRefresh[2].Add(peers => UpdateText(delay, Latency(peers[id])));
+                _metricRefresh[2].Add(peers => UpdateText(delay, CompactLatency(peers[id])));
             }
         }
         Callable.From(() =>
@@ -558,21 +558,13 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private readonly List<Label> _gameCompactDelays = [];
 
-    private void PaintGameCompact()
+    private void PaintGameCompact(EasyTierGameQuality frame)
     {
-        if (EasyTierSession.GetHudGameService() is not { IsConnected: true } service) return;
         var rows = new List<(ulong Id, string Name, string Delay)> { (0, LanPlayerProfileSync.ResolveLocalName(), "本机") };
-        IEnumerable<ulong> players = service switch
+        foreach (var (id, quality) in frame.Peers)
         {
-            NetClientGameService client when client.HostNetId != 0 => [client.HostNetId],
-            NetHostGameService host => host.ConnectedPeers.Where(p => p.readyForBroadcasting).Select(p => p.peerId),
-            _ => []
-        };
-        foreach (ulong id in players)
-        {
-            string name = LanPlayerProfileRegistry.GetKnownName(id) ?? (service is NetClientGameService
-                ? "房主" : $"玩家 {rows.Count}");
-            rows.Add((id, name, SampleGame(service, id).Delay()));
+            string name = LanPlayerProfileRegistry.GetKnownName(id) ?? (!frame.Host ? "房主" : $"玩家 {rows.Count}");
+            rows.Add((id, name, quality.Delay()));
         }
         string signature = "native-compact\n" + string.Join("\n", rows.Select(x => $"{x.Id}|{x.Name}"));
         if (_layouts[2] != signature)
@@ -604,46 +596,54 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         return fallback.Length != 0 ? fallback : peer.Name;
     }
 
-    internal readonly record struct Quality(double? Rtt, double? Loss, bool Game)
+    internal readonly record struct Quality(double? Rtt, double? Loss, bool Game, bool StaleLink = false)
     {
-        internal string Delay(bool local = false) => EasyTierHudText.Latency(local, Rtt, null);
+        internal string Delay(bool local = false) => Game && !local
+            ? EasyTierHudText.GameDelay(Rtt) : EasyTierHudText.Latency(local, Rtt, null);
         internal string Drop => EasyTierHudText.Loss(Loss);
+        internal string Source => Game ? "游戏心跳" : !Known ? "" : StaleLink ? "上次直连链路" : "直连链路";
+        internal string Detail => Delay() + "  ·  丢包 " + Drop;
+        internal string Card => Delay() + " / " + Drop
+            + (Game ? "  ·  游戏" : !Known ? "" : StaleLink ? "  ·  上次链路" : "  ·  链路");
         internal bool Known => Rtt is not null || Loss is not null;
         internal Color Color => !Known ? Muted : Rtt is > 160 || Loss is > 0.06 ? new("#ff908a")
             : Rtt is > 90 || Loss is > 0.02 ? Amber : Teal;
     }
 
-    internal static Quality SampleGame(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service, ulong id)
+    internal static Quality SampleGame(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service, ulong id, long now)
     {
         try
         {
             var sample = service.GetStatsForPeer(id);
-            if (sample is not null)
+            // Heartbeat receive timestamps use Godot's monotonic clock, as in recovery.
+            if (sample?.LastReceivedTime is ulong when && when <= (ulong)now &&
+                now - (long)when < EasyTierRunRecoveryState.HeartbeatSilenceMs)
             {
                 double? rtt = EasyTierHudText.ValidDelay(sample.PingMsec) ? sample.PingMsec : null;
-                // The game stores a ratio. Its initial 0 is not a measurement until a reply arrives.
-                double? loss = sample.LastReceivedTime.HasValue && EasyTierHudText.ValidLoss(sample.PacketLoss)
-                    ? sample.PacketLoss : null;
+                double? loss = EasyTierHudText.ValidLoss(sample.PacketLoss) ? sample.PacketLoss : null;
                 return new Quality(rtt, loss, true);
             }
         }
         catch (InvalidOperationException) { }
         catch (KeyNotFoundException) { }
-        return default;
+        return new(null, null, true);
     }
 
-    private static Quality QualityForPeer(EasyTierHudPeer peer)
+    private Quality QualityForPeer(EasyTierHudPeer peer)
     {
-        if (!peer.Local && peer.GameId != 0 && EasyTierSession.GetHudGameService() is { IsConnected: true } service
-            && (service is NetHostGameService || (service is NetClientGameService client && client.HostNetId == peer.GameId)))
-        {
-            var game = SampleGame(service, peer.GameId);
-            if (game.Known) return game;
-        }
-        return new Quality(peer.LinkMs, peer.LinkLoss, false);
+        if (!peer.Local && !peer.Public && peer.GameId != 0 && GameQuality is { } frame &&
+            (frame.Host || frame.Service is NetClientGameService client && client.HostNetId == peer.GameId))
+            // A missing native heartbeat isn't interchangeable with a direct EasyTier link sample.
+            return frame.For(peer.GameId);
+        return new Quality(peer.LinkMs, peer.LinkLoss, false, StaleLink: LinkSampleOld);
     }
 
-    private static string Latency(EasyTierHudPeer peer) => QualityForPeer(peer).Delay(peer.Local);
+    private string CompactLatency(EasyTierHudPeer peer)
+    {
+        var quality = QualityForPeer(peer);
+        string source = quality.Source;
+        return quality.Delay(peer.Local) + (peer.Local || source.Length == 0 ? "" : "  ·  " + source);
+    }
 
     private Label CompactRow(string id, string delay, bool header = false)
     {
@@ -683,11 +683,11 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             var quality = new HBoxContainer();
             quality.AddThemeConstantOverride("separation", 8);
-            PanelContainer pill = Pill(q.Delay() + "  ·  丢包 " + q.Drop, q.Color, fixedWidth: false, borderTint: true);
+            PanelContainer pill = Pill(q.Detail, q.Color, fixedWidth: false, borderTint: true);
             var pillStyle = (StyleBoxFlat)pill.GetThemeStylebox("panel");
             var value = pill.GetChild<Label>(0);
             quality.AddChild(pill);
-            var kind = Text(q.Known ? q.Game ? "游戏心跳" : "直连链路" : "", 13, Muted);
+            var kind = Text(q.Source, 13, Muted);
             kind.VerticalAlignment = VerticalAlignment.Center;
             quality.AddChild(kind);
             stack.AddChild(quality);
@@ -696,8 +696,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _metricRefresh[1].Add(peers =>
             {
                 var next = QualityForPeer(peers[id]);
-                UpdateText(value, next.Delay() + "  ·  丢包 " + next.Drop);
-                UpdateText(kind, next.Known ? next.Game ? "游戏心跳" : "直连链路" : "");
+                UpdateText(value, next.Detail);
+                UpdateText(kind, next.Source);
                 if (lastColor != next.Color)
                 {
                     lastColor = next.Color;
@@ -814,7 +814,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
 internal sealed partial class EasyTierTopologyView : Control
 {
-    private const float CardWidth = 240, CardHeight = 158, Gap = 73, RowGap = 22, Left = 17;
+    private const float CardWidth = 240, CardHeight = 158, Gap = 73, SubColGap = 24, RowGap = 22, Left = 17;
+    private const int MaxPerColumn = 5;
     private const int Header = 50;
     private static readonly Color Blue = EasyTierOverlayStyle.Blue, Violet = EasyTierOverlayStyle.Violet, Mint = EasyTierOverlayStyle.Leaf;
     private static readonly Color SolidTrail = new("#c5a16a"), RelayTrail = new("#ab8aaf");
@@ -852,14 +853,47 @@ internal sealed partial class EasyTierTopologyView : Control
         _local = _snapshot.Peers.FirstOrDefault(p => p.Local);
         var first = _snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
         var farther = _snapshot.Peers.Where(p => !p.Local && p.Hops != 1).ToArray();
-        int rows = Math.Max(1, Math.Max(first.Length, farther.Length));
+        int firstCols = first.Length == 0 ? 0 : (first.Length + MaxPerColumn - 1) / MaxPerColumn;
+        int firstRows = firstCols == 0 ? 0 : (first.Length + firstCols - 1) / firstCols;
+        int fartherCols = farther.Length == 0 ? 0 : (farther.Length + MaxPerColumn - 1) / MaxPerColumn;
+        int fartherRows = fartherCols == 0 ? 0 : (farther.Length + fartherCols - 1) / fartherCols;
+        int rows = Math.Max(1, Math.Max(firstRows, fartherRows));
         float height = Header + rows * CardHeight + (rows - 1) * RowGap;
         float y = Header + MathF.Round((height - Header - CardHeight) / 2);
-        if (_local is not null) Place(_local, 0, y);
-        for (int i = 0; i < first.Length; i++) Place(first[i], 1, Header + i * (CardHeight + RowGap));
-        for (int i = 0; i < farther.Length; i++) Place(farther[i], 2, Header + i * (CardHeight + RowGap));
-        CustomMinimumSize = new Vector2(Left * 2 + CardWidth * (farther.Length > 0 ? 3 : 2)
-            + Gap * (farther.Length > 0 ? 2 : 1), Math.Max(250, height + 18));
+        if (_local is not null) PlaceAt(_local, Left, y);
+
+        float firstStartX = Left + CardWidth + Gap;
+        for (int i = 0; i < first.Length; i++)
+        {
+            int subCol = i / firstRows;
+            int row = i % firstRows;
+            PlaceAt(first[i], firstStartX + subCol * (CardWidth + SubColGap), Header + row * (CardHeight + RowGap));
+        }
+
+        // Sort multi-hop peers by their parent next-hop Y to minimize edge crossings.
+        if (farther.Length > 1)
+        {
+            Array.Sort(farther, (a, b) =>
+            {
+                float ay = _nodes.TryGetValue(a.NextHop, out Rect2 ar) ? ar.GetCenter().Y : float.MaxValue;
+                float by = _nodes.TryGetValue(b.NextHop, out Rect2 br) ? br.GetCenter().Y : float.MaxValue;
+                int cmp = ay.CompareTo(by);
+                return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
+            });
+        }
+        float fartherStartX = firstCols > 0
+            ? firstStartX + firstCols * CardWidth + (firstCols - 1) * SubColGap + Gap
+            : firstStartX;
+        for (int i = 0; i < farther.Length; i++)
+        {
+            int subCol = i / fartherRows;
+            int row = i % fartherRows;
+            PlaceAt(farther[i], fartherStartX + subCol * (CardWidth + SubColGap), Header + row * (CardHeight + RowGap));
+        }
+
+        float contentRight = _nodes.Count > 0 ? _nodes.Values.Max(r => r.End.X) : Left + CardWidth;
+        float width = Math.Max(Left * 2 + CardWidth * 2 + Gap, contentRight + Left);
+        CustomMinimumSize = new Vector2(width, Math.Max(250, height + 18));
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
         PlaceLabel(new Rect2(Left, 12, 132, 25), $"● 本机 {(_local is null ? 0 : 1)}", 15, Blue);
         PlaceLabel(new Rect2(Left + 142, 12, 155, 25), $"● 中继 {_snapshot.Peers.Count(p => p.Public)}", 15, Violet);
@@ -901,7 +935,7 @@ internal sealed partial class EasyTierTopologyView : Control
             else
             {
                 var qualityLabel = PlaceLabel(new Rect2(x, y0 + 66, CardWidth - 24, 22),
-                    q.Delay() + "  ·  丢包 " + q.Drop, 16, q.Color);
+                    q.Card, 16, q.Color);
                 if (!peer.Public && peer.Name != _nickname!(peer))
                     PlaceLabel(new Rect2(x, y0 + 89, CardWidth - 24, 20), "主机  " + peer.Name, 14, EasyTierOverlayStyle.Muted);
                 var sent = PlaceLabel(new Rect2(x, y0 + 111, CardWidth - 24, 20), "↑ " + peer.Sent, 14, EasyTierOverlayStyle.Ink);
@@ -912,7 +946,7 @@ internal sealed partial class EasyTierTopologyView : Control
                 {
                     var current = peers[id];
                     var next = _quality!(current);
-                    EasyTierNetworkHud.UpdateText(qualityLabel, next.Delay() + "  ·  丢包 " + next.Drop);
+                    EasyTierNetworkHud.UpdateText(qualityLabel, next.Card);
                     EasyTierNetworkHud.UpdateText(sent, "↑ " + current.Sent);
                     EasyTierNetworkHud.UpdateText(received, "↓ " + current.Received);
                     if (last != next.Color)
@@ -926,8 +960,8 @@ internal sealed partial class EasyTierTopologyView : Control
         QueueRedraw();
     }
 
-    private void Place(EasyTierHudPeer peer, int col, float y) =>
-        _nodes[peer.Id] = new Rect2(Left + col * (CardWidth + Gap), y, CardWidth, CardHeight);
+    private void PlaceAt(EasyTierHudPeer peer, float x, float y) =>
+        _nodes[peer.Id] = new Rect2(x, y, CardWidth, CardHeight);
 
     private Label PlaceLabel(Rect2 box, string text, int size, Color color, bool centered = false)
     {
