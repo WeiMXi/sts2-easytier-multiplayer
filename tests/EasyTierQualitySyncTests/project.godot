@@ -1,0 +1,12 @@
+config_version=5
+[application]
+config/name="STS2 Diagnostic Probe"
+run/main_scene="res://Probe.tscn"
+[dotnet]
+project/assembly_name="Probe"
+[display]
+window/size/viewport_width=1440
+window/size/viewport_height=860
+[rendering]
+renderer/rendering_method="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.09, 0.065, 0.06, 1)

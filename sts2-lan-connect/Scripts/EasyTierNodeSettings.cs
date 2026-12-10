@@ -1,11 +1,22 @@
+using System.Diagnostics;
 using System.IO;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Godot;
 
 namespace Sts2LanConnect.Scripts;
 
 internal static class EasyTierNodeSettings
 {
+    private enum ProbeKind { Skipped, Tcp, Tls, TlsFailed, Failed }
+
+    private static readonly Color GoodInk = EasyTierOverlayStyle.Leaf;
+    private static readonly Color WarnInk = new("#ffc67c");
+    private static readonly Color BadInk = new("#ff908a");
+    private static readonly Color MutedInk = EasyTierOverlayStyle.Muted;
     private static Control? _open;
 
     internal static void Show(bool forRemotePlay = false)
@@ -24,6 +35,13 @@ internal static class EasyTierNodeSettings
 
         var enabled = selection.Enabled.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
         var custom = selection.Custom.ToList();
+        var probeResults = new Dictionary<string, (string Text, Color Color)>(StringComparer.Ordinal);
+        var probeLabels = new Dictionary<string, Label>(StringComparer.Ordinal);
+        object probeGate = new();
+        CancellationTokenSource? probeCts = null;
+        int probeRunId = 0;
+        bool probeClosed = false;
+
         // Embedded in the game's viewport; the footer never participates in
         // the scrolling content or in native window/dialog minimum sizing.
         var layer = new CanvasLayer { Layer = 125 };
@@ -87,6 +105,7 @@ internal static class EasyTierNodeSettings
         rows.AddThemeConstantOverride("separation", 5);
 
         var editor = new HBoxContainer();
+        editor.AddThemeConstantOverride("separation", 6);
         var input = new LineEdit
         {
             PlaceholderText = "输入自定义地址，例如 tcp://127.0.0.1:11010",
@@ -94,14 +113,26 @@ internal static class EasyTierNodeSettings
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
         var add = new Button { Text = "添加节点" };
+        var probe = new Button
+        {
+            Text = "测试连通性",
+            TooltipText = "仅测试已勾选节点：tcp/ws 仅测 TCP 端口连通，wss/https 额外验证 TLS 握手（不含 EasyTier 协议；udp/txt 跳过）"
+        };
         var reset = new Button { Text = "恢复默认勾选" };
         var clear = new Button { Text = "取消全部勾选" };
+        var exportBtn = new Button { Text = "复制已选", TooltipText = "把当前勾选的节点地址复制到剪贴板，方便发给队友保持一致" };
+        var importBtn = new Button { Text = "粘贴导入", TooltipText = "从剪贴板批量导入并勾选节点地址（每行一个）" };
         editor.AddChild(input);
         editor.AddChild(add);
         root.AddChild(editor);
-        var presets = new HBoxContainer();
+        var presets = new HFlowContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        presets.AddThemeConstantOverride("h_separation", 6);
+        presets.AddThemeConstantOverride("v_separation", 6);
+        presets.AddChild(probe);
         presets.AddChild(reset);
         presets.AddChild(clear);
+        presets.AddChild(exportBtn);
+        presets.AddChild(importBtn);
         root.AddChild(presets);
         root.AddChild(rows);
 
@@ -140,6 +171,7 @@ internal static class EasyTierNodeSettings
 
         void RefreshRows()
         {
+            probeLabels.Clear();
             foreach (Node child in rows.GetChildren())
             {
                 rows.RemoveChild(child);
@@ -150,6 +182,7 @@ internal static class EasyTierNodeSettings
             {
                 string key = EasyTierPeerCatalog.Key(endpoint);
                 var row = new HBoxContainer();
+                row.AddThemeConstantOverride("separation", 6);
                 var toggle = new CheckBox
                 {
                     Text = endpoint,
@@ -160,8 +193,21 @@ internal static class EasyTierNodeSettings
                 };
                 toggle.Toggled += selected =>
                 {
-                    if (selected) enabled.Add(key);
-                    else enabled.Remove(key);
+                    if (selected)
+                    {
+                        if (!enabled.Contains(key) && enabled.Count >= EasyTierPeerCatalog.MaxEnabled)
+                        {
+                            toggle.SetPressedNoSignal(false);
+                            Status($"最多同时启用 {EasyTierPeerCatalog.MaxEnabled} 个节点，请先取消其他勾选。");
+                            return;
+                        }
+                        enabled.Add(key);
+                    }
+                    else
+                    {
+                        enabled.Remove(key);
+                    }
+                    InvalidateProbeResults();
                     Status();
                 };
                 row.AddChild(toggle);
@@ -173,6 +219,24 @@ internal static class EasyTierNodeSettings
                     TooltipText = label,
                     HorizontalAlignment = HorizontalAlignment.Right
                 });
+                var probeLabel = new Label
+                {
+                    CustomMinimumSize = new Vector2(88, 0),
+                    HorizontalAlignment = HorizontalAlignment.Right
+                };
+                probeLabel.AddThemeFontSizeOverride("font_size", 15);
+                if (probeResults.TryGetValue(key, out var cached))
+                {
+                    probeLabel.Text = cached.Text;
+                    probeLabel.AddThemeColorOverride("font_color", cached.Color);
+                }
+                else
+                {
+                    probeLabel.Text = "";
+                    probeLabel.AddThemeColorOverride("font_color", MutedInk);
+                }
+                probeLabels[key] = probeLabel;
+                row.AddChild(probeLabel);
                 if (!builtIn)
                 {
                     var remove = new Button { Text = "移除" };
@@ -180,6 +244,7 @@ internal static class EasyTierNodeSettings
                     {
                         custom.Remove(endpoint);
                         enabled.Remove(key);
+                        InvalidateProbeResults();
                         RefreshRows();
                         Status();
                         input.GrabFocus();
@@ -223,22 +288,216 @@ internal static class EasyTierNodeSettings
                 if (GodotObject.IsInstanceValid(scroll)) scroll.EnsureControlVisible(rows);
             }).CallDeferred();
             input.Clear();
+            InvalidateProbeResults();
             input.GrabFocus();
             Status(atLimit ? "该节点未启用；可取消其他节点再勾选。" : known ? "已勾选该节点。" : "已添加，保存后生效。");
         }
+
+        // Synchronize Cancel and Dispose on probeGate so a finished or cancelled
+        // CTS is detached before Dispose and Cancel never runs on a disposed CTS.
+        void CancelActiveProbe(bool closing = false)
+        {
+            lock (probeGate)
+            {
+                if (closing) probeClosed = true;
+                Interlocked.Increment(ref probeRunId);
+                if (probeCts is { } active)
+                {
+                    probeCts = null;
+                    active.Cancel();
+                }
+            }
+        }
+
+        string[] SelectedEndpoints() =>
+            EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
+                .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint)))
+                .DistinctBy(EasyTierPeerCatalog.Key)
+                .ToArray();
+
+        void InvalidateProbeResults()
+        {
+            CancelActiveProbe();
+            probe.Disabled = false;
+            probeResults.Clear();
+            foreach (var lbl in probeLabels.Values)
+            {
+                if (GodotObject.IsInstanceValid(lbl)) lbl.Text = "";
+            }
+        }
+
+        void StartProbe()
+        {
+            var targets = SelectedEndpoints()
+                .Select(ep => (Endpoint: ep, Key: EasyTierPeerCatalog.Key(ep)))
+                .ToArray();
+            if (targets.Length == 0)
+            {
+                Status("没有已勾选的节点可测试。");
+                return;
+            }
+
+            var cts = new CancellationTokenSource();
+            CancellationToken token = cts.Token;
+            int runId;
+            lock (probeGate)
+            {
+                if (probeClosed)
+                {
+                    cts.Dispose();
+                    return;
+                }
+                if (probeCts is { } prev)
+                {
+                    probeCts = null;
+                    prev.Cancel();
+                }
+                probeCts = cts;
+                runId = Interlocked.Increment(ref probeRunId);
+            }
+
+            probe.Disabled = true;
+            foreach (var t in targets)
+            {
+                probeResults[t.Key] = ("测试中", MutedInk);
+                if (probeLabels.TryGetValue(t.Key, out var lbl) && GodotObject.IsInstanceValid(lbl))
+                {
+                    lbl.Text = "测试中";
+                    lbl.AddThemeColorOverride("font_color", MutedInk);
+                }
+            }
+            Status($"正在测试 {targets.Length} 个节点（TCP 端口 / TLS 握手）…");
+
+            _ = Task.Run(async () =>
+            {
+                int tcpOk = 0, tlsOk = 0, tlsFail = 0;
+                try
+                {
+                    using var limiter = new SemaphoreSlim(6);
+                    var tasks = targets.Select(async item =>
+                    {
+                        await limiter.WaitAsync(token).ConfigureAwait(false);
+                        try
+                        {
+                            var (text, color, kind) = await ProbeEndpointAsync(item.Endpoint, token).ConfigureAwait(false);
+                            switch (kind)
+                            {
+                                case ProbeKind.Tcp: Interlocked.Increment(ref tcpOk); break;
+                                case ProbeKind.Tls: Interlocked.Increment(ref tlsOk); break;
+                                case ProbeKind.TlsFailed: Interlocked.Increment(ref tlsFail); break;
+                            }
+                            Callable.From(() =>
+                            {
+                                if (runId != Volatile.Read(ref probeRunId) || token.IsCancellationRequested
+                                    || !GodotObject.IsInstanceValid(layer)) return;
+                                probeResults[item.Key] = (text, color);
+                                if (probeLabels.TryGetValue(item.Key, out var lbl) && GodotObject.IsInstanceValid(lbl))
+                                {
+                                    lbl.Text = text;
+                                    lbl.AddThemeColorOverride("font_color", color);
+                                }
+                            }).CallDeferred();
+                        }
+                        finally { limiter.Release(); }
+                    }).ToArray();
+
+                    await Task.WhenAll(tasks).ConfigureAwait(false);
+
+                    Callable.From(() =>
+                    {
+                        if (runId != Volatile.Read(ref probeRunId) || token.IsCancellationRequested
+                            || !GodotObject.IsInstanceValid(layer)) return;
+                        if (GodotObject.IsInstanceValid(probe)) probe.Disabled = false;
+                        Status($"测试完成：{tcpOk} 个 TCP 端口可达，{tlsOk} 个 TLS 握手成功"
+                            + (tlsFail > 0 ? $"，{tlsFail} 个仅 TCP 通但 TLS 失败" : "") + "（仅供参考）。");
+                    }).CallDeferred();
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception)
+                {
+                    Callable.From(() =>
+                    {
+                        if (runId != Volatile.Read(ref probeRunId) || token.IsCancellationRequested
+                            || !GodotObject.IsInstanceValid(layer)) return;
+                        if (GodotObject.IsInstanceValid(probe)) probe.Disabled = false;
+                        Status("连通性测试中断，请重试。");
+                    }).CallDeferred();
+                }
+                finally
+                {
+                    lock (probeGate)
+                    {
+                        if (ReferenceEquals(probeCts, cts))
+                            probeCts = null;
+                        cts.Dispose();
+                    }
+                }
+            });
+        }
+
         add.Pressed += AddCustom;
         input.TextSubmitted += _ => AddCustom();
+        probe.Pressed += StartProbe;
         reset.Pressed += () =>
         {
             enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
+            InvalidateProbeResults();
             RefreshRows();
             Status("已恢复默认勾选。点击保存后生效；自定义节点仍保留。");
         };
         clear.Pressed += () =>
         {
             enabled.Clear();
+            InvalidateProbeResults();
             RefreshRows();
             Status("保存后不使用任何 EasyTier 节点，局域网直连仍可用。");
+        };
+        exportBtn.Pressed += () =>
+        {
+            string[] selected = SelectedEndpoints();
+            if (selected.Length == 0)
+            {
+                Status("当前没有已勾选的节点可复制。");
+                return;
+            }
+            DisplayServer.ClipboardSet(string.Join("\n", selected));
+            Status($"已复制 {selected.Length} 个已勾选节点到剪贴板。");
+        };
+        importBtn.Pressed += () =>
+        {
+            string raw = DisplayServer.ClipboardGet() ?? "";
+            string[] lines = raw.Split(['\r', '\n', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            int added = 0, checkedCount = 0, invalid = 0;
+            foreach (string line in lines)
+            {
+                if (line.StartsWith('#')) continue;
+                if (!EasyTierPeerCatalog.TryEndpoint(line, out string endpoint)) { invalid++; continue; }
+                string key = EasyTierPeerCatalog.Key(endpoint);
+                bool known = EasyTierPeerCatalog.Public.Any(p => EasyTierPeerCatalog.Key(p.Endpoint) == key)
+                    || custom.Any(p => EasyTierPeerCatalog.Key(p) == key);
+                if (!known)
+                {
+                    if (custom.Count >= EasyTierPeerCatalog.MaxCustom) { invalid++; continue; }
+                    custom.Insert(0, endpoint);
+                    added++;
+                }
+                if (!enabled.Contains(key) && enabled.Count < EasyTierPeerCatalog.MaxEnabled)
+                {
+                    enabled.Add(key);
+                    checkedCount++;
+                }
+            }
+            if (added > 0 || checkedCount > 0)
+            {
+                InvalidateProbeResults();
+                RefreshRows();
+                if (added > 0) scroll.ScrollVertical = 0;
+                Status($"已导入 {added} 个新节点，勾选 {checkedCount} 个" + (invalid > 0 ? $"（跳过 {invalid} 项无效/超限）" : "") + "；保存后生效。");
+            }
+            else
+            {
+                Status(invalid > 0 ? $"剪贴板中未找到有效节点地址（跳过 {invalid} 项）。" : "剪贴板中的节点均已勾选或已达上限。");
+            }
         };
         save.Pressed += () =>
         {
@@ -255,6 +514,7 @@ internal static class EasyTierNodeSettings
             }
         };
         cancel.Pressed += layer.QueueFree;
+        layer.TreeExiting += () => CancelActiveProbe(closing: true);
         RefreshRows();
         Status(readFailed ? "无法读取原设置；当前未勾选任何节点。点击保存才会替换。" : null);
         void Fit()
@@ -268,5 +528,53 @@ internal static class EasyTierNodeSettings
         tree.Root.AddChild(layer);
         Fit();
         cancel.GrabFocus();
+    }
+
+    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeEndpointAsync(string endpoint, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? uri))
+            return ("无效", BadInk, ProbeKind.Failed);
+        if (uri.Scheme is "udp" or "txt")
+            return ("UDP/DNS", MutedInk, ProbeKind.Skipped);
+        if (uri.Scheme is not ("tcp" or "ws" or "wss" or "https"))
+            return ("不支持", MutedInk, ProbeKind.Skipped);
+
+        int port = uri.Port > 0 ? uri.Port : (uri.Scheme is "wss" or "https" ? 443 : 80);
+        bool useTls = uri.Scheme is "wss" or "https";
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(2500);
+        var sw = Stopwatch.StartNew();
+        bool tcpConnected = false;
+        try
+        {
+            string host = uri.IdnHost;
+            using var client = new TcpClient();
+            await client.ConnectAsync(host, port, timeout.Token).ConfigureAwait(false);
+            tcpConnected = true;
+            if (useTls)
+            {
+                using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = host
+                }, timeout.Token).ConfigureAwait(false);
+            }
+            sw.Stop();
+            long ms = Math.Max(1, sw.ElapsedMilliseconds);
+            Color color = ms <= 90 ? GoodInk : ms <= 180 ? WarnInk : BadInk;
+            return useTls ? ($"TLS {ms} ms", color, ProbeKind.Tls) : ($"TCP {ms} ms", color, ProbeKind.Tcp);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return tcpConnected ? ("TLS 失败", BadInk, ProbeKind.TlsFailed) : ("超时", BadInk, ProbeKind.Failed);
+        }
+        catch
+        {
+            return tcpConnected ? ("TLS 失败", BadInk, ProbeKind.TlsFailed) : ("不可达", BadInk, ProbeKind.Failed);
+        }
     }
 }

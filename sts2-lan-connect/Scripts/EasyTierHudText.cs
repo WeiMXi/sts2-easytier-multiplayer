@@ -30,21 +30,22 @@ internal static class EasyTierHudText
     internal static string RosterQuality(bool local, double? rtt, double? loss)
     {
         if (local) return "本机 · 房主";
-        string delay = !ValidDelay(rtt) ? "— ms"
+        return (ValidDelay(rtt) ? GameDelay(rtt) : "— ms") + " / " + (ValidLoss(loss) ? Loss(loss) : "—%");
+    }
+
+    internal static string GameDelay(double? rtt) => !ValidDelay(rtt) ? "—"
             : rtt is >= 1000 ? (rtt.Value / 1000).ToString("0.#", CultureInfo.InvariantCulture) + " s"
             : rtt is >= 100 ? rtt.Value.ToString("0", CultureInfo.InvariantCulture) + " ms"
             : Latency(false, rtt, null);
-        return delay + " / " + (ValidLoss(loss) ? Loss(loss) : "—%");
-    }
 
     internal static string HostSummary(int online, double? rtt, double? loss) =>
         online == 0 ? "房主网络质量 · 等待玩家" :
-            $"房主网络质量 · {online} 人连接 · 最高延迟 {Latency(false, rtt, null)} · 最高丢包 {Loss(loss)}";
+            $"房主网络质量 · {online} 人连接 · 最高延迟 {GameDelay(rtt)} · 最高丢包 {Loss(loss)}";
 
     internal static string DockQuality(bool host, int online, double? rtt, double? loss)
     {
         if (host && online == 0) return "等待玩家";
-        return host ? $"最高 {Latency(false, rtt, null)}" : $"房主 {Latency(false, rtt, null)}  ·  丢包 {Loss(loss)}";
+        return host ? $"最高 {GameDelay(rtt)}" : $"房主 {GameDelay(rtt)}  ·  丢包 {Loss(loss)}";
     }
 
     internal static string Latency(bool local, double? gameMs, double? linkMs)

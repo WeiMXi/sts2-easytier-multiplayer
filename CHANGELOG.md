@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.49
+- 房主的左侧队友标签与 F9 玩家行使用同一次游戏心跳采样，延迟和丢包每 4 秒刷新。没有新鲜数据时显示「—」，中继节点和连接链路的 EasyTier 读数单独显示。
+- 原版淡出、拉黑加载及淡入期间隐藏 F9 网络悬浮层，加载后恢复之前的状态；快速 SL 和加入进度仍照常显示。
+- EasyTier CLI 的概览和详细统计独立读取，单项超时或失败时尽量保留另一项可用数据。采纳 [PR #6](https://github.com/WeiMXi/sts2-easytier-multiplayer/pull/6) 中通过验证的部分。
+- 聊天收起时显示未读数，输入框按 Esc 可退出焦点；多人拓扑布局减少标签重叠。节点设置支持复制所勾选地址、批量导入及手动检查已勾选节点的端口／TLS；检查结果不代表游戏路线可用。采纳 [PR #7](https://github.com/WeiMXi/sts2-easytier-multiplayer/pull/7) 中通过验证的部分。感谢 @horseman314159。
+- EasyTier 版本、公共节点默认值、存档格式、续局席位绑定、联机协议与本地设置位置均不变。
+
 ## v0.1.48
 - Take selected improvements from PR #5 (thanks to horseman314159): build only the active expanded treasure layout and improve controller focus navigation; clearer network route and quality badges; reset topology zoom to 100%.
 - Reduce HUD text and traffic formatting allocations. Keep the v0.1.47 room, EasyTier defaults, save format, and player binding behavior unchanged.

@@ -9,7 +9,6 @@ namespace Sts2LanConnect.Scripts;
 // lays out rows; reserve only enough room for the marker, never resize its hitbox.
 internal sealed partial class EasyTierRunRosterQuality : PanelContainer
 {
-    private const long SampleIntervalMs = EasyTierNetworkHud.QualityRefreshMs;
     private const string BadgeName = "LanConnectRunQualityBadge";
     private const float GapBelowHealth = 2f;
     private const float BottomPadding = 2f;
@@ -17,9 +16,6 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
     private static Font? _font;
     private Label _label = null!;
     private Color _color = UnknownColor;
-    private NetHostGameService? _sampleHost;
-    private ulong _samplePeerId;
-    private long _nextSampleAt;
     private float? _reservedRowHeight;
     private float _rowHeightBeforeReservation;
 
@@ -28,7 +24,7 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
         if (!row.IsNodeReady() || !row.IsInsideTree()) return;
         var badge = row.GetNodeOrNull<EasyTierRunRosterQuality>(BadgeName);
         if (!row.IsVisibleInTree() || RunManager.Instance is not { IsInProgress: true, IsCleaningUp: false } run ||
-            EasyTierSession.GetHudGameService() is not NetHostGameService { IsConnected: true } host ||
+            EasyTierGameQuality.Current is not { Service: NetHostGameService { IsConnected: true } host } sample ||
             !ReferenceEquals(run.NetService, host) ||
             row.Player is not { } player || player.NetId == 0 || player.NetId == host.NetId ||
             // The root HealthBar stretches across the row. Its inner control is the
@@ -38,8 +34,6 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
         {
             if (badge is not null)
             {
-                badge._sampleHost = null;
-                badge._nextSampleAt = 0;
                 badge.ReleaseRowReservation(row);
                 badge.Hide();
             }
@@ -53,7 +47,7 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
             badge.Setup(row);
         }
 
-        badge.Sample(host, player.NetId);
+        badge.ApplyQuality(sample.For(player.NetId));
 
         // Anchor to the visible strip's lower-left edge in the row's local space.
         Vector2 barBottom = bar.GetGlobalTransform() * new Vector2(0, bar.Size.Y);
@@ -101,23 +95,8 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
             row.CustomMinimumSize = new Vector2(minimum.X, _rowHeightBeforeReservation);
     }
 
-    private void Sample(NetHostGameService host, ulong peerId)
+    private void ApplyQuality(EasyTierNetworkHud.Quality quality)
     {
-        long now = System.Environment.TickCount64;
-        if (ReferenceEquals(_sampleHost, host) && _samplePeerId == peerId && now < _nextSampleAt)
-            return;
-        _sampleHost = host;
-        _samplePeerId = peerId;
-        _nextSampleAt = now + SampleIntervalMs;
-
-        EasyTierNetworkHud.Quality quality = default;
-        foreach (var peer in host.ConnectedPeers)
-            if (peer.peerId == peerId && peer.readyForBroadcasting)
-            {
-                quality = EasyTierNetworkHud.SampleGame(host, peerId);
-                break;
-            }
-
         string text = EasyTierHudText.RosterQuality(false, quality.Rtt, quality.Loss);
         if (_label.Text != text)
         {

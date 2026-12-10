@@ -176,9 +176,16 @@ internal static class EasyTierHudReader
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         try
         {
-            Task<string> output = ReadLimited(child.StandardOutput, timeout.Token);
+            Task<string> output = ReadLimited(child.StandardOutput, timeout);
             Task drain = child.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-            await Task.WhenAll(output, drain, child.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+            try
+            {
+                await Task.WhenAll(output, drain, child.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+            }
+            catch when (output.IsFaulted && output.Exception?.GetBaseException() is QueryException q)
+            {
+                throw q;
+            }
             if (child.ExitCode != 0) throw new QueryException(EasyTierHudIssue.RpcFailed);
             return await output.ConfigureAwait(false);
         }
@@ -190,14 +197,18 @@ internal static class EasyTierHudReader
         }
     }
 
-    private static async Task<string> ReadLimited(StreamReader reader, CancellationToken token)
+    private static async Task<string> ReadLimited(StreamReader reader, CancellationTokenSource timeout)
     {
         var buffer = new char[8192];
         var text = new StringBuilder();
         int n;
-        while ((n = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
+        while ((n = await reader.ReadAsync(buffer.AsMemory(), timeout.Token).ConfigureAwait(false)) > 0)
         {
-            if (text.Length + n > MaxJson) throw new QueryException(EasyTierHudIssue.OutputTooLarge);
+            if (text.Length + n > MaxJson)
+            {
+                timeout.Cancel();
+                throw new QueryException(EasyTierHudIssue.OutputTooLarge);
+            }
             text.Append(buffer, 0, n);
         }
         return text.ToString();
