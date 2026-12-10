@@ -18,6 +18,8 @@ internal static class LanCombatLog
     private const int MaxEntries = 300;
     private static readonly Queue<string> Entries = new(MaxEntries);
     private static readonly Dictionary<Creature, Action<int, int>> HpListeners = new();
+    private static readonly HashSet<Creature> CurrentCreatures = new();
+    private static readonly List<Creature> StaleCreatures = new();
     private static INetGameService? _service;
     private static RunState? _run;
     private static CombatManager? _manager;
@@ -33,13 +35,21 @@ internal static class LanCombatLog
     public static void Tick()
     {
         RunManager runManager = RunManager.Instance;
+        if (_service == null && (!runManager.IsInProgress || runManager.IsCleaningUp))
+        {
+            return;
+        }
+
         INetGameService? service = runManager.NetService;
         RunState? run = runManager.IsInProgress && !runManager.IsCleaningUp
             ? runManager.DebugOnlyGetState()
             : null;
         if (run == null || service is not (NetHostGameService or NetClientGameService) || !service.IsConnected)
         {
-            Reset();
+            if (_service != null || _run != null || _history != null || _manager != null || HpListeners.Count > 0 || Entries.Count > 0)
+            {
+                Reset();
+            }
             return;
         }
 
@@ -108,15 +118,32 @@ internal static class LanCombatLog
 
         // Keep subscriptions to the creatures still present, including newly summoned ones.
         IReadOnlyList<Creature> creatures = combat.Creatures;
-        foreach (Creature creature in HpListeners.Keys.Where(creature => !creatures.Contains(creature)).ToArray())
-        {
-            creature.CurrentHpChanged -= HpListeners[creature];
-            creature.Died -= OnCreatureDied;
-            HpListeners.Remove(creature);
-        }
+        CurrentCreatures.Clear();
+        for (int i = 0; i < creatures.Count; i++)
+            CurrentCreatures.Add(creatures[i]);
 
-        foreach (Creature creature in creatures)
+        if (HpListeners.Count > 0)
         {
+            StaleCreatures.Clear();
+            foreach (Creature creature in HpListeners.Keys)
+            {
+                if (!CurrentCreatures.Contains(creature))
+                    StaleCreatures.Add(creature);
+            }
+            for (int i = 0; i < StaleCreatures.Count; i++)
+            {
+                Creature creature = StaleCreatures[i];
+                creature.CurrentHpChanged -= HpListeners[creature];
+                creature.Died -= OnCreatureDied;
+                HpListeners.Remove(creature);
+            }
+            StaleCreatures.Clear();
+        }
+        CurrentCreatures.Clear();
+
+        for (int i = 0; i < creatures.Count; i++)
+        {
+            Creature creature = creatures[i];
             if (HpListeners.ContainsKey(creature))
                 continue;
 

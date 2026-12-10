@@ -45,7 +45,10 @@ static void Run(Assembly mod)
     var service = DispatchProxy.Create<INetGameService, NameFixtureService>();
     var fixture = (NameFixtureService)(object)service;
     using var process = Process.GetCurrentProcess();
+    FieldInfo? processWatchField = session.GetField("_processWatch", flags);
     session.GetField("_process", flags)!.SetValue(null, process);
+    if (processWatchField is not null)
+        processWatchField.SetValue(null, Activator.CreateInstance(processWatchField.FieldType, nonPublic: true));
     session.GetField("_hudEndpoint", flags)!.SetValue(null, endpoint);
     session.GetField("_hudService", flags)!.SetValue(null, service);
     try
@@ -65,6 +68,7 @@ static void Run(Assembly mod)
     {
         session.GetField("_hudService", flags)!.SetValue(null, null);
         session.GetField("_hudEndpoint", flags)!.SetValue(null, null);
+        processWatchField?.SetValue(null, null);
         session.GetField("_process", flags)!.SetValue(null, null);
     }
 }

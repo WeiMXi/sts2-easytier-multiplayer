@@ -36,6 +36,14 @@ namespace MegaCrit.Sts2.Core.Platform.Steam
 }
 
 namespace MegaCrit.Sts2.Core.Multiplayer { }
+namespace MegaCrit.Sts2.Core.Runs
+{
+    public sealed class RunManager
+    {
+        public static RunManager? Instance { get; set; }
+        public bool IsInProgress { get; set; }
+    }
+}
 namespace MegaCrit.Sts2.Core.Platform { public enum PlatformType { Stub } }
 namespace MegaCrit.Sts2.Core.Multiplayer.Connection
 {

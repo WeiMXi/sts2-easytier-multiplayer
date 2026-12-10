@@ -209,6 +209,10 @@ Check(EasyTierDiagnostics.ClassifyCore("get_redirected_url: https://example.inva
     == "core.https.discovery", "HTTPS discovery logged as a category, not a URL");
 Check(EasyTierDiagnostics.ClassifyCore("get txt record: " + sensitive) == "core.txt.answer", "TXT phase classified");
 Check(EasyTierDiagnostics.ClassifyCore("srv_lookup response: " + sensitive) == "core.srv.answer", "SRV phase classified");
+Check(EasyTierDiagnostics.ClassifyCore("thread 'tokio-runtime-worker' panicked at " + sensitive) == "core.panic",
+    "core panic classified separately from generic warnings");
+Check(EasyTierDiagnostics.ClassifyCore("2026-12-08 WARN " + sensitive) == "core.warning_or_error",
+    "core warnings keep warning classification");
 Check(EasyTierDiagnostics.ClassifyNative("ENetHost", "Acknowledging handshake for peer with ID " + sensitive)
     == "game.enet.host_ack_attempt", "native host ACK classified");
 Check(EasyTierDiagnostics.ClassifyNative("UnrelatedMod", "Sending handshake with net ID " + sensitive) is null,
@@ -432,10 +436,53 @@ try
         && recoveryService.Disconnects == 1 && !IsAlive(recoveryPid),
         "exact guest recovery cancellation uses one native disconnect and reaps only its real child");
     try { await pendingRecovery; } catch (OperationCanceledException) { }
+
+    // Fix #4: diagnostic writer must survive unwritable paths and Flush/Dispose I/O failures without dying or hanging FlushAsync.
+    string unwritableDir = Path.Combine(Path.GetDirectoryName(log)!, "unwritable-as-dir");
+    Directory.CreateDirectory(unwritableDir);
+    EasyTierDiagnostics.Initialize(unwritableDir);
+    EasyTierDiagnostics.Note(null, "diag.unwritable_path_probe");
+    await EasyTierDiagnostics.FlushAsync();
+    if (OperatingSystem.IsLinux() && File.Exists("/dev/full"))
+    {
+        EasyTierDiagnostics.Initialize("/dev/full");
+        EasyTierDiagnostics.Note(null, "diag.flush_dispose_failure_probe");
+        await EasyTierDiagnostics.FlushAsync();
+    }
+    EasyTierDiagnostics.Initialize(log);
+    EasyTierDiagnostics.Note(null, "diag.recovered_after_writer_errors");
+    await EasyTierDiagnostics.FlushAsync();
+    Check(File.ReadAllText(log).Contains("diag.recovered_after_writer_errors"),
+        "diagnostic log writer survives unwritable path and flush/dispose errors without stopping future writes");
+
+    // Fix #5: belt-and-suspenders fallback when reflection tests populate _process without _processWatch.
+    var procField = typeof(EasyTierSession).GetField("_process", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var watchField = typeof(EasyTierSession).GetField("_processWatch", BindingFlags.Static | BindingFlags.NonPublic)!;
+    using (var selfProc = Process.GetCurrentProcess())
+    {
+        try
+        {
+            procField.SetValue(null, selfProc);
+            watchField.SetValue(null, null);
+            Check(EasyTierSession.IsRunning, "IsProcessAliveFast falls back to !_process.HasExited when _processWatch is null");
+            object watch = Activator.CreateInstance(watchField.FieldType, nonPublic: true)!;
+            watchField.SetValue(null, watch);
+            Check(EasyTierSession.IsRunning, "IsProcessAliveFast returns true when _processWatch is active");
+            watchField.FieldType.GetField("Exited", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!
+                .SetValue(watch, true);
+            Check(!EasyTierSession.IsRunning, "IsProcessAliveFast observes lock-free _processWatch.Exited flag");
+        }
+        finally
+        {
+            watchField.SetValue(null, null);
+            procField.SetValue(null, null);
+        }
+    }
 }
 finally
 {
     EasyTierSession.Stop();
+    EasyTierDiagnostics.Initialize(log);
     await EasyTierDiagnostics.FlushAsync();
     Directory.Delete(Path.GetDirectoryName(log)!, recursive: true);
 }

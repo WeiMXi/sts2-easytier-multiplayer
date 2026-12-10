@@ -217,6 +217,60 @@ if (!OperatingSystem.IsWindows())
         Check(localFallback.Id == 0 && localFallback.Token == localToken &&
             detailOnly.Peers.Single(p => p.Public).RxPackets == 5 && detailOnly.OverviewIssue == EasyTierHudIssue.RpcFailed,
             "broken overview keeps real verbose path and counters, plus known local identity");
+
+        string trace = Path.Combine(scratch, "diag-calls");
+        string diagCli = Path.Combine(scratch, "diag-cli");
+        File.WriteAllText(diagCli,
+            $"#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\nprintf x >> '{trace}'\n" +
+            "if [ \"$5\" = -v ]; then cat details; else cat summary; fi\n");
+        File.SetUnixFileMode(diagCli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var diagEndpoint = new EasyTierHudEndpoint(4, diagCli, localToken, "本机", localId);
+        var diagSnap = await EasyTierHudReader.ReadDiagnosticsAsync(diagEndpoint);
+        Check(diagSnap.Peers.Any(p => p.Public && p.RxPackets == 5) && File.ReadAllText(trace) == "x",
+            "diagnostics snapshot spawns only verbose peer list once");
+
+        string bigCli = Path.Combine(scratch, "big-cli");
+        File.WriteAllText(bigCli, "#!/bin/sh\ndd if=/dev/zero bs=65536 count=20 2>/dev/null | tr '\\0' ' '\nsleep 5\n");
+        File.SetUnixFileMode(bigCli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            _ = await EasyTierHudReader.ReadDiagnosticsAsync(new EasyTierHudEndpoint(5, bigCli, localToken, "本机", localId));
+            throw new Exception("oversized output must fail");
+        }
+        catch (EasyTierHudReadException e)
+        {
+            sw.Stop();
+            Check(e.Detail == EasyTierHudIssue.OutputTooLarge && sw.ElapsedMilliseconds < 2500,
+                "oversized CLI output cancels immediately without waiting for timeout");
+        }
+
+        try
+        {
+            _ = await EasyTierHudReader.ReadAsync(new EasyTierHudEndpoint(6, Path.Combine(scratch, "missing-cli"), localToken, "本机", localId));
+            throw new Exception("missing binary must fail");
+        }
+        catch (EasyTierHudReadException e)
+        {
+            Check(e.Overview == EasyTierHudIssue.StartFailed && e.Detail == EasyTierHudIssue.StartFailed,
+                "missing CLI reports StartFailed for both queries");
+        }
+
+        string timeoutCli = Path.Combine(scratch, "timeout-cli");
+        File.WriteAllText(timeoutCli,
+            "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\n" +
+            "if [ \"$5\" = -v ]; then cat details; else exec sleep 10; fi\n");
+        File.SetUnixFileMode(timeoutCli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var timedOutOverview = await EasyTierHudReader.ReadAsync(
+            new EasyTierHudEndpoint(7, timeoutCli, localToken, "本机", localId));
+        var timedOutLocal = timedOutOverview.Peers.Single(p => p.Local);
+        Check(timedOutOverview.OverviewIssue == EasyTierHudIssue.TimedOut
+            && timedOutOverview.DetailIssue == EasyTierHudIssue.None
+            && timedOutLocal.Token == localToken
+            && timedOutOverview.Peers.Single(p => p.Public).RxPackets == 5
+            && timedOutOverview.Peers.Single(p => p.Id == 33).NextHop == 22,
+            "timed out overview still runs verbose query independently and keeps real peer data");
+
         try
         {
             _ = await EasyTierHudReader.ReadAsync(Make(3));

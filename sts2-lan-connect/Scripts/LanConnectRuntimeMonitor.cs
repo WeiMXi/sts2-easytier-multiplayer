@@ -164,11 +164,10 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             EasyTierRunRosterQuality.Refresh(multiplayerPlayerState);
         }
 
-        if (node.GetChildCount() == 0) return;
-
-        foreach (Node child in node.GetChildren())
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
         {
-            ScanNode(child);
+            ScanNode(node.GetChild(i));
         }
     }
 }
