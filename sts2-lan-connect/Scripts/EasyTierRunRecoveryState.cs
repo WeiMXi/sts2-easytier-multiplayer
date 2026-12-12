@@ -13,7 +13,9 @@ internal sealed class EasyTierRunRecoveryState(long since)
     internal enum Change { None, Waiting, Recovered }
     private long _lastHeartbeat = since;
     private long _lastGamePacket = -1;
-    internal bool Waiting { get; private set; }
+    internal enum Phase { Healthy, Waiting }
+    internal Phase Current { get; private set; }
+    internal bool Waiting => Current == Phase.Waiting;
 
     internal void ObserveGamePacket(long now) => _lastGamePacket = Math.Max(_lastGamePacket, now);
 
@@ -26,13 +28,13 @@ internal sealed class EasyTierRunRecoveryState(long since)
         long silence = now - _lastHeartbeat;
         if (!Waiting && silence >= HeartbeatSilenceMs)
         {
-            Waiting = true;
+            Current = Phase.Waiting;
             return (Change.Waiting, silence);
         }
 
         if (Waiting && _lastHeartbeat > previous && silence < HeartbeatSilenceMs)
         {
-            Waiting = false;
+            Current = Phase.Healthy;
             return (Change.Recovered, _lastHeartbeat - previous);
         }
 

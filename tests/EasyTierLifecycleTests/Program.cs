@@ -1,18 +1,7 @@
-using System.Diagnostics;
-using System.Reflection;
-using MegaCrit.Sts2.Core.Entities.Multiplayer;
-using MegaCrit.Sts2.Core.Multiplayer.Game;
-using MegaCrit.Sts2.Core.Multiplayer.Connection;
+using System.Net;
+using System.Net.Sockets;
+using ManagedProof;
 using Sts2LanConnect.Scripts;
-
-// Stage the Linux x64 EasyTier core/CLI beside this test in easytier/linux-x64 before running.
-// Refuse non-loopback peers: this fixture exercises a real child process without using public relays.
-if (!File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "easytier", "peers.txt"))
-        .SequenceEqual(new[] { "tcp://127.0.0.1:2" }))
-    throw new InvalidOperationException("Create peers.txt containing only tcp://127.0.0.1:2.");
-
-if (File.Exists(EasyTierPeerCatalog.PreferencesPath()))
-    throw new InvalidOperationException("Use an isolated XDG_DATA_HOME with no saved EasyTier settings.");
 
 static void Check(bool ok, string name)
 {
@@ -20,14 +9,31 @@ static void Check(bool ok, string name)
     Console.WriteLine($"PASS {name}");
 }
 
-static Process CurrentProcess() => (Process)typeof(EasyTierSession)
-    .GetField("_process", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-
-static bool IsAlive(int pid)
+SessionChecks.Run(Check);
+var timeline = new PathSelection();
+PathQuality?[] routes215 = [new PathQuality(42, 1, 0, 4), null];
+timeline.Update(routes215, RoutingMode.Automatic, 0);
+timeline.History.Sent(120);
+timeline.History.Received(80);
+timeline.Update(routes215, RoutingMode.Automatic, 1000);
+var rates = timeline.History.Read(1000);
+Check(rates.UpRate == 120 && rates.DownRate == 80 && rates.Events.Length == 1, "logical traffic rates and stable route");
+routes215[1] = new PathQuality(18, 1, 0, 4);
+timeline.Update(routes215, RoutingMode.Automatic, 2000);
+var switched = timeline.History.Read(2000);
+Check(switched.Backup == "中继 1" && switched.Current == "P2P" && switched.Events[0].Contains("评分"), "selected and backup routes with switch reason");
+routes215[1] = null;
+timeline.Update(routes215, RoutingMode.Automatic, 3000);
+Check(timeline.History.Read(3000).Events[0].Contains("不可用"), "unavailable direct route classified separately");
+timeline.Update(routes215, RoutingMode.Automatic, 70000);
+var gap = timeline.History.Read(70000);
+Check(gap.Delay.Length == 60 && gap.Delay.Count(x => x != null) == 1 && gap.Up == 120 && gap.UpRate == 0, "gap clears stale samples but retains cumulative traffic");
+for (int i = 0; i < 30; i++)
 {
-    try { using var process = Process.GetProcessById(pid); return !process.HasExited; }
-    catch (ArgumentException) { return false; }
+    routes215[0] = i % 2 == 0 ? null : new PathQuality(i, 1, 0, 3);
+    timeline.Update(routes215, RoutingMode.Automatic, 71000 + 1000 * i);
 }
+Check(timeline.History.Read(100000).Events.Length == 12 && gap.Events.Length == 3, "event ring bounded and snapshots independent");
 
 var sampleRoom = EasyTierRoom.Create();
 string checkTag = sampleRoom.CheckTag();
@@ -66,83 +72,6 @@ Check(Rejects(fullCode + " " + EasyTierRoom.Create().Encode(), "多个") &&
     Rejects(new string('x', EasyTierRoom.MaxPastedCodeLength + 1) + fullCode, "太长"),
     "multiple credentials and oversized paste rejected");
 
-
-var startInfo = new ProcessStartInfo();
-startInfo.Environment["ET_TEST"] = "must not leak";
-startInfo.Environment["RUST_LOG"] = "debug";
-startInfo.Environment["KEEP_ENV_TEST"] = "keep";
-EasyTierProcessEnvironment.Clean(startInfo);
-Check(!startInfo.Environment.ContainsKey("ET_TEST") && !startInfo.Environment.ContainsKey("RUST_LOG")
-    && startInfo.Environment["KEEP_ENV_TEST"] == "keep", "child filters EasyTier and Rust overrides only");
-using (var wrong = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
-    System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp))
-{
-    wrong.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("127.0.0.2"), 0));
-    ushort port = (ushort)((System.Net.IPEndPoint)wrong.LocalEndPoint!).Port;
-    Check(!EasyTierSession.UdpListenerExists(port), "wrong loopback alias is not a ready EasyTier forwarder");
-    using var expected = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
-        System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
-    expected.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, port));
-    Check(EasyTierSession.UdpListenerExists(port), "correct loopback detects the existing forwarder");
-}
-
-if (OperatingSystem.IsLinux())
-{
-    string scratch = Path.Combine(Path.GetTempPath(), "sts2-snapshot-test-" + Guid.NewGuid().ToString("N"));
-    Directory.CreateDirectory(scratch);
-    try
-    {
-        string trace = Path.Combine(scratch, "calls");
-        string cli = Path.Combine(scratch, "fake-cli");
-        await File.WriteAllTextAsync(cli, $"#!/bin/sh\nprintf x >> '{trace}'\nsleep 0.2\nprintf '[]'\n");
-        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var endpoint = new EasyTierHudEndpoint(1, cli, "", "", 0, 0);
-        var one = EasyTierHudReader.ReadAsync(endpoint);
-        var two = EasyTierHudReader.ReadAsync(endpoint);
-        Check(!one.IsCompleted && ReferenceEquals(one, two), "HUD and diagnostics share one background snapshot");
-        await Task.WhenAll(one, two);
-        Check(ReferenceEquals(one, EasyTierHudReader.ReadAsync(endpoint))
-            && File.ReadAllText(trace) == "xx", "finished snapshot reused without another CLI spawn");
-        string bad = Path.Combine(scratch, "fake-recovering-cli");
-        string permit = Path.Combine(scratch, "ready");
-        await File.WriteAllTextAsync(bad, $$"""
-            #!/bin/sh
-            if [ ! -f '{{permit}}' ]; then exit 1; fi
-            for arg in "$@"; do
-                if [ "$arg" = "-v" ]; then exit 1; fi
-            done
-            printf '%s' '[{"id":"22","hostname":"PublicServer_厦门节点","cost":"p2p"}]'
-            """);
-        File.SetUnixFileMode(bad, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var recovering = new EasyTierHudEndpoint(1, bad, "", "", 0);
-        bool failed = false;
-        try { await EasyTierHudReader.ReadAsync(recovering); }
-        catch (EasyTierHudReadException) { failed = true; }
-        Check(failed, "total CLI failure yields a categorized error");
-        await File.WriteAllTextAsync(permit, "ok");
-        await Task.Delay(500);
-        var partial = await EasyTierHudReader.ReadAsync(recovering);
-        Check(partial.DetailIssue == EasyTierHudIssue.RpcFailed
-            && partial.Peers.Any(p => p.Public && p.Name == "厦门节点"),
-            "a partial UTF-8 snapshot can recover after only the brief failure cooldown");
-    }
-    finally { Directory.Delete(scratch, recursive: true); }
-}
-try
-{
-    EasyTierPeerCatalog.SaveCurrent(new([], []));
-    foreach (bool host in new[] { true, false })
-    {
-        bool rejected = false;
-        try { await EasyTierSession.StartAsync(EasyTierRoom.Create(), host); }
-        catch (EasyTierNodesNotConfiguredException) { rejected = true; }
-        Check(rejected && !EasyTierSession.IsRunning, host
-            ? "explicitly disabled remote host does not launch an EasyTier process"
-            : "explicitly disabled remote guest does not launch an EasyTier process");
-    }
-}
-finally { File.Delete(EasyTierPeerCatalog.PreferencesPath()); }
-
 var connect = new byte[52];
 connect[0] = 0x8f; connect[1] = 0xff; connect[4] = 0x82; connect[5] = 0xff;
 System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(connect.AsSpan(12, 4), 1400);
@@ -160,31 +89,6 @@ Check(!EasyTierEnetMtu.ClampConnectOffer(connect) && connect.SequenceEqual(other
       !EasyTierEnetMtu.ClampConnectOffer(connect.AsSpan(0, 51)),
     "unrecognized or truncated packet is not rewritten");
 
-Check(EasyTierSession.ParseHostRoute("[]") == EasyTierSession.RouteProbe.Missing
-    && EasyTierSession.ParseHostRoute("non-json") == EasyTierSession.RouteProbe.OutputInvalid
-    && EasyTierSession.ParseHostRoute("""[{"ipv4":"10.0.0.1/24","path_len":2}]""") == EasyTierSession.RouteProbe.Found,
-    "route CLI outage, absent host, and present host are distinct");
-Check(EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 3, 8_000)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(false, false, true, true, 3, 8_000)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, true, true, true, 3, 8_000)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, false, 3, 8_000)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 2, 8_000)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 3, 7_999),
-    "only a Windows guest with a ready local forward and repeated CLI failure tries native ENet directly");
-Check(EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 3, 5_000, quickReload: true)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 3, 4_999, quickReload: true)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 3, 5_000)
-    && !EasyTierSession.ShouldTryNativeFromUnknownRoute(true, false, true, true, 0, 6_000, quickReload: true),
-    "only quick reload uses the earlier fallback; confirmed missing routes still wait");
-
-Check(EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, true, EasyTierSession.RouteProbe.Missing)
-    && EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, true, EasyTierSession.RouteProbe.OutputInvalid)
-    && !EasyTierSession.ShouldExtendGuestRoute(false, false, true, true, true, EasyTierSession.RouteProbe.Missing)
-    && !EasyTierSession.ShouldExtendGuestRoute(false, true, false, true, true, EasyTierSession.RouteProbe.Missing)
-    && !EasyTierSession.ShouldExtendGuestRoute(true, false, false, true, true, EasyTierSession.RouteProbe.Missing)
-    && !EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, false, EasyTierSession.RouteProbe.Missing)
-    && !EasyTierSession.ShouldExtendGuestRoute(false, false, false, true, true, EasyTierSession.RouteProbe.Found),
-    "only one normal guest route grace period, never for a ready route, host, failed local start or Quick SL");
 using (var op = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Stage.GuestLocal))
 {
     op.ShowRouteRetry(Environment.TickCount64 + 6000);
@@ -202,8 +106,6 @@ using (var op = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Sta
         "late transport milestones cannot overwrite roster validation or retry the native join");
 }
 
-string log = Path.Combine(Path.GetTempPath(), "sts2-diag-" + Guid.NewGuid(), EasyTierDiagnostics.FileName);
-EasyTierDiagnostics.Initialize(log);
 const string sensitive = "SYNTHETIC-PRIVATE-DATA";
 Check(EasyTierDiagnostics.ClassifyCore("get_redirected_url: https://example.invalid/" + sensitive)
     == "core.https.discovery", "HTTPS discovery logged as a category, not a URL");
@@ -223,233 +125,170 @@ Check(quality.Add(10100, 1, 44, null) is null && quality.Add(10200, 0, null, nul
     && quality.Add(20000, 1, 52, null) is null
     && quality.Add(30000, 1, 60, null) is { MinRtt: 52, MaxRtt: 60, MaxLossBp: -1 },
     "disconnected intervals discard old measurements and do not invent packet loss");
-try
+
+foreach (int rtt in new[] { 300, 500, 800, 1100, 1101 })
 {
-    var originalRoom = EasyTierRoom.Create();
-    var first = await EasyTierSession.StartAsync(originalRoom, host: true);
-    EasyTierDiagnostics.CoreLine(first.Diagnostic!, "get txt record: " + sensitive + originalRoom.Encode());
-    EasyTierDiagnostics.Native("ENetHost", "Acknowledging handshake for peer with ID " + sensitive);
-    EasyTierDiagnostics.Boundary("game.version.begin");
-    EasyTierDiagnostics.CombatPhase("round", 4);
-    EasyTierDiagnostics.NativeCombatAction($"GameAction PlayCardAction card: {sensitive} (99999) index: 133 targetid: {sensitive} finished execution, but was in state Canceled!", 120);
-    await EasyTierDiagnostics.FlushAsync();
-    string recorded = File.ReadAllText(log);
-    Check(recorded.Contains("easy.ready") && recorded.Contains("core.txt.answer") &&
-        recorded.Contains("game.enet.host_ack_attempt") && recorded.Contains("game.version.begin"),
-        "real process and simulated game phases reach separate diagnostic file");
-    Check(recorded.Contains("game.combat.action_cancelled type=play_card sequence=133 frame=120 round=4"),
-        "combat cancellation records a sequence number and round, not action payload");
-    Check(!recorded.Contains(originalRoom.Name) && !recorded.Contains(originalRoom.Secret) && !recorded.Contains(sensitive),
-        "room name, secret and raw input omitted");
-    int firstPid = CurrentProcess().Id;
-    var hostArgs = CurrentProcess().StartInfo.ArgumentList;
-    Check(hostArgs.Count(a => a == "--multi-thread") == 1
-        && !hostArgs.Contains("--multi-thread-count")
-        && !hostArgs.Any(a => a.Contains("hole-punch") || a.Contains("p2p")),
-        "real packaged host starts in multithreaded mode with default workers and unchanged NAT/P2P flags");
-    var firstService = new FakeGameService { IsConnected = true };
-    EasyTierSession.AttachGameService(first, firstService);
-    Check(EasyTierSession.GetHudEndpointForService(firstService) is not null, "service attached to live child");
-    Check(!EasyTierSession.CancelGuestRecovery(firstService, EasyTierSession.GetHudEndpoint()!),
-        "recovery cancellation never owns the host session");
-    bool rejected = false;
-    try { await EasyTierSession.StartAsync(EasyTierRoom.Create(), host: true); }
-    catch (InvalidOperationException) { rejected = true; }
-    Check(rejected && IsAlive(firstPid), "duplicate creation leaves active room intact");
-    Check(ReferenceEquals(originalRoom, EasyTierSession.GetRoomForService(firstService, host: true))
-        && EasyTierSession.GetRoomForService(firstService, host: false) is null,
-        "only the active host service can retrieve its current code");
-    var lateCallback = firstService.Handlers;
-    firstService.Disconnect(NetError.Quit);
-    Check(!IsAlive(firstPid) && !EasyTierSession.IsRunning, "native disconnect stops and reaps exact child");
-    Check(firstService.Handlers is null && EasyTierSession.GetHudEndpoint() is null, "stopping releases callback and HUD endpoint");
+    // No network traffic. Feed the encrypted probe frames directly between the two peers.
+    var a = new IPEndPoint(IPAddress.Parse("1.1.1.1"), 30001);
+    var b = new IPEndPoint(IPAddress.Parse("8.8.8.8"), 30002);
+    using var host = new ManagedDirectPath([b], new byte[32], new byte[32], true);
+    using var guest = new ManagedDirectPath([a], new byte[32], new byte[32], false);
+    var reply = guest.Receive(host.Probe(0)!, a, rtt / 2).Reply!;
+    for (int t = 250; t <= rtt; t += 250) host.Probe(t);
+    host.Receive(reply, b, rtt);
+    Check(host.Rtt(rtt) == (rtt <= 1100 ? rtt : -1), $"direct probe RTT {rtt} ms");
+    host.Receive(reply, b, rtt + 1);
+    Check(!host.Ready(rtt + 1101), "duplicate does not renew the path");
+}
 
-    var second = await EasyTierSession.StartAsync(originalRoom, host: true);
-    var secondService = new FakeGameService(); // Client binding occurs before network connect.
-    int secondPid = CurrentProcess().Id;
-    var initializer = new EasyTierClientInitializer(42, second);
-    var result = await initializer.Connect(secondService, CancellationToken.None);
-    Check(result is null && !secondService.IsConnected && IsAlive(secondPid),
-        "transport ACK with game validation pending succeeds without killing real EasyTier child");
-    await EasyTierDiagnostics.FlushAsync();
-    Check(File.ReadAllText(log).Contains("game.transport.ready"), "transport-ready phase is logged before version validation");
-    Check(secondPid != firstPid && ReferenceEquals(originalRoom, EasyTierSession.GetRoomForService(secondService, host: true))
-        && EasyTierSession.GetRoomForService(firstService, host: true) is null,
-        "fresh host process reuses code without allowing old service to control it");
-    lateCallback?.Invoke(new(NetError.Quit));
-    EasyTierSession.Stop(first);
-    EasyTierSession.TickLifecycle();
-    Check(IsAlive(secondPid), "stale callback and old setup cleanup cannot stop new room; connecting client stays up");
-    secondService.IsConnected = true;
-    EasyTierSession.TickLifecycle();
-    await EasyTierDiagnostics.FlushAsync();
-    Check(IsAlive(secondPid) && File.ReadAllText(log).Contains("game.service.version_validated"),
-        "watchdog observes native version validation before monitoring disconnect");
-    secondService.IsConnected = false; // Simulate game teardown with no event.
-    EasyTierSession.TickLifecycle();
-    Check(!IsAlive(secondPid), "watchdog stops after missed native disconnect event");
+var schedule = new DirectRetry();
+foreach (int seconds in new[] { 15, 30, 60, 120, 300, 300 })
+{
+    schedule.Failed(100, 250);
+    Check(schedule.Due == seconds * 1000 + 350, $"retry after {seconds}s with jitter");
+}
+schedule.NetworkChanged(500);
+Check(schedule.Due == 2500, "address change shortens backoff");
+schedule.Connected();
+schedule.Failed(0, 0);
+Check(schedule.Due == 15000, "a confirmed path resets backoff");
 
-    var held = await EasyTierSession.StartAsync(originalRoom, host: true);
-    int heldPid = CurrentProcess().Id;
-    var heldService = new FakeGameService { IsConnected = true };
-    EasyTierSession.AttachGameService(held, heldService);
-    var heldCallback = heldService.Handlers;
-    Check(EasyTierSession.GetRecoveryEndpointForService(heldService) is not null
-        && EasyTierSession.GetRecoveryEndpointForService(new FakeGameService()) is null,
-        "recovery monitor is limited to the exact EasyTier binding");
-    Check(!EasyTierSession.TryArmQuickReload(heldService, EasyTierRoom.Create())
-        && EasyTierSession.TryArmQuickReload(heldService, originalRoom)
-        && !EasyTierSession.CanStartQuickReload(originalRoom, host: true),
-        "only the exact connected game service can arm, and cannot be replaced while live");
-    Check(EasyTierSession.GetRecoveryEndpointForService(heldService) is null
-        && EasyTierSession.GetHudEndpointForService(heldService) is not null,
-        "arming Quick SL suspends recovery grace without affecting the native room");
-    heldService.Disconnect(NetError.Quit);
-    EasyTierSession.TickLifecycle();
-    Check(IsAlive(heldPid) && EasyTierSession.GetHudGameService() is null && heldService.Handlers is null
-        && EasyTierSession.CanStartQuickReload(originalRoom, host: true)
-        && !EasyTierSession.CanStartQuickReload(originalRoom, host: false)
-        && !EasyTierSession.CanStartQuickReload(EasyTierRoom.Create(), host: true),
-        "quick Quit detaches only the old game, retaining the room and exact role");
-    var adopted = await EasyTierSession.StartAsync(originalRoom, host: true, quickReload: true);
-    var next = new FakeGameService { IsConnected = true };
-    EasyTierSession.AttachGameService(adopted, next);
-    heldCallback?.Invoke(new(NetError.Quit));
-    EasyTierSession.Stop(held);
-    EasyTierSession.CancelQuickReload(heldService, originalRoom);
-    Check(!ReferenceEquals(adopted, held) && IsAlive(heldPid) && CurrentProcess().Id == heldPid
-        && ReferenceEquals(EasyTierSession.GetHudGameService(), next),
-        "same core PID is reused; stale callback, cancellation and lease cannot stop the rebound game");
-    Check(EasyTierSession.TryArmQuickReload(next, originalRoom), "new binding may arm another reload");
-    next.Disconnect(NetError.Timeout);
-    Check(!IsAlive(heldPid), "network failure never retains a room even after arming");
-    var cancelHold = await EasyTierSession.StartAsync(originalRoom, host: true);
-    int cancelPid = CurrentProcess().Id;
-    var cancelService = new FakeGameService { IsConnected = true };
-    EasyTierSession.AttachGameService(cancelHold, cancelService);
-    EasyTierSession.TryArmQuickReload(cancelService, originalRoom);
-    EasyTierSession.CancelQuickReload(cancelService, originalRoom);
-    Check(IsAlive(cancelPid) && cancelService.IsConnected, "cancelling a pre-Quit handoff leaves the old native game alone");
-    Check(EasyTierSession.GetRecoveryEndpointForService(cancelService) is not null,
-        "cancelling a pre-Quit handoff permits the running game grace again");
-    EasyTierSession.TryArmQuickReload(cancelService, originalRoom);
-    cancelService.Disconnect(NetError.Quit);
-    EasyTierSession.CancelQuickReload(cancelService, originalRoom);
-    Check(!IsAlive(cancelPid), "cancelling an unclaimed detached reservation reaps its child");
+var pool = new Peer.PeerIdentity(LoopbackTransport.HostIp);
+uint protectedIp = pool.Lease(1, 0);
+uint busyIp = pool.Lease(2, 0);
+for (uint id = 3; id <= 184; id++) CheckLease(pool.Lease(id, 0));
+static void CheckLease(uint address)
+{
+    if (address == 0) throw new InvalidOperationException("allocation failed");
+}
+int retired = 0;
+pool.Sweep(119999, _ => false, _ => retired++);
+Check(retired == 0 && pool.Lease(185, 119999) == 0, "never evict an active lease under pressure");
+Check(pool.Owns(2, busyIp, 119999), "inbound activity refreshes lease");
+pool.Sweep(120000, ip => ip == protectedIp, _ => retired++);
+Check(retired == 182 && pool.Owns(1, protectedIp) && pool.Owns(2, busyIp), "preserve direct and recently active guests");
+uint recycled = pool.Lease(185, 120001);
+Check(recycled != 0 && !pool.Owns(3, recycled) && pool.Owns(185, recycled), "recycled address rejects previous identity");
+for (uint id = 186; id < 600; id++)
+{
+    long now = id * 120001L;
+    pool.Sweep(now, _ => false, _ => retired++);
+    CheckLease(pool.Lease(id, now));
+}
+Check(retired > 500, "more than 500 successive guests fit in the bounded pool");
 
-    var expiry = await EasyTierSession.StartAsync(originalRoom, host: true);
-    int expiryPid = CurrentProcess().Id;
-    var expiryService = new FakeGameService { IsConnected = true };
-    EasyTierSession.AttachGameService(expiry, expiryService);
-    EasyTierSession.TryArmQuickReload(expiryService, originalRoom);
-    expiryService.Disconnect(NetError.Quit);
-    var hold = typeof(EasyTierSession).GetField("_quickHold", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-    hold.GetType().GetField("DetachedUntil", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .SetValue(hold, Environment.TickCount64 - 1);
-    EasyTierSession.TickLifecycle();
-    Check(!IsAlive(expiryPid), "expired abandoned handoff reaps the child");
-    var third = await EasyTierSession.StartAsync(EasyTierRoom.Create(), host: true);
-    var thirdService = new FakeGameService { IsConnected = true };
-    EasyTierSession.AttachGameService(third, thirdService);
-    int thirdPid = CurrentProcess().Id;
-    Check(EasyTierSession.DisconnectAndStop() && thirdService.Disconnects == 1 && !IsAlive(thirdPid),
-        "manual menu stop disconnects the service once, then reaps child");
-    Check(!EasyTierSession.DisconnectAndStop(), "manual stop with no session does nothing");
+var probes = new ProbeWindow<long>(1800, (a,b) => a == b);
+for (int i = 1; i <= 4; i++) probes.Issue(i, (i - 1) * 500);
+Check(probes.Consume(3, 1550, out long delay) && delay == 550 &&
+    probes.Consume(1, 1600, out delay) && delay == 1600 &&
+    !probes.Consume(1, 1601, out _) && !probes.Consume(2, 2301, out _) &&
+    !probes.Consume(9, 2302, out _), "relay accepts reordered echoes once and rejects expired or unknown echoes");
 
-    var fourth = await EasyTierSession.StartAsync(EasyTierRoom.Create(), host: true);
-    var fourthService = new FakeGameService { IsConnected = true };
-    EasyTierSession.AttachGameService(fourth, fourthService);
-    Process child = CurrentProcess();
-    child.Kill(entireProcessTree: true);
-    child.WaitForExit();
-    EasyTierSession.TickLifecycle();
-    Check(!EasyTierSession.IsRunning && fourthService.Disconnects == 1 && fourthService.Handlers is null,
-        "unexpected child exit disconnects native game and clears session");
+// Last slot represents the direct lane. Each peer owns independent selection state.
+var fast = new PathQuality(30, 2, 0, 10);
+var slow = new PathQuality(100, 2, 0, 10);
+var lossy = new PathQuality(25, 5, .1, 10);
+var noisy = new PathQuality(30, 25, 0, 10);
+var auto = RoutingMode.Automatic;
+var choice = new PathSelection();
+Check(choice.Update([slow, null], auto, 0) == 0, "only a verified relay is used");
+Check(choice.Update([slow, fast], auto, 1599) == 0, "hold prevents an immediate switch");
+Check(choice.Update([slow, fast with { Samples = 2 }], auto, 1600) == 0, "challenger needs three samples");
+Check(choice.Update([slow, fast], auto, 1700) == 1, "better P2P wins");
+Check(choice.Update([fast with { Rtt = 15 }, fast], auto, 4000) == 1, "small change does not flap");
+Check(choice.Update([slow, lossy], auto, 4100) == 0, "stable relay beats lossy P2P");
+Check(choice.Update([null, slow], auto, 4101) == 1, "failure bypasses hold");
+Check(choice.Update([null, null], auto, 4102) == -1, "no path available");
+Check(choice.Update([slow, fast, lossy], auto, 4103) == 1, "recover onto best verified path");
+Check(new PathSelection().Update([fast, slow], RoutingMode.PreferDirect, 0) == 1, "explicit P2P preference");
+Check(new PathSelection().Update([slow, fast, null], RoutingMode.PreferDirect, 0) == 1, "relay only still ranks relays");
+Check(new PathSelection().Update([slow, noisy], RoutingMode.Stable, 0) == 0 &&
+    new PathSelection().Update([slow, noisy], RoutingMode.LowLatency, 0) == 1, "stable and latency modes differ");
+Check(choice.Routes == (1, 0), "publish the selected and next best distinct route together");
+Check(new PathSelection().Routes == (-1, -1), "no cached route before first evaluation");
+var only = new PathSelection();
+only.Update([null, fast, null], auto, 0);
+Check(only.Routes == (1, -1), "one usable relay never duplicated");
+only.Update([null, null, null], auto, 1);
+Check(only.Routes == (-1, -1), "clear both indexes on outage");
+Check(Peer.RetryDelay(20, false) == 1000 && Peer.RetryDelay(0, true) == 1000 &&
+    Peer.RetryDelay(2, true) == 2000 && Peer.RetryDelay(20, true) == 8000,
+    "back off repeated failures only with a working alternate");
+int polls = 0;
+for (int i = 0; i < 12; i++)
+{
+    int count = Enumerable.Range(0, 20).Count(t => BondTransport.ShouldProbe(12, i, t, true, 0, 1));
+    Check(count == (i < 2 ? 20 : 10), $"relay {i} cadence");
+    polls += count;
+}
+Check(polls == 140 && BondTransport.ShouldProbe(12, 11, 0, false, 0, 1) &&
+    BondTransport.ShouldProbe(12, 11, 0, true, 0, -1), "12 verified relays use 140 instead of 240 probe slots, full rate on failure");
 
-    var timingOut = await EasyTierSession.StartAsync(EasyTierRoom.Create(), host: true);
-    int timingOutPid = CurrentProcess().Id;
-    ENetClientConnectionInitializer.Result = new(NetError.Timeout);
-    var timeoutResult = await new EasyTierClientInitializer(42, timingOut).Connect(new FakeGameService(), CancellationToken.None);
-    ENetClientConnectionInitializer.Result = null;
-    Check(timeoutResult?.GetReason() == NetError.Timeout && !IsAlive(timingOutPid),
-        "genuine transport timeout still stops and reaps the real EasyTier child");
+PathQuality?[] remaining = [slow, null, fast];
+Check(PathSelection.TakeBest(remaining, auto) == 2 && PathSelection.TakeBest(remaining, auto) == 0 &&
+    PathSelection.TakeBest(remaining, auto) == -1, "enqueue fallback never repeats a route");
 
-    using (var progress = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Stage.GuestLocal))
-    {
-        var pending = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false, progress: progress);
-        progress.Cancel();
-        bool cancelledByProgress = false;
-        try { await pending; }
-        catch (OperationCanceledException) { cancelledByProgress = true; }
-        Check(cancelledByProgress && !EasyTierSession.IsRunning && EasyTierSession.GetHudEndpoint() is null,
-            "progress cancellation aborts a real guest startup and reaps the EasyTier child");
-    }
+var warmup = new ProbeWindow<long>(1800, (a,b) => a == b);
+warmup.Issue(1, 0, countTimeout: false);
+warmup.Issue(2, 500);
+warmup.Consume(2, 530, out _);
+Check(warmup.Quality(1801).Loss == 0, "pre-admission discovery does not bias relay quality");
+var metrics = new ProbeWindow<long>(1100, (a, b) => a == b);
+metrics.Issue(1, 0);
+metrics.Issue(2, 250);
+metrics.Consume(2, 300, out _);
+metrics.Issue(3, 500);
+metrics.Consume(3, 590, out _);
+Check(metrics.Quality(1100) is { Rtt: 60, Jitter: 10, Loss: 0, Samples: 2 }, "pending probe not counted as lost");
+Check(metrics.Quality(1101).Loss == 1d / 3 && !metrics.Consume(1, 1102, out _) &&
+    metrics.Quality(1103).Loss == 1d / 3, "timeout counted once, even with late echo");
+for (int i = 0; i < 20; i++)
+{
+    metrics.Issue(10 + i, 1200 + 250 * i);
+    metrics.Consume(10 + i, 1250 + 250 * i, out _);
+}
+Check(metrics.Quality(6100).Loss == 0 && metrics.Quality(10000).Samples == 0, "old loss and stale timing age out");
 
-    var cancelled = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false);
-    int cancellingPid = CurrentProcess().Id;
-    Check(EasyTierSession.GetHudEndpoint() is { RecoveryGrace: true },
-        "the actual guest launch passes on-by-default grace into the live session endpoint");
-    var guestArgs = CurrentProcess().StartInfo.ArgumentList;
-    Check(guestArgs.Count(a => a == "--multi-thread") == 1 && !guestArgs.Contains("--multi-thread-count")
-        && guestArgs.Contains("--port-forward") && guestArgs.Contains("--no-tun")
-        && !guestArgs.Any(a => a.Contains("hole-punch") || a.Contains("p2p")),
-        "real packaged guest starts multithreaded without altering its no-TUN port forward or NAT/P2P flags");
-    Check(EasyTierSession.DisconnectAndStop() && !IsAlive(cancellingPid), "startup can be cancelled from menu");
-    var final = await EasyTierSession.StartAsync(EasyTierRoom.Create(), host: true);
-    bool cancelledCorrectly = false;
-    try { await cancelled; }
-    catch (OperationCanceledException) { cancelledCorrectly = true; }
-    Check(cancelledCorrectly && EasyTierSession.IsRunning, "cancelled asynchronous startup cannot kill recreated room");
-    EasyTierSession.Stop(final);
-    Check(!EasyTierSession.IsRunning, "gameloop shutdown leaves no managed process");
+sampleRoom.RelayKey = "0123456789abcdef";
+sampleRoom.BondSingle = true;
+var store = EasyTierRoomStore.Local();
+EasyTierRememberedRooms.Load(store);
+EasyTierRememberedRooms.RememberGuest(sampleRoom);
+const string passphrase = "synthetic-test-vault";
+EasyTierRememberedRooms.ChangePersistence(true, passphrase);
+EasyTierRememberedRooms.ChangePersistence(false);
+Check(store.Locked && EasyTierRoomStore.HasVault, "disabled or missing settings retain locked vault");
+var restored = store.EnableOrUnlock(passphrase, EasyTierRoomStore.State.Empty);
+Check(restored.Guests.Single() == sampleRoom, "vault remains readable after disabling persistence");
+EasyTierRememberedRooms.DeleteRecords();
+Check(store.Locked && !EasyTierRoomStore.HasRecords, "explicit deletion removes records");
 
+// A loopback listener that never answers the handshake. No relay or game install required.
+using var silent = new TcpListener(IPAddress.Loopback, 0);
+silent.Start();
+var endpoint = new RelayDiscovery.Endpoint(new Uri($"tcp://{silent.LocalEndpoint}"), false);
+foreach (bool cancel in new[] { true, false })
+{
+    var session = new TransportSession(sampleRoom, true, LoopbackTransport.HostIp, 33771,
+        [(0, sampleRoom.RelayKey, endpoint)], true, false, RoutingMode.Automatic, _ => {});
+    using var user = new CancellationTokenSource();
+    if (cancel) user.CancelAfter(100);
     try
     {
-        EasyTierPeerCatalog.SaveCurrent(new(["tcp://127.0.0.1:2"], [], RecoveryGrace: false));
-        var optedOut = EasyTierSession.StartAsync(EasyTierRoom.Create(), host: false);
-        Check(EasyTierSession.GetHudEndpoint() is { RecoveryGrace: false },
-            "a saved opt-out reaches the actual guest session endpoint");
-        EasyTierSession.DisconnectAndStop();
-        try { await optedOut; } catch (OperationCanceledException) { }
+        await session.Start(user.Token);
+        throw new Exception("silent relay cannot open a room");
     }
-    finally { File.Delete(EasyTierPeerCatalog.PreferencesPath()); }
-
-    var recoveryRoom = EasyTierRoom.Create();
-    var pendingRecovery = EasyTierSession.StartAsync(recoveryRoom, host: false);
-    int recoveryPid = CurrentProcess().Id;
-    var recoveryLease = (EasyTierSession.Lease)typeof(EasyTierSession)
-        .GetField("_lease", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-    var recoveryService = new FakeGameService { IsConnected = true };
-    var recoveryEndpoint = EasyTierSession.GetHudEndpoint()!;
-    EasyTierSession.AttachGameService(recoveryLease, recoveryService);
-    Check(!EasyTierSession.CancelGuestRecovery(new FakeGameService { IsConnected = true }, recoveryEndpoint)
-        && IsAlive(recoveryPid), "cancelling with a stale service cannot close the real guest lease");
-    Check(EasyTierSession.TryArmQuickReload(recoveryService, recoveryRoom)
-        && !EasyTierSession.CancelGuestRecovery(recoveryService, recoveryEndpoint)
-        && IsAlive(recoveryPid), "recovery cancel cannot interrupt an intentional Quick SL hold");
-    EasyTierSession.CancelQuickReload(recoveryService, recoveryRoom);
-    Check(EasyTierSession.CancelGuestRecovery(recoveryService, recoveryEndpoint)
-        && recoveryService.Disconnects == 1 && !IsAlive(recoveryPid),
-        "exact guest recovery cancellation uses one native disconnect and reaps only its real child");
-    try { await pendingRecovery; } catch (OperationCanceledException) { }
-}
-finally
-{
-    EasyTierSession.Stop();
-    await EasyTierDiagnostics.FlushAsync();
-    Directory.Delete(Path.GetDirectoryName(log)!, recursive: true);
-}
-
-sealed class FakeGameService : INetClientGameService
-{
-    public bool IsConnected { get; set; }
-    public int Disconnects { get; private set; }
-    public event Action<NetErrorInfo>? Disconnected;
-    public Action<NetErrorInfo>? Handlers => Disconnected;
-    public void Disconnect(NetError reason, bool now = false)
+    catch (OperationCanceledException) when (cancel && user.IsCancellationRequested)
     {
-        ++Disconnects;
-        IsConnected = false;
-        Disconnected?.Invoke(new(reason, SelfInitiated: true));
+        Check(true, "user cancellation remains cancellation");
+    }
+    catch (TimeoutException ex) when (!cancel)
+    {
+        Check(ex.Message.Contains("中继超时"), "host timeout gives a visible relay error");
+    }
+    finally
+    {
+        session.Stop();
+        await session.Completion.WaitAsync(TimeSpan.FromSeconds(3));
     }
 }

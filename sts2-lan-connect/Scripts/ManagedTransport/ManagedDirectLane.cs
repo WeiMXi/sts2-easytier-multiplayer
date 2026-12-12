@@ -9,6 +9,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     private readonly ManagedDirectPath _proof;
     private readonly IPEndPoint[] _peers;
     private long _txBytes,_rxBytes;
+    internal PathQuality Quality(long now) => _proof.Quality(now);
     internal long Rtt=>_proof.Rtt(Environment.TickCount64);
     internal long TxBytes=>Interlocked.Read(ref _txBytes);
     internal long RxBytes=>Interlocked.Read(ref _rxBytes);
@@ -16,8 +17,13 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     internal bool UsesIPv6=>_proof.Selected(Environment.TickCount64)?.AddressFamily==AddressFamily.InterNetworkV6;
     private readonly CancellationTokenSource _life;
     private readonly Task _run;
-    private readonly Channel<byte[]> _send=Channel.CreateBounded<byte[]>(16);
+    private readonly Channel<byte[]> _send = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(16)
+        { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private long _tx,_rx;
+#if STS2_DIRECT_LAB
+    private long _iterations;
+    internal long Iterations => Interlocked.Read(ref _iterations);
+#endif
     internal bool Ready => !_run.IsCompleted && _proof.Ready(Environment.TickCount64);
     internal bool Finished => _run.IsCompleted;
     internal long Tx => Interlocked.Read(ref _tx);
@@ -53,26 +59,42 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         }
         async Task Out()
         {
-            long lastVerified=Environment.TickCount64;
+            long lastVerified = Environment.TickCount64;
+            // Keep exactly one outstanding channel read and one probe deadline.
+            // Neither a busy writer nor an idle connection can starve the other.
+            Task<bool>? readable = null;
+            Task deadline = Task.CompletedTask;
             while(!token.IsCancellationRequested)
             {
-                long now=Environment.TickCount64;
-                if(_proof.Ready(now)) lastVerified=now;
-                if(now-lastVerified>8000) return; // stop sending to an unverified endpoint
-
-                if(_proof.Probe(now) is {} probe)
+#if STS2_DIRECT_LAB
+                Interlocked.Increment(ref _iterations);
+#endif
+                if (deadline.IsCompleted)
                 {
-                    var selected=_proof.Selected(now);
-                    if(selected is not null) await TryProbe(probe,selected,token);
-                    else foreach(var candidate in _peers) await TryProbe(probe,candidate,token);
-                }
-                for(int i=0;i<16 && _send.Reader.TryRead(out var frame);i++)
-                    if(_proof.Selected(Environment.TickCount64) is {} target && _proof.Game(frame,Environment.TickCount64) is {} payload)
+                    long now = Environment.TickCount64;
+                    if (_proof.Ready(now)) lastVerified = now;
+                    if (now - lastVerified > 8000) return;
+                    deadline = Task.Delay(251, token);
+                    if (_proof.Probe(now) is { } probe)
                     {
-                        await _udp.SendAsync(payload,ManagedStun.OnSocket(_udp,target),token);
-                        Interlocked.Increment(ref _tx);Interlocked.Add(ref _txBytes,frame.Length);
+                        var selected = _proof.Selected(now);
+                        if (selected is not null) await TryProbe(probe, selected, token);
+                        else foreach (var candidate in _peers) await TryProbe(probe, candidate, token);
                     }
-                await Task.Delay(5,token);
+                }
+                readable ??= _send.Reader.WaitToReadAsync(token).AsTask();
+                if (!readable.IsCompleted) await Task.WhenAny(readable, deadline);
+                if (!readable.IsCompleted) continue;
+                if (!await readable) return;
+                readable = null;
+                for (int i = 0; i < 16 && _send.Reader.TryRead(out var frame); i++)
+                {
+                    long now = Environment.TickCount64;
+                    if (_proof.Selected(now) is not { } target || _proof.Game(frame, now) is not { } payload) continue;
+                    await _udp.SendAsync(payload, ManagedStun.OnSocket(_udp, target), token);
+                    Interlocked.Increment(ref _tx);
+                    Interlocked.Add(ref _txBytes, frame.Length);
+                }
             }
         }
         var a=Pump();var b=Out();

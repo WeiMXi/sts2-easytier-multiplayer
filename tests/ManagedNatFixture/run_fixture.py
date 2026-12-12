@@ -26,7 +26,8 @@ if bond in ("four", "all", "last-only"):
   extras.append(f"tcp://127.0.0.1:{port_extra}")
 drop=threading.Event()
 proxy=None
-if fault == "silent" or bond in ("asymmetric","asymmetric-up","latency"):
+slow_relay = bond == "managed-direct" and os.environ.get("FIX_ONE_NODE") == "1"
+if slow_relay or fault == "silent" or bond in ("asymmetric","asymmetric-up","latency"):
  assert not external and scheme=="tcp"
  proxy=socket.socket()
  proxy.bind(("127.0.0.1",relay_port)); proxy.listen()
@@ -52,7 +53,7 @@ if fault == "silent" or bond in ("asymmetric","asymmetric-up","latency"):
     try: b=socket.create_connection(("127.0.0.1",backend),1)
     except OSError: a.close(); continue
     connections+=1
-    delay=.10 if bond=="latency" and connections==1 else 0
+    delay=.05 if slow_relay and connections==1 else .10 if bond=="latency" and connections==1 else 0
     threading.Thread(target=forward,args=(a,b,delay),daemon=True).start()
   except OSError: pass
  threading.Thread(target=accept,daemon=True).start()
@@ -132,6 +133,7 @@ if bond=="managed-direct":
   while True:
    msg,src=faces[role].recvfrom(2048)
    if not direct_drop.is_set() and seen.get(role)==src and other in seen:
+    if mode=="slow-direct": time.sleep(.06)
     faces[other].sendto(msg,seen[other])
  for role in faces:
   for i in (0,1): threading.Thread(target=mapping_auto,args=(role,i),daemon=True).start()
@@ -196,13 +198,17 @@ try:
   if backup:
    backup_args=relay_args.copy(); backup_args[backup_args.index("--listeners")+1]=backup
    backup_args[backup_args.index("--network-name")+1]="second-isolated-relay"
+  def start_backups():
    rb=start("relay-backup",backup_args)
-  extra_processes=[]
-  for index,endpoint in enumerate(extras):
-   extra_args=relay_args.copy()
-   extra_args[extra_args.index("--listeners")+1]=endpoint
-   extra_args[extra_args.index("--network-name")+1]="extra-isolated-relay-"+str(index)
-   extra_processes.append(start("relay-extra-"+str(index),extra_args))
+   extra_processes=[]
+   for index,endpoint in enumerate(extras):
+    extra_args=relay_args.copy()
+    extra_args[extra_args.index("--listeners")+1]=endpoint
+    extra_args[extra_args.index("--network-name")+1]="extra-isolated-relay-"+str(index)
+    extra_processes.append(start("relay-extra-"+str(index),extra_args))
+   return rb,extra_processes
+  # Establish lane zero before adding the relays that should survive the cut.
+  rb,extra_processes=(None,[]) if not backup or bond in ("both","all") else start_backups()
   time.sleep(.4)
   if r.poll() is not None: raise RuntimeError("relay failed")
  cmd=[godot,"--headless","--path",str(base/"probe")]
@@ -216,6 +222,8 @@ try:
  while time.monotonic()<end:
   if any(p.poll() not in (None,0) for p in [h,*peers]): break
   if all(p.poll()==0 for p in [h,*peers]): break
+  if bond in ("both","all") and rb is None and (d/"joined").exists():
+   rb,extra_processes=start_backups()
   if bond=="direct" and not injected and (d/"host-direct-msg").exists() and (d/"guest-direct-msg").exists():
    injected=True
    print("FAULT direct UDP only: "+direct_mode,flush=True)
@@ -240,6 +248,12 @@ try:
    (d/"bond-cut").touch()
   if bond=="managed-direct" and not injected and (d/"auto-host-ready").exists() and (d/"auto-guest-ready").exists():
    injected=True; direct_drop.set(); (d/"auto-cut").touch()
+   cut_at=time.monotonic()
+  if bond=="managed-direct" and injected and os.environ.get("FIX_RETRY")=="1" and direct_drop.is_set() and time.monotonic()-cut_at>10:
+   # Require fresh discovery. The previous mapped tuples cannot carry data.
+   seen.clear()
+   direct_drop.clear()
+   (d/"auto-restored").touch()
   if fault and not injected and (d/"joined").exists():
    injected=True
    if fault=="silent":

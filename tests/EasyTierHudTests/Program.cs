@@ -174,102 +174,18 @@ Check(EasyTierHudReader.Parse(summary, actualPolicyDetails).Peers.Single(p => p.
     "normal policy keeps least-hop route");
 Check(EasyTierHudReader.Parse("\uFEFF\r\n" + summary, verbose).Peers.Count == 3, "accept BOM with Windows line endings");
 
-if (!OperatingSystem.IsWindows())
+Check(EasyTierHudIdentity.Clean("a😀b\u202E", 3) == "a😀", "preserve UTF-16 pairs");
+Check(EasyTierHudIdentity.Clean("abcdef", 0) == "", "zero length limit");
+var managed = EasyTierHudReader.Parse(summary, verbose);
+var endpoint211 = new EasyTierHudEndpoint(0, "", localToken, "本机", localId) { ManagedSnapshot = () => managed };
+Check(ReferenceEquals(await EasyTierHudReader.ReadAsync(endpoint211), managed), "use live managed snapshot");
+try
 {
-    string scratch = Path.Combine(Path.GetTempPath(), "sts2-hud-read-" + Guid.NewGuid().ToString("N"));
-    Directory.CreateDirectory(scratch);
-    try
-    {
-        const string brief = """
-[{"id":"11", "hostname":"s2hud-00000000000000000001","cost":"Local","ipv4":"10.0.0.2"},
- {"id":"22", "hostname":"PublicServer_中继","cost":"p2p","ipv4":"0.0.0.0","lat_ms":"1.20","loss_rate":"2.3%","tunnel_proto":"tcp"},
- {"id":"33", "hostname":"s2hud-00000000000000000002","cost":"relay(2)","ipv4":"10.0.0.1","lat_ms":"99","loss_rate":"0.0%"}]
-""";
-        File.WriteAllText(Path.Combine(scratch, "summary"), brief);
-        File.WriteAllText(Path.Combine(scratch, "details"), verbose);
-        Check(EasyTierHudIdentity.Clean("a😀b\u202E", 3) == "a😀",
-            "Clean preserves UTF-16 pairs without splitting");
-        Check(EasyTierHudIdentity.Clean("abcdef", 0) == string.Empty,
-            "Clean returns an empty string for a zero length limit");
-        string cli = Path.Combine(scratch, "easytier-cli");
-        File.WriteAllText(cli,
-            "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\n" +
-            "case \"$2\" in\n" +
-            "127.0.0.1:1) if [ \"$5\" = -v ]; then printf 'bad JSON'; else cat summary; fi;;\n" +
-            "127.0.0.1:2) if [ \"$5\" = -v ]; then cat details; else exit 1; fi;;\n" +
-            "127.0.0.1:3) if [ \"$5\" = -v ]; then printf 'bad JSON'; else exit 1; fi;;\n" +
-            "*) exit 2;;\nesac\n");
-        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        EasyTierHudEndpoint Make(int port, bool latencyFirst = false) =>
-            new(port, cli, localToken, "本机", localId, latencyFirst: latencyFirst);
-        var summaryOnly = await EasyTierHudReader.ReadAsync(Make(1));
-        var relay = summaryOnly.Peers.Single(p => p.Public);
-        var relayed = summaryOnly.Peers.Single(x => x.Id == 33);
-        Check(relay.Ip is null && relay.Name == "中继" && relay.LinkMs == 1.20 && relay.LinkLoss == .023
-            && relay.RxPackets is null && relayed.Hops == 2 && relayed.NextHop == 0
-            && relayed.LinkMs is null && relayed.LinkLoss is null
-            && summaryOnly.DetailIssue == EasyTierHudIssue.OutputInvalid,
-            "broken verbose keeps useful overview without faking missing counters, routes or RTT");
-        var early = await EasyTierHudReader.ReadAsync(Make(1, latencyFirst:true));
-        Check(early.Peers.Single(x => x.Id == 33).Hops == -1, "overview must not claim least-hop as active latency-first path");
-        var detailOnly = await EasyTierHudReader.ReadAsync(Make(2));
-        var localFallback = detailOnly.Peers.Single(p => p.Local);
-        Check(localFallback.Id == 0 && localFallback.Token == localToken &&
-            detailOnly.Peers.Single(p => p.Public).RxPackets == 5 && detailOnly.OverviewIssue == EasyTierHudIssue.RpcFailed,
-            "broken overview keeps real verbose path and counters, plus known local identity");
-        string bigCli = Path.Combine(scratch, "big-cli");
-        File.WriteAllText(bigCli, "#!/bin/sh\ndd if=/dev/zero bs=65536 count=20 2>/dev/null | tr '\\0' ' '\nexec sleep 8\n");
-        File.SetUnixFileMode(bigCli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        try
-        {
-            _ = await EasyTierHudReader.ReadAsync(new EasyTierHudEndpoint(5, bigCli, localToken, "本机", localId));
-            throw new Exception("oversized output must fail");
-        }
-        catch (EasyTierHudReadException e)
-        {
-            sw.Stop();
-            Check(e.Overview == EasyTierHudIssue.OutputTooLarge && e.Detail == EasyTierHudIssue.OutputTooLarge
-                && sw.ElapsedMilliseconds < 4500,
-                "oversized CLI output cancels immediately without waiting for timeout");
-        }
-
-        try
-        {
-            _ = await EasyTierHudReader.ReadAsync(new EasyTierHudEndpoint(6, Path.Combine(scratch, "missing-cli"), localToken, "本机", localId));
-            throw new Exception("missing binary must fail");
-        }
-        catch (EasyTierHudReadException e)
-        {
-            Check(e.Overview == EasyTierHudIssue.StartFailed && e.Detail == EasyTierHudIssue.StartFailed,
-                "missing CLI reports StartFailed for both queries");
-        }
-
-        string timeoutCli = Path.Combine(scratch, "timeout-cli");
-        File.WriteAllText(timeoutCli,
-            "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\n" +
-            "if [ \"$5\" = -v ]; then cat details; else exec sleep 10; fi\n");
-        File.SetUnixFileMode(timeoutCli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var timedOutOverview = await EasyTierHudReader.ReadAsync(
-            new EasyTierHudEndpoint(7, timeoutCli, localToken, "本机", localId));
-        var timedOutLocal = timedOutOverview.Peers.Single(p => p.Local);
-        Check(timedOutOverview.OverviewIssue == EasyTierHudIssue.TimedOut
-            && timedOutOverview.DetailIssue == EasyTierHudIssue.None
-            && timedOutLocal.Token == localToken
-            && timedOutOverview.Peers.Single(p => p.Public).RxPackets == 5
-            && timedOutOverview.Peers.Single(p => p.Id == 33).NextHop == 22,
-            "timed out overview still runs verbose query independently and keeps real peer data");
-
-        try
-        {
-            _ = await EasyTierHudReader.ReadAsync(Make(3));
-            throw new Exception("two broken CLI queries must not report success");
-        }
-        catch (EasyTierHudReadException e)
-        {
-            Check(e.Overview == EasyTierHudIssue.RpcFailed && e.Detail == EasyTierHudIssue.OutputInvalid,
-                "two broken queries are reported separately without raw output");
-        }
-    }
-    finally { Directory.Delete(scratch, recursive: true); }
+    await EasyTierHudReader.ReadAsync(fastEndpoint);
+    throw new Exception("missing provider should fail");
+}
+catch (EasyTierHudReadException e)
+{
+    Check(e.Overview == EasyTierHudIssue.RpcFailed && e.Detail == EasyTierHudIssue.RpcFailed,
+        "no CLI fallback without a managed provider");
 }

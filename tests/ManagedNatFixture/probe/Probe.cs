@@ -120,15 +120,44 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             return;
         }
         await Wait(Ready,"default integrated direct path",15000);
-        Check(true,"default integrated direct path is ready");
+        bool Selected() => (bool)bond.GetType().GetMethod("DirectSelected",F)!.Invoke(bond,[remote])!;
+        if (Env("FIX_MAPPING") == "slow-direct")
+        {
+            long Iterations() => (long)bond.GetType().GetMethod("DirectIterations", F)!.Invoke(bond, [remote])!;
+            // Wait through initial estimates and a full hold interval before measuring idle work.
+            await Task.Delay(2000);
+            await Wait(() => Ready() && !Selected(), "verified direct is idle before sampling");
+            long before = Iterations();
+            await Task.Delay(3000);
+            long iterations = Iterations() - before;
+            Check(iterations is >= 6 and <= 30, $"standby direct send loop ran {iterations} times over 3s");
+            Check(Ready() && !Selected(), "slow but verified P2P stays on standby");
+            var view = ((Delegate)Get(hud,"ManagedSnapshot")!).DynamicInvoke()!;
+            var rows = ((System.Collections.IEnumerable)Get(view,"Peers")!).Cast<object>();
+            Check(rows.Any(x => (bool)Get(x,"ManagedFirstHop")! && (uint)Get(x,"NextHop")! != 0 &&
+                ((string?)Get(x,"ManagedDetail"))?.Contains("直连（备用）") == true),
+                "F9 shows the selected relay and standby direct path");
+            Signal("standby-" + role);
+            await Wait(() => Seen("standby-" + opposite), "both sides on relay");
+            SendChat("standby-" + role);
+            await Wait(() => HasChat("standby-" + opposite, other), "relay chat with live P2P standby");
+            return;
+        }
+        await Wait(Selected, "direct is selected for outgoing traffic");
+        Check(true,"integrated direct path is selected");
         Signal("auto-pair-up-"+role);
         await Wait(()=>Seen("auto-pair-up-"+opposite),"other direct ready");
         SendChat("auto-direct-"+role);
         await Wait(()=>HasChat("auto-direct-"+opposite,other),"live game chat over direct");
         var stats=(string?)bond.GetType().GetMethod("DirectStatus",F)!.Invoke(bond,[remote]);
         Check(stats is not null && !stats.Contains("收 0 包") && !stats.Contains("发 0 包"),
-            "live game chat and nonzero direct counters with no explicit setting");
+            "live game chat and nonzero direct counters on selected direct route");
 
+        if (Env("FIX_DUP") == "1" && Env("FIX_ONE_NODE") == "1")
+        {
+            await Wait(() => (long)Get(bond,"DuplicatesBeforeEnet")! > 0, "direct and relay deduplication");
+            Check((long)Get(bond,"RedundantPackets")! > 0, "one relay plus direct can send two copies");
+        }
         var snapshot=((Delegate)Get(hud,"ManagedSnapshot")!).DynamicInvoke()!;
         var peers=((System.Collections.IEnumerable)Get(snapshot,"Peers")!).Cast<object>().ToArray();
         bool ipv6=Env("FIX_MAPPING")=="ipv6";
@@ -157,6 +186,17 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(!peers.Any(x=>(string?)Get(x,"Tunnel")==label) &&
             peers.Any(x=>(bool)Get(x,"ManagedFirstHop")! && (uint)Get(x,"NextHop")! !=0),
             "F9 switches to verified first relay hop without inventing public tail");
+        if (Env("FIX_RETRY") == "1")
+        {
+            await Wait(() => Seen("auto-restored"), "restore mapping after lane has terminated", 15000);
+            await Wait(Selected, "P2P renegotiated on a fresh socket", 40000);
+            Signal("retry-ready-" + role);
+            await Wait(() => Seen("retry-ready-" + opposite), "remote renegotiated");
+            SendChat("retry-chat-" + role);
+            await Wait(() => HasChat("retry-chat-" + opposite, other), "reliable chat after renegotiation");
+            Check(ReferenceEquals(CurrentTransport(), transport) && service.IsConnected && Ready(),
+                "direct recovered after long outage on same running game service");
+        }
     }
 
     async Task CheckDirect(INetGameService service,bool isHost,ulong other)
@@ -357,6 +397,63 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         SendChat(myself+"-backup-chat");
         await Wait(()=>HasChat(theirs+"-backup-chat",other),"bidirectional reliable game delivery over backup alone");
         Check(true,"received game message over backup alone");
+        if (mode == "both" && Env("FIX_HEALTH") == "1")
+        {
+            var histories = (Array)Static("ReportHistory")!;
+            object history = histories.GetValue(0)!;
+            Check((long)Get(history,"Up")! > 0 && (long)Get(history,"Down")! > 0 &&
+                ((string[])Get(history,"Events")!).Length >= 2, "per-player payloads and failover recorded with HUD closed");
+            var hud = GetTree().Root.GetNode<Node>("Sts2LanConnectRuntimeMonitor/Sts2EasyTierNetworkHud");
+            void Hud(string method, params object[] args) => hud.GetType().GetMethod(method,F)!.Invoke(hud,args);
+            Hud("Toggle");
+            Hud("SetView",1);
+            await Wait(()=>hud.FindChild("PeerHistory",true,false) != null,"player history in real list");
+            var historyPanel = (Control)hud.FindChild("PeerHistory",true,false);
+            historyPanel.GetParent().GetParent().FindChild("EasyTierConnectionDetailsToggle",true,false).EmitSignal(Button.SignalName.Pressed);
+            await Wait(()=>historyPanel.GetChildren().OfType<Label>().Any(x=>x.Text.Contains("累计")),"list renders history");
+            Check(historyPanel.IsVisibleInTree(),"F9 expanded list shows per-player data");
+            Hud("SetView",0);
+            await Wait(()=>hud.GetType().GetField("_graph",F)!.GetValue(hud)!=null,"topology view ready");
+            var graph = (Control)hud.GetType().GetField("_graph",F)!.GetValue(hud)!;
+            var nodes = (Dictionary<uint,Rect2>)graph.GetType().GetField("_nodes",F)!.GetValue(graph)!;
+            var pos = nodes.Values.Select(b=>b.GetCenter()).First(p=>graph.GetType().GetMethod("PlayerAt",F)!.Invoke(graph,[p])!=null);
+            var viewport = graph.GetParent().GetParent();
+            void Click(bool down)
+            {
+                using var click = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = graph.Position + pos * graph.Scale };
+                viewport.GetType().GetMethod("CanvasInput",F)!.Invoke(viewport,[click]);
+            }
+            Click(true);
+            Click(false);
+            Check(hud.FindChild("PlayerDiagnostics",true,false)!=null,"topology click opens shared diagnostics");
+            Hud("SetView",2);
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            Check(hud.FindChild("PlayerDiagnostics",true,false)==null,"compact mode removes diagnostics popup");
+            Hud("Toggle");
+            var settings = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierNodeSettings")!;
+            var panel = new PanelContainer { Size = new Vector2(680, 520) };
+            AddChild(panel);
+            var shell = new VBoxContainer();
+            panel.AddChild(shell);
+            settings.GetMethod("ShowHealth",F)!.Invoke(null,[panel,shell,Env("FIX_RELAYS").Split(' '),"自动优化",false,true]);
+            Button Btn(string name) => (Button)panel.FindChild(name,true,false);
+            var input = (LineEdit)panel.FindChild("RoomCheck",true,false);
+            input.Text = "invalid";
+            Btn("StartCheck").EmitSignal(Button.SignalName.Pressed);
+            Check(Btn("ExportHealth").Disabled, "invalid code cannot produce stale report");
+            input.Text = (string)_room.GetType().GetMethod("Encode",F)!.Invoke(_room,null)!;
+            Btn("StartCheck").EmitSignal(Button.SignalName.Pressed);
+            await Wait(()=>!Btn("ExportHealth").Disabled,"health result");
+            Btn("ExportHealth").EmitSignal(Button.SignalName.Pressed);
+            string report = File.ReadAllText(Directory.GetFiles(ProjectSettings.GlobalizePath("user://logs"),"lan-health-*.txt").Last());
+            Check(report.Contains("共同中继 2") && report.Contains("1 个节点通过") && report.Contains("近 60 秒") &&
+                !report.Contains("127.0.0.1") && !report.Contains((string)Get(_room,"Secret")!) &&
+                !report.Contains((string)Get(_room,"Name")!) && !report.Contains(GuestId.ToString()),
+                "health check identifies surviving relay and exports anonymous history");
+            Btn("HealthBack").EmitSignal(Button.SignalName.Pressed);
+            Check(shell.Visible, "return restores node settings");
+            panel.QueueFree();
+        }
         Signal(myself+"-backup-good");
         await Wait(()=>Seen(theirs+"-backup-good"),"both backup messages arrived");
     }
@@ -794,7 +891,9 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 throw new InvalidOperationException("Refusing to use node settings outside fixture profile");
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
             File.WriteAllText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
-                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,ExpandedRelayPool=false,LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",StoreRoomCodes=Env("FIX_COLD")=="1"
+                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,
+                Mode=Env("FIX_BOND")=="managed-direct" && Env("FIX_ONE_NODE")!="1" && Env("FIX_MAPPING")!="slow-direct" ? "PreferDirect" : (string?)null,
+                LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",StoreRoomCodes=Env("FIX_COLD")=="1"
             }));
             if (Env("FIX_CONSENT")=="guest" && Env("FIX_ROLE")=="host")
             {

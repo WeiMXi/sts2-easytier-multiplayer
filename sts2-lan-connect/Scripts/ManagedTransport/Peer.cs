@@ -18,15 +18,56 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         internal readonly uint Id = (uint)RandomNumberGenerator.GetInt32(1,int.MaxValue);
         internal uint Ip=initialIp;
         internal readonly uint InitialIp=initialIp;
-        private readonly Dictionary<uint,uint> leases=new();
-        internal uint Lease(uint remote,Func<uint,bool> occupied)
+        internal const long IdleMs = 120_000;
+        private sealed class LeaseState(uint address, long now)
         {
-            lock(leases)
+            internal readonly uint Address = address;
+            internal long Last = now;
+        }
+        private readonly Dictionary<uint, LeaseState> leases = new();
+        private readonly Dictionary<uint, uint> owners = new();
+        internal uint Lease(uint remote, long now)
+        {
+            lock (leases)
             {
-                if(leases.TryGetValue(remote,out var have)) return have;
-                for(uint a=0x0a000040;a<=0x0a0000f7;a++)
-                    if(!leases.ContainsValue(a) && !occupied(a)) { leases.Add(remote,a);return a; }
+                if (leases.TryGetValue(remote, out var have))
+                {
+                    have.Last = now;
+                    return have.Address;
+                }
+                for (uint ip = 0x0a000040; ip <= 0x0a0000f7; ip++)
+                {
+                    if (!owners.TryAdd(ip, remote)) continue;
+                    leases.Add(remote, new(ip, now));
+                    return ip;
+                }
                 return 0;
+            }
+        }
+
+        internal bool Owns(uint remote, uint address, long? receivedAt = null)
+        {
+            lock (leases)
+            {
+                if (!leases.TryGetValue(remote, out var lease) || lease.Address != address) return false;
+                if (receivedAt.HasValue) lease.Last = receivedAt.Value;
+                return true;
+            }
+        }
+
+        // Remove the old forwarding state before making the address available again.
+        internal void Sweep(long now, Func<uint, bool> retain, Action<uint> retire)
+        {
+            lock (leases)
+            {
+                foreach (var (remote, lease) in leases)
+                {
+                    if (now - lease.Last < IdleMs) continue;
+                    if (retain(lease.Address)) { lease.Last = now; continue; }
+                    retire(lease.Address);
+                    owners.Remove(lease.Address);
+                    leases.Remove(remote);
+                }
             }
         }
     }
@@ -83,6 +124,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     internal int Rejected => rejects;
     internal uint Id => id;
     internal TaskCompletionSource Advertised { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Action? BeforeLease;
     internal event Func<uint,ushort,ushort,byte[],Task>? Datagram;
 
     private async Task<bool> Send(byte type,uint to,byte[] body,bool encrypt,CancellationToken stop,bool pong=false)
@@ -180,7 +222,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
 
     private async Task ConnectOnce(Uri url,CancellationToken ct,bool discovered)
     {
-        if (url.Port is <1 or >65535 || url.UserInfo.Length!=0 || url.Query.Length!=0 || url.Fragment.Length!=0)
+        if (!RelayDiscovery.Direct(url, configured: !discovered) || url.UserInfo.Length!=0 || url.Query.Length!=0 || url.Fragment.Length!=0)
             throw new ArgumentException("Invalid configured relay URL");
         if (url.Scheme=="tcp")
         {
@@ -225,7 +267,10 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
 
     // Keep logical peer id, address allocation, and the game sockets live. Retry
     // only the original relay. Do not reroute to a different endpoint mid-room.
-    internal async Task Run(Uri endpoint, CancellationToken ct, bool discovered=false)
+    internal static int RetryDelay(int failures, bool hasBackup) =>
+        !hasBackup || failures < 2 ? 1000 : 1000 << Math.Min(failures - 1, 3);
+
+    internal async Task Run(Uri endpoint, CancellationToken ct, bool discovered=false, Func<bool>? hasBackup=null)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -234,10 +279,11 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                 (Transient(e) || e is ObjectDisposedException))
             {
                 await CloseLink(ct);
+                int failures = 0;
                 report?.Invoke("relay link interrupted; retrying original endpoint");
                 while (!ct.IsCancellationRequested)
                 {
-                    await Task.Delay(1000,ct);
+                    await Task.Delay(RetryDelay(failures++, hasBackup?.Invoke() == true), ct);
                     using var attempt=CancellationTokenSource.CreateLinkedTokenSource(ct);
                     attempt.CancelAfter(TimeSpan.FromSeconds(3));
                     try
@@ -255,8 +301,9 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         }
     }
 
-    internal async Task RunBondLink(Uri endpoint,bool discovered,CancellationToken ct)
+    internal async Task RunBondLink(Uri endpoint,bool discovered,CancellationToken ct,Func<bool> hasBackup)
     {
+        int failures = 0;
         while(!ct.IsCancellationRequested)
         {
             try
@@ -267,11 +314,12 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                     await Connect(endpoint,timer.Token,discovered);
                 }
                 EnableReconnect();
-                await Run(endpoint,ct,discovered);
+                failures = 0;
+                await Run(endpoint,ct,discovered,hasBackup);
             }
             catch(Exception e) when(!ct.IsCancellationRequested &&
                 (Transient(e) || e is ObjectDisposedException or InvalidDataException))
-            { await CloseLink(ct); await Task.Delay(1000,ct); }
+            { await CloseLink(ct); await Task.Delay(RetryDelay(failures++, hasBackup?.Invoke() == true), ct); }
         }
     }
 
@@ -307,23 +355,31 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     private async Task Maintain(CancellationToken ct)
     {
         uint count=1;
+        uint? advertisedIp = null;
+        byte[] syncBody = [];
+        byte[] descriptor = Join(S(1,name),S(2,"OspfRouteRpc"),S(3,"OspfRouteRpc"),N(4,1));
+        byte[] seq = new byte[4];
         while (!ct.IsCancellationRequested)
         {
             if (Environment.TickCount64-Interlocked.Read(ref lastPong)>6500)
                 throw new IOException("Relay stopped replying to keepalive");
-            byte[] seq=new byte[4];
             pingSequence=count++;
             Le(seq,pingSequence);
             Interlocked.Exchange(ref pingSentAt,Environment.TickCount64);
             await Send(4,relay,seq,false,ct);
             uint addr=VirtualIp;
-            byte[] self=Join(N(1,id),B(2,uuid),addr==0?[]:B(4,N(1,addr)),S(6,nodeToken),
-                N(9,addr==0?1UL:2UL),S(10,"2.6.4"),B(11,[]),N(12,session),N(13,24));
-            byte[] row=Join(B(1,Join(N(1,id),N(2,1))),B(2,V(relay)));
-            byte[] req=Join(N(1,id),N(2,session),N(3,1),B(4,B(1,self)),B(7,B(1,row)));
+            // Identity and relay are constant for this link. Rebuild only after a lease.
+            if (advertisedIp != addr)
+            {
+                advertisedIp = addr;
+                byte[] self=Join(N(1,id),B(2,uuid),addr==0?[]:B(4,N(1,addr)),S(6,nodeToken),
+                    N(9,addr==0?1UL:2UL),S(10,"2.6.4"),B(11,[]),N(12,session),N(13,24));
+                byte[] row=Join(B(1,Join(N(1,id),N(2,1))),B(2,V(relay)));
+                byte[] req=Join(N(1,id),N(2,session),N(3,1),B(4,B(1,self)),B(7,B(1,row)));
+                syncBody = Join(B(2,req),N(3,3000));
+            }
             lastSyncTransaction=Random64();
-            await Rpc(8,relay,lastSyncTransaction,Join(S(1,name),S(2,"OspfRouteRpc"),S(3,"OspfRouteRpc"),N(4,1)),
-                Join(B(2,req),N(3,3000)),!shared,ct);
+            await Rpc(8,relay,lastSyncTransaction,descriptor,syncBody,!shared,ct);
             if (VirtualIp==0 && Route(HostAddress,out var host))
             {
                 leaseHost=host;
@@ -375,7 +431,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         if (type==1)
         {
             if (!encrypted || !ReadUdp(payload,VirtualIp,out var src,out var sp,out var dp,out var bytes) ||
-                !Route(src,out var known) || known!=from || bytes.Length>1416)
+                !Route(src,out var known) || known!=from || bytes.Length>1416 ||
+                (hostLeaseServer && !identity.Owns(from,src,Environment.TickCount64)))
                 throw new InvalidDataException("UDP not from a known authenticated room route");
             if (Datagram is not null) await Datagram(src,sp,dp,bytes);
             if (sp!=33771 && dp!=33771) return;
@@ -422,7 +479,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         uint requested=checked((uint)body.Num(2));
         if (hostLeaseServer && type==8 && requested==0)
         {
-            var ip=identity.Lease(from,routes.ContainsKey);
+            BeforeLease?.Invoke();
+            var ip=identity.Lease(from,Environment.TickCount64);
             if(ip==0) return;
             report?.Invoke("address lease granted");
             await SendLease(9,from,nonce,ip,ct);
@@ -484,7 +542,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             var p=new Pb(info);
             uint addr=checked((uint)new Pb(p.Bytes(4)).Num(1)), peer=checked((uint)p.Num(1));
             if (addr==VirtualIp || (addr&0xffffff00)!=(HostAddress&0xffffff00) || (addr&255) is 0 or 255 ||
-                peer==0 || peer==id || peer==relay) continue;
+                peer==0 || peer==id || peer==relay ||
+                (hostLeaseServer && !identity.Owns(peer, addr))) continue;
             var now=Environment.TickCount64;
             if (routes.TryGetValue(addr,out var old) && old.Id==peer)
             {
@@ -503,14 +562,21 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         await Rpc(9,from,rpc.Num(3),[],B(1,Join(N(1,1),N(2,session))),!shared,ct);
     }
 
+    internal void Forget(uint address)
+    {
+        routes.TryRemove(address, out _);
+        records.TryRemove(address, out _);
+    }
+
     internal bool Route(uint dst,out uint dest)
     {
         if (routes.TryGetValue(dst,out var route)) { dest=route.Id; return true; }
         dest=0; return false;
     }
-    internal async Task<bool> SendUdp(uint dst,ushort sport,ushort dport,byte[] payload,CancellationToken ct)
+    internal async Task<bool> SendUdp(uint dst,ushort sport,ushort dport,byte[] payload,CancellationToken ct,uint expectedPeer = 0)
     {
-        if (!LinkReady || !Route(dst,out var target)) return false;
+        if (!LinkReady || !Route(dst,out var target) || (expectedPeer != 0 && expectedPeer != target) ||
+            (hostLeaseServer && !identity.Owns(target, dst))) return false;
         if (!await Send(1,target,IpUdp(VirtualIp,dst,sport,dport,payload),true,ct)) return false;
         if (sport!=33771 && dport!=33771) return true;
         Interlocked.Increment(ref dataTx); Interlocked.Add(ref txBytes,payload.Length);

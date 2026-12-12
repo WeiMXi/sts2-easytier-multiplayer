@@ -273,30 +273,30 @@ static void Run(Assembly mod, string[] paths)
     try
     {
         var storeType = mod.GetType("Sts2LanConnect.Scripts.EasyTierRoomStore", true)!;
-        var store = Activator.CreateInstance(storeType, fields, null, [directory], null)!;
-        remembered.GetMethod("Load", s)!.Invoke(null, [store]);
+        stateProperty.SetValue(null, empty);
         var older = roomType.GetMethod("Create", s)!.Invoke(null, null)!;
-        remembered.GetMethod("SetHost", s)!.Invoke(null, ["synthetic-key", older]);
-        join.GetMethod("RememberJoinedRoom", s)!.Invoke(null, [older]);
-        join.GetMethod("RememberJoinedRoom", s)!.Invoke(null, [syntheticRoom]);
-        if (OperatingSystem.IsLinux())
-        {
-            var file = Path.Combine(directory, "rooms-v1");
-            Check(File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite)
-                && File.GetUnixFileMode(directory) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
-                && Directory.GetFiles(directory).Length == 1,
-                "Linux credential file and directory are private and no temp copies survive");
-        }
+        roomType.GetProperty("RelayKey", fields)!.SetValue(older, "0123456789abcdef");
+        roomType.GetProperty("RelayKey", fields)!.SetValue(syntheticRoom, "0123456789abcdef");
+        remembered.GetMethod("SetHost", s)!.Invoke(null, [new string('a', 64), older]);
+        remember.Invoke(null, [older]);
+        remember.Invoke(null, [syntheticRoom]);
+        var json = (string)storeType.GetMethod("SerializeState", s)!.Invoke(null, [stateProperty.GetValue(null)])!;
+        var envelope = mod.GetType("Sts2LanConnect.Scripts.RoomCodeEnvelope", true)!;
+        using var vault = (IDisposable)envelope.GetMethod("Create", s)!.Invoke(null, ["test-only-password"])!;
+        var sealedText = (string)envelope.GetMethod("Seal", fields)!.Invoke(vault, [json])!;
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "vault"), sealedText);
         var startChild = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
         foreach (string a in new[] { Assembly.GetExecutingAssembly().Location, paths[0], paths[1], "--read-rooms", directory })
             startChild.ArgumentList.Add(a);
         using var child = Process.Start(startChild)!;
         if (!child.WaitForExit(15_000)) { child.Kill(true); throw new InvalidOperationException("Restart fixture timed out"); }
         Check(child.ExitCode == 0, "a completely fresh process restores hosted and multiple guest room credentials");
-        File.WriteAllText(Path.Combine(directory, "rooms-v1"), "broken");
         bool corruptRejected = false;
-        try { storeType.GetMethod("Read", fields)!.Invoke(store, null); }
-        catch (TargetInvocationException ex) when (ex.InnerException is System.Text.Json.JsonException or IOException)
+        var bytes = Convert.FromBase64String(sealedText);
+        bytes[^1] ^= 1;
+        try { envelope.GetMethod("Unlock", s)!.Invoke(null, [Convert.ToBase64String(bytes), "test-only-password"]); }
+        catch (TargetInvocationException ex) when (ex.InnerException is System.Security.Cryptography.CryptographicException)
         { corruptRejected = true; }
         Check(corruptRejected, "corrupted credential file is rejected");
     }
@@ -319,11 +319,13 @@ static void VerifyColdProcess(Assembly mod, string directory)
 {
     const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     var storeType = mod.GetType("Sts2LanConnect.Scripts.EasyTierRoomStore", true)!;
-    var store = Activator.CreateInstance(storeType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-        null, [directory], null)!;
+    var envelope = mod.GetType("Sts2LanConnect.Scripts.RoomCodeEnvelope", true)!;
+    var result = (System.Runtime.CompilerServices.ITuple)envelope.GetMethod("Unlock", flags)!
+        .Invoke(null, [File.ReadAllText(Path.Combine(directory, "vault")), "test-only-password"])!;
+    using var vault = (IDisposable)result[0]!;
+    var state = storeType.GetMethod("ParseState", flags)!.Invoke(null, [result[1]])!;
     var remembered = mod.GetType("Sts2LanConnect.Scripts.EasyTierRememberedRooms", true)!;
-    remembered.GetMethod("Load", flags)!.Invoke(null, [store]);
-    var state = remembered.GetProperty("Current", flags)!.GetValue(null)!;
+    remembered.GetProperty("Current", flags)!.SetValue(null, state);
     var host = state.GetType().GetProperty("Host")!.GetValue(state);
     var guests = (Array)state.GetType().GetProperty("Guests")!.GetValue(state)!;
     var checkpoint = (string?)state.GetType().GetProperty("Checkpoint")!.GetValue(state);
@@ -331,7 +333,7 @@ static void VerifyColdProcess(Assembly mod, string directory)
     var join = mod.GetType("Sts2LanConnect.Scripts.JoinFriendScreenPatches", true)!;
     var resumeTag = resume.GetMethod("Marker", flags)!.Invoke(null, [host]);
     var match = join.GetMethod("FindRememberedRoom", flags)!.Invoke(null, [resumeTag]);
-    if (checkpoint != "synthetic-key" || host is null || guests.Length != 2
+    if (checkpoint != new string('a', 64) || host is null || guests.Length != 2
         || !Equals(guests.GetValue(1), host) || Equals(guests.GetValue(0), host)
         || !Equals(match, host)) throw new InvalidOperationException("Cold room lookup failed");
 }

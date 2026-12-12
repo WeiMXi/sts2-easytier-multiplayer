@@ -6,16 +6,32 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierClientInitializer.cs" Link="EasyTierClientInitializer.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierDiagnostics.cs" Link="EasyTierDiagnostics.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/SessionLifecycle.cs" Link="SessionLifecycle.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierConnectProgressState.cs" Link="EasyTierConnectProgressState.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierEnetMtu.cs" Link="EasyTierEnetMtu.cs"/>
-    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierSession.cs" Link="EasyTierSession.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierPeerCatalog.cs" Link="EasyTierPeerCatalog.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudIdentity.cs" Link="EasyTierHudIdentity.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudReader.cs" Link="EasyTierHudReader.cs"/>
-    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierProcessEnvironment.cs" Link="EasyTierProcessEnvironment.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudText.cs" Link="EasyTierHudText.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/LanConnectConstants.cs" Link="LanConnectConstants.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRoom.cs" Link="EasyTierRoom.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierInviteWire.cs" Link="EasyTierInviteWire.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRoomStore.cs" Link="EasyTierRoomStore.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/RoomCodeEnvelope.cs" Link="RoomCodeEnvelope.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectLane.cs" Link="ManagedDirectLane.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectPath.cs" Link="ManagedDirectPath.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedStun.cs" Link="ManagedStun.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ProbeWindow.cs" Link="ProbeWindow.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/BondTransport.cs" Link="BondTransport.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/LoopbackTransport.cs" Link="LoopbackTransport.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/TransportSession.cs" Link="TransportSession.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/Peer.cs" Link="Peer.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RelayDiscovery.cs" Link="RelayDiscovery.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/UdpRelay.cs" Link="UdpRelay.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/Wire.cs" Link="Wire.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/PathSelection.cs" Link="PathSelection.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RouteHistory.cs" Link="RouteHistory.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/DirectRetry.cs" Link="DirectRetry.cs"/>
   </ItemGroup>
 </Project>

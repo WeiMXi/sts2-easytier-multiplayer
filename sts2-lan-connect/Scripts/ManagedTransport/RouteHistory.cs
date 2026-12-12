@@ -1,0 +1,63 @@
+namespace ManagedProof;
+
+// One per transport peer. Only game payloads are counted, once before duplication
+// (successful queue admission) and once after receive-side deduplication.
+internal sealed class RouteHistory
+{
+    internal sealed record Snapshot(long Up, long Down, long UpRate, long DownRate,
+        double?[] Delay, string Current, string Backup, string[] Events);
+    private readonly double?[] delay = new double?[60];
+    private readonly Queue<string> events = new(12);
+    private long up, down, lastUp, lastDown, upRate, downRate;
+    private long second = -1, lastAt;
+    private string current = "等待连接", backup = "无";
+    private int previous = -1, reserve = -1;
+    internal void Sent(int size) => Interlocked.Add(ref up, size);
+    internal void Received(int size) => Interlocked.Add(ref down, size);
+
+    internal void Record(long now, int primary, int alternate, ReadOnlySpan<PathQuality?> paths, RoutingMode mode)
+    {
+        int direct = paths.Length - 1;
+        string Label(int i) => i < 0 ? "无" : i == direct ? "P2P" : $"中继 {i + 1}";
+        lock (delay)
+        {
+            if (previous != primary)
+            {
+                string reason = previous < 0 ? (events.Count == 0 ? "首次连接" : "恢复连接")
+                    : paths[previous] is null ? "原线路不可用"
+                    : mode == RoutingMode.PreferDirect && primary == direct ? "优先直连" : "线路评分更优";
+                current = Label(primary);
+                if (events.Count == 12) events.Dequeue();
+                events.Enqueue($"{DateTime.Now:HH:mm:ss}   {Label(previous)} → {current}   {reason}");
+                previous = primary;
+            }
+            if (reserve != alternate) { reserve = alternate; backup = Label(alternate); }
+            long tick = now / 1000;
+            if (tick <= second) return;
+            for (long i = Math.Max(second + 1, tick - 59); i < tick; i++) delay[i % 60] = null;
+            delay[tick % 60] = primary >= 0 && paths[primary] is { Samples: > 0 } q ? q.Rtt : null;
+            long tx = Interlocked.Read(ref up), rx = Interlocked.Read(ref down);
+            if (second >= 0)
+            {
+                upRate = (tx - lastUp) * 1000 / (now - lastAt);
+                downRate = (rx - lastDown) * 1000 / (now - lastAt);
+            }
+            (second,lastAt,lastUp,lastDown) = (tick,now,tx,rx);
+        }
+    }
+
+    internal Snapshot Read(long now)
+    {
+        lock (delay)
+        {
+            var samples = new double?[60];
+            for (int i = 0; i < 60; i++)
+            {
+                long t = now / 1000 - 59 + i;
+                if (t >= 0 && t <= second && t > second - 60) samples[i] = delay[t % 60];
+            }
+            return new(Interlocked.Read(ref up), Interlocked.Read(ref down), upRate, downRate,
+                samples, current, backup, events.Reverse().ToArray());
+        }
+    }
+}

@@ -9,7 +9,7 @@ namespace ManagedProof;
 // Standard EasyTier foreign networks, one game UDP socket. On-wire
 // sequence and path-health payloads are room-private (protected by EasyTier).
 internal sealed class BondTransport(bool host,int port,string name,string secret,string token,
-    (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] endpoints, Func<int> allowed,Action<string> report,bool latencyFirst)
+    (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] endpoints, Func<int> allowed,Action<string> report,RoutingMode mode)
 {
     private const ushort Game=LoopbackTransport.GamePort, ProbePort=33772, GuestPort=44001;
     private const uint HostIp=LoopbackTransport.HostIp;
@@ -52,12 +52,14 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 {
                     if(!guests.TryGetValue(target,out var participant) || !Decode(frame,participant.Seen))return false;
                     await participant.Socket.SendAsync(frame.AsMemory(Header),ct);
+                    participant.Choice.History.Received(frame.Length - Header);
                 }
                 else
                 {
                     int source=allowed();
                     if(source is <1 or >65535 || !Decode(frame,hostSeen))return false;
                     await _directGuestSocket!.SendAsync(frame.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,source),ct);
+                    _guestChoice.History.Received(frame.Length - Header);
                 }
                 return true;
             },_directStop,socket);
@@ -78,9 +80,10 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     internal bool IsDirectReady(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Ready;
     internal bool IsDirectFinished(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Finished;
     internal string? DirectStatus(uint target)=>_direct.TryGetValue(target,out var lane)
-        ? lane.Ready ? $"P2P 直连 · 收 {lane.Rx} 包/{lane.RxBytes} B · 发 {lane.Tx} 包/{lane.TxBytes} B" : (lane.Finished ? "P2P 验证未通过 · 使用中继" : $"P2P 探测中（{lane.Paths} 个候选） · 使用中继")
+        ? lane.Ready ? $"P2P 直连{(DirectSelected(target) ? "（选用）" : "（备用）")} · {lane.Quality(Environment.TickCount64).Describe()} · 收 {lane.Rx} 包/{lane.RxBytes} B · 发 {lane.Tx} 包/{lane.TxBytes} B" : (lane.Finished ? "P2P 验证未通过 · 使用中继" : $"P2P 探测中（{lane.Paths} 个候选） · 使用中继")
         : null;
 #if STS2_DIRECT_LAB
+    internal long DirectIterations(uint target) => _direct.TryGetValue(target, out var lane) ? lane.Iterations : -1;
     private readonly object _labGate=new();
     private DirectLaneLab? _lab;
     private uint _labRemote;
@@ -110,6 +113,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 {
                     if(!guests.TryGetValue(remote,out var participant) || !Decode(frame,participant.Seen))return false;
                     await participant.Socket.SendAsync(frame.AsMemory(Header),ct);
+                    participant.Choice.History.Received(frame.Length - Header);
                 }
                 else
                 {
@@ -128,90 +132,108 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if(drop is not null)await drop.DisposeAsync();
     }
 #endif
-    private readonly LaneChoice _guestChoice=new();
-    internal int ActivePath => host ? guests.OrderBy(g=>g.Key).Select(g=>Select(g.Key,g.Value))
-        .OfType<Path>().FirstOrDefault()?.Lane??-1 : Select(HostIp,null)?.Lane??-1;
-    internal Peer? Best=>paths.FirstOrDefault(p=>p.Lane==ActivePath)?.Peer ??
-        paths.FirstOrDefault(p=>p.Peer.LinkReady)?.Peer ?? paths.FirstOrDefault()?.Peer;
+    private readonly PathSelection _guestChoice = new();
+    private int RelayLane(int index) => index >= 0 && index < paths.Length ? paths[index].Lane : -1;
+    internal RouteHistory.Snapshot? Inspect(uint id)
+    {
+        if (host)
+            return guests.Values.FirstOrDefault(g => g.Owner == id)?.Choice.History.Read(Environment.TickCount64);
+        return paths.Any(p => p.Peer.Route(HostIp, out var owner) && owner == id)
+            ? _guestChoice.History.Read(Environment.TickCount64) : null;
+    }
+
+    internal IEnumerable<RouteHistory.Snapshot> Histories() => host
+        ? guests.Values.Select(g => g.Choice.History.Read(Environment.TickCount64))
+        : [_guestChoice.History.Read(Environment.TickCount64)];
+
+    internal int ActivePath => RelayLane(host
+        ? guests.OrderBy(g => g.Key).Select(g => g.Value.Choice.Current).FirstOrDefault(i => i >= 0, -1)
+        : _guestChoice.Current);
+    internal Peer? Best
+    {
+        get
+        {
+            int active = ActivePath;
+            return paths.FirstOrDefault(p => p.Lane == active)?.Peer ??
+                paths.FirstOrDefault(p => p.Peer.LinkReady)?.Peer ?? paths.FirstOrDefault()?.Peer;
+        }
+    }
     private bool Viable(Path p,uint target,Guest? g) => p.Peer.LinkReady &&
         (g?.Valid(p.Index)??p.Valid) && p.Peer.Route(target,out _);
-    internal record Observation(uint Id,int Lane,bool Ready,bool Selected,long Rtt);
+
+    private static PathQuality Quality(Path path, Guest? guest, long now) =>
+        guest is null ? path.Probes.Quality(now) : guest.Probes[path.Index]?.Quality(now) ?? default;
+
+    private int Select(uint target, Guest? guest, Span<PathQuality?> candidates)
+    {
+        long now = Environment.TickCount64;
+        foreach (var p in paths)
+            candidates[p.Index] = Viable(p, target, guest) ? Quality(p, guest, now) : null;
+        candidates[^1] = _direct.TryGetValue(target, out var lane) && lane.Ready ? lane.Quality(now) : null;
+        return (guest?.Choice ?? _guestChoice).Update(candidates, mode, now);
+    }
+
+    private void RefreshChoice(uint target, Guest? guest)
+    {
+        Span<PathQuality?> candidates = stackalloc PathQuality?[paths.Length + 1];
+        Select(target, guest, candidates);
+    }
+
+    internal bool DirectSelected(uint target) => IsDirectReady(target) &&
+        (host ? guests.TryGetValue(target, out var guest) && guest.Choice.Current == paths.Length
+              : target == HostIp && _guestChoice.Current == paths.Length);
+
+    internal record Observation(uint Id, int Lane, bool Ready, bool Selected, PathQuality Quality)
+    {
+        internal long Rtt => Quality.Samples > 0 ? (long)Quality.Rtt : -1;
+    }
     internal Observation[] Observe(uint target)
     {
-        Guest? g=null;
-        if(host && !guests.TryGetValue(target,out g))return [];
-        var selected=Select(target,g);
-        return paths.Select(p=>new Observation(p.Peer.RelayId,p.Lane,Viable(p,target,g),ReferenceEquals(p,selected),
-            (g?.Samples[p.Index]??p.Sample).Rtt)).ToArray();
-    }
-    internal uint NextHopFor(uint target)=>Observe(target).FirstOrDefault(p=>p.Selected)?.Id??0;
-    internal long Drops=>paths.Sum(p=>Interlocked.Read(ref p.Drops));
-    private Path? Select(uint dest,Guest? g)
-    {
-        if(!latencyFirst || paths.Length<2)return paths.FirstOrDefault(p=>Viable(p,dest,g));
-        Span<long> usable = paths.Length <= 256 ? stackalloc long[paths.Length] : new long[paths.Length];
-        usable.Fill(-2);
-        foreach(var p in paths)
-            if(Viable(p,dest,g))usable[p.Index]=(g?.Samples[p.Index]??p.Sample).Rtt;
-        int which=(g?.Choice??_guestChoice).Pick(usable,Environment.TickCount64);
-        return which<0?null:paths[which];
-    }
-    internal sealed class LaneChoice
-    {
-        private readonly object gate=new();
-        private int chosen=-1;
-        private long since;
-        internal int Pick(ReadOnlySpan<long> lanes,long now)
+        Guest? guest = null;
+        if (host ? !guests.TryGetValue(target, out guest) : target != HostIp) return [];
+        int selected = (guest?.Choice ?? _guestChoice).Current;
+        long now = Environment.TickCount64;
+        var lanes = paths.Select(p => new Observation(p.Peer.RelayId, p.Lane, Viable(p, target, guest),
+            p.Index == selected, Quality(p, guest, now))).ToArray();
+        // Expiry can precede the next send/watch tick. Preview the same fallback without
+        // changing the hold timer just because the user opened the HUD.
+        if (!DirectSelected(target) && !lanes.Any(x => x.Ready && x.Selected))
         {
-            lock(gate)
+            int best = -1;
+            for (int i = 0; i < lanes.Length; i++)
             {
-                if(chosen<0 || lanes[chosen]==-2)
-                {
-                    chosen=lanes.IndexOfAnyExcept(-2L); since=now;
-                    if(chosen<0)return -1;
-                }
-                if(now-since<1600 || lanes[chosen]<0)return chosen;
-                int best=chosen;
-                for(int i=0;i<lanes.Length;i++)
-                    if(lanes[i]>=0 && lanes[i]<lanes[best])best=i;
-                if(lanes[chosen]-lanes[best]>=18) { chosen=best; since=now; }
-                return chosen;
+                if (!lanes[i].Ready) continue;
+                if (best < 0 || lanes[i].Quality.Score(mode, false) < lanes[best].Quality.Score(mode, false))
+                    best = i;
             }
+            if (best >= 0) lanes[best] = lanes[best] with { Selected = true };
         }
+        return lanes;
     }
-    private sealed class PathSample
-    {
-        private long rtt=-1,stamp=-100000;
-        internal long Rtt=>Environment.TickCount64-Interlocked.Read(ref stamp)>3000?-1:Interlocked.Read(ref rtt);
-        internal void Record(long ms,long now)
-        {
-            if(ms is <0 or >FreshMs)return;
-            long old=Rtt;
-            Interlocked.Exchange(ref rtt,old<0?ms:(3*old+ms)/4);
-            Interlocked.Exchange(ref stamp,now);
-        }
-    }
+    internal long Drops=>paths.Sum(p=>Interlocked.Read(ref p.Drops));
 
     private sealed class Path(int index,int lane,RelayDiscovery.Endpoint ep,Peer peer)
     {
         internal readonly int Index=index, Lane=lane;
         internal readonly RelayDiscovery.Endpoint Endpoint=ep;
         internal readonly Peer Peer=peer;
-        internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes)> Queue=
-            Channel.CreateBounded<(uint,ushort,ushort,byte[])>(new BoundedChannelOptions(64)
+        internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes,uint Owner)> Queue=
+            Channel.CreateBounded<(uint,ushort,ushort,byte[],uint)>(new BoundedChannelOptions(64)
                { SingleReader=true, FullMode=BoundedChannelFullMode.Wait });
-        internal long Challenge, Echo, ProbeAt, Drops;
-        internal readonly PathSample Sample=new();
+        internal long Echo, Drops;
+        internal readonly ProbeWindow<long> Probes = new(FreshMs, static (a, b) => a == b);
         internal long LastConfirm=-100000;
         internal bool Valid=>Environment.TickCount64-Interlocked.Read(ref LastConfirm)<=FreshMs;
     }
-    private sealed class Guest(UdpClient socket, bool redundantSend, int pathCount) : IDisposable
+    private sealed class Guest(UdpClient socket, bool redundantSend, int pathCount, uint owner) : IDisposable
     {
+        internal readonly uint Owner = owner;
+        internal Task Pump = Task.CompletedTask;
         internal readonly UdpClient Socket=socket;
-        internal readonly object Gate=new();
         internal readonly bool Redundant=redundantSend;
-        internal readonly long[] Challenges=new long[pathCount], Previous=new long[pathCount];
-        internal readonly long[] Confirm=Unconfirmed(pathCount), Issue=Unconfirmed(pathCount), LastEcho=new long[pathCount];
+        // Each path has a single relay reader. Only allocate windows for common paths.
+        internal readonly ProbeWindow<long>?[] Probes = new ProbeWindow<long>?[pathCount];
+        internal readonly long[] Confirm=Unconfirmed(pathCount);
         private static long[] Unconfirmed(int count)
         {
             var values = new long[count];
@@ -220,9 +242,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         }
         internal readonly SequenceWindow Seen=new();
         internal long TxSequence;
-        internal readonly LaneChoice Choice=new();
-        internal readonly PathSample[] Samples=Enumerable.Range(0,pathCount).Select(_=>new PathSample()).ToArray();
-        internal readonly long[] RttAck=new long[pathCount];
+        internal readonly PathSelection Choice=new();
         internal bool Valid(int index)=>Environment.TickCount64-Interlocked.Read(ref Confirm[index])<=FreshMs;
         public void Dispose()=>Socket.Dispose();
     }
@@ -281,17 +301,18 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         var identity=new Peer.PeerIdentity(host?HostIp:0);
         paths=endpoints.Select((e,i)=>new Path(i,e.Lane,e.Endpoint,
             new Peer(name+"-b"+e.Key,secret,identity,token,report))).ToArray();
-        var loops=new ConcurrentBag<Task>();
+        var loops=new List<Task>();
         void Start(Task t)=>loops.Add(t);
         foreach(var path in paths)
         {
-            path.Peer.Datagram+=(from,sp,dp,bytes)=>Receive(path,from,sp,dp,bytes,udp,Start,stop);
-            Start(path.Peer.RunBondLink(path.Endpoint.Uri,path.Endpoint.Discovered,stop));
+            path.Peer.Datagram+=(from,sp,dp,bytes)=>Receive(path,from,sp,dp,bytes,udp,stop);
+            Start(path.Peer.RunBondLink(path.Endpoint.Uri, path.Endpoint.Discovered, stop,
+                () => OtherRelayAvailable(path)));
             Start(Writer(path,stop));
         }
         if (!host) Start(ReceiveLocal(udp!,stop));
         var critical=loops.ToArray();
-        var watchdog=Watch(stop);
+        var watchdog=Watch(identity,stop);
         loops.Add(watchdog);
         try
         {
@@ -307,34 +328,80 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             if(lane is not null) await lane.DisposeAsync();
 #endif
             try{await Task.WhenAll(loops);}catch when(stop.IsCancellationRequested){}
-            foreach(var g in guests.Values)g.Dispose();
+            foreach(var g in guests.Values) g.Dispose();
+            try { await Task.WhenAll(guests.Values.Select(g => g.Pump)); } catch when (stop.IsCancellationRequested) { }
             foreach(var p in paths)p.Peer.Dispose();
         }
     }
 
-    private async Task Watch(CancellationToken ct)
+    private bool OtherRelayAvailable(Path failed)
     {
+        foreach (var path in paths)
+        {
+            if (path == failed || !path.Peer.LinkReady) continue;
+            if (host ? path.Peer.Advertised.Task.IsCompletedSuccessfully : Viable(path, HostIp, null))
+                return true;
+        }
+        return false;
+    }
+
+    // Keep every relay discoverable. Sample verified reserve links at 1 Hz,
+    // staggered across ticks. New, stale and selected links stay at 2 Hz.
+    internal static bool ShouldProbe(int count, int index, int tick, bool valid, int primary, int backup) =>
+        count <= 2 || !valid || primary < 0 || backup < 0 || index == primary || index == backup ||
+        ((tick + index) & 1) == 0;
+
+    private void Retire(uint address)
+    {
+        foreach (var path in paths) path.Peer.Forget(address);
+        _natHints.TryRemove(address, out _);
+        if (!guests.TryRemove(address, out var guest)) return;
+        guest.Dispose();
+        _ = guest.Pump.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+    }
+
+    private async Task Watch(Peer.PeerIdentity identity, CancellationToken ct)
+    {
+        long nextSweep = 0;
+        int tick = 0;
         while(!ct.IsCancellationRequested)
         {
-            foreach(var p in paths.Where(p=>p.Peer.LinkReady))
+            var (primary, backup) = _guestChoice.Routes;
+            tick++;
+            foreach (var p in paths)
             {
+                if (!p.Peer.LinkReady) continue;
                 if(host)
                 {
                     if(p.Peer.Advertised.Task.IsCompletedSuccessfully) ready.TrySetResult();
                 }
-                else if(p.Peer.VirtualIp!=0)
+                else if (p.Peer.VirtualIp != 0 && p.Peer.Route(HostIp, out _))
                 {
+                    if (!ShouldProbe(paths.Length, p.Index, tick, p.Valid, primary, backup)) continue;
                     byte[] probe=new byte[17];
                     probe[0]=duplicating?(byte)2:(byte)1;
                     long challenge=Wire.Random64Signed();
-                    Interlocked.Exchange(ref p.ProbeAt,Environment.TickCount64);
-                    Interlocked.Exchange(ref p.Challenge,challenge);
+                    // Initial route discovery is not a loss sample. The host may still
+                    // be waiting for the guest advertisement on this particular relay.
+                    p.Probes.Issue(challenge, Environment.TickCount64, Interlocked.Read(ref p.LastConfirm) >= 0);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(1),challenge);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(9),Interlocked.Read(ref p.Echo));
-                    p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe));
+                    p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe,0));
                     if(p.Valid) ready.TrySetResult();
                 }
             }
+            if (host)
+            {
+                long now = Environment.TickCount64;
+                if (now >= nextSweep)
+                {
+                    lock (_directGate)
+                        identity.Sweep(now, address => _direct.ContainsKey(address), Retire);
+                    nextSweep = now + 5000;
+                }
+                foreach (var pair in guests) RefreshChoice(pair.Key, pair.Value);
+            }
+            else RefreshChoice(HostIp, null);
             await Task.Delay(500,ct);
         }
     }
@@ -343,14 +410,25 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         await foreach(var datagram in p.Queue.Reader.ReadAllAsync(ct))
         {
-            await p.Peer.SendUdp(datagram.Destination,datagram.From,datagram.To,datagram.Bytes,ct);
+            await p.Peer.SendUdp(datagram.Destination,datagram.From,datagram.To,datagram.Bytes,ct,datagram.Owner);
         }
     }
+    private bool Enqueue(int index, uint dest, ushort from, ushort to, byte[] frame, Guest? guest)
+    {
+        if (index < 0) return false;
+        if (index == paths.Length)
+            return _direct.TryGetValue(dest, out var lane) && lane.TrySend(frame);
+        var path = paths[index];
+        if (!Viable(path, dest, guest)) return false;
+        if (path.Queue.Writer.TryWrite((dest, from, to, frame, guest?.Owner ?? 0))) return true;
+        Interlocked.Increment(ref path.Drops);
+        return false;
+    }
+
     private void Send(uint dest,ushort from,ushort to,byte[] bytes,Guest? g)
     {
         if(bytes.Length>1400 || paths.Length==0) return;
         var frame=Frame(bytes,(ulong)(g is null?Interlocked.Increment(ref seq):Interlocked.Increment(ref g.TxSequence)));
-        if(_direct.TryGetValue(dest,out var managed) && managed.TrySend(frame)) return;
 #if STS2_DIRECT_LAB
         if(dest==_labRemote && Volatile.Read(ref _lab) is {} lane)
         {
@@ -358,21 +436,34 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             Interlocked.Increment(ref _labRelayFallback);
         }
 #endif
-        int sent=0;
-        var selected=Select(dest,g);
-        bool duplicate=g?.Redundant??duplicating;
-        bool Push(Path p)
+        var choice = g?.Choice ?? _guestChoice;
+        var (primary, backup) = choice.Routes;
+        bool duplicate = g?.Redundant ?? duplicating;
+        bool sent = Enqueue(primary, dest, from, to, frame, g);
+        if (sent) choice.History.Sent(bytes.Length);
+        if (sent && !duplicate) return;
+        if (Enqueue(backup, dest, from, to, frame, g))
         {
-            if(p.Queue.Writer.TryWrite((dest,from,to,frame))) { sent++;return true; }
-            Interlocked.Increment(ref p.Drops);return false;
+            if (sent) { Interlocked.Increment(ref redundant); return; }
+            choice.History.Sent(bytes.Length);
+            if (!duplicate) return;
+            sent = true;
         }
-        if(selected is not null && Push(selected) && !duplicate)return;
-        foreach(var p in paths)
+        // Startup, saturated queues or simultaneous failures: re-evaluate the remaining links.
+        Span<PathQuality?> candidates = stackalloc PathQuality?[paths.Length + 1];
+        Select(dest, g, candidates);
+        if (primary >= 0) candidates[primary] = null;
+        if (backup >= 0) candidates[backup] = null;
+        while (true)
         {
-            if(ReferenceEquals(p,selected) || !Viable(p,dest,g))continue;
-            if(Push(p) && (!duplicate || sent>=2))break;
+            int index = PathSelection.TakeBest(candidates, mode);
+            if (index < 0) return;
+            if (!Enqueue(index, dest, from, to, frame, g)) continue;
+            if (sent) { Interlocked.Increment(ref redundant); return; }
+            choice.History.Sent(bytes.Length);
+            if (!duplicate) return;
+            sent = true;
         }
-        if(sent>1) Interlocked.Increment(ref redundant);
     }
 
     private async Task ReceiveLocal(UdpClient listener,CancellationToken ct)
@@ -385,27 +476,31 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     }
 
     private async Task Receive(Path path,uint source,ushort sp,ushort dp,byte[] data,
-        UdpClient? udp, Action<Task> start,CancellationToken ct)
+        UdpClient? udp,CancellationToken ct)
     {
         if(!host)
         {
             if(source!=HostIp || dp!=GuestPort)return;
-            if(sp==ProbePort && data.Length==17 && data[0]==3 &&
-                BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(1))==Interlocked.Read(ref path.Challenge))
+            if(sp==ProbePort && data.Length==17 && data[0]==3)
             {
-                long now=Environment.TickCount64;
-                path.Sample.Record(now-Interlocked.Read(ref path.ProbeAt),now);
+                long now = Environment.TickCount64;
+                long response = BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(1));
+                if (!path.Probes.Consume(response, now, out _)) return;
                 long echo=BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(9));
                 Interlocked.Exchange(ref path.Echo,echo);
                 Interlocked.Exchange(ref path.LastConfirm,now);
                 var ack=new byte[17]; ack[0]=4;
                 BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(9),echo);
-                path.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,ack));
+                path.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,ack,0));
             }
             else if(sp==Game && allowed() is >0 and <=65535 && Decode(data,hostSeen))
             {
                 int destination=allowed();
-                if(destination>0)await udp!.SendAsync(data.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,destination),ct);
+                if (destination > 0)
+                {
+                    await udp!.SendAsync(data.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,destination),ct);
+                    _guestChoice.History.Received(data.Length - Header);
+                }
             }
             return;
         }
@@ -414,15 +509,10 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         {
             long echo=BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(9));
             int ix=path.Index;
-            lock(acked.Gate)
+            long now = Environment.TickCount64;
+            if (acked.Probes[ix]?.Consume(echo, now, out _) == true)
             {
-                long now=Environment.TickCount64;
-                if(echo!=0 && echo==acked.Challenges[ix] && echo!=acked.RttAck[ix] && now-acked.Issue[ix]<=FreshMs)
-                {
-                    acked.RttAck[ix]=echo;
-                    acked.Samples[ix].Record(now-acked.Issue[ix],now);
-                    Interlocked.Exchange(ref acked.Confirm[ix],now);
-                }
+                Interlocked.Exchange(ref acked.Confirm[ix], now);
             }
         }
         else if(dp==ProbePort && data.Length==17 && data[0] is 1 or 2)
@@ -435,29 +525,29 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                     if(guests.Count>=184) return;
                     var outgoing=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
                     outgoing.Connect(IPAddress.Loopback,port);
-                    guests[source]=g=new Guest(outgoing,data[0]==2,paths.Length);
-                    start(ReceiveHost(g,source,ct));
+                    if (!path.Peer.Route(source, out var owner)) { outgoing.Dispose(); return; }
+                    guests[source]=g=new Guest(outgoing,data[0]==2,paths.Length,owner);
+                    g.Pump = ReceiveHost(g,source,ct);
                 }
             }
             long echo=BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(9));
             long challenge=Wire.Random64Signed();
             int i=path.Index;
-            lock(g.Gate)
-            {
-                long now=Environment.TickCount64;
-                if(echo!=0 && g.LastEcho[i]!=echo && now-g.Issue[i]<=FreshMs && (echo==g.Challenges[i] || echo==g.Previous[i]))
-                {
-                    g.LastEcho[i]=echo;
-                    Interlocked.Exchange(ref g.Confirm[i],now);
-                }
-                g.Previous[i]=g.Challenges[i]; g.Challenges[i]=challenge; g.Issue[i]=now;
-            }
+            long now = Environment.TickCount64;
+            // A piggybacked echo proves reachability but includes the guest's wait until its next probe.
+            var probes = g.Probes[i] ??= new ProbeWindow<long>(FreshMs, static (a, b) => a == b);
+            if (probes.Consume(echo, now, out _, measure: false))
+                Interlocked.Exchange(ref g.Confirm[i], now);
+            probes.Issue(challenge, now);
             var response=(byte[])data.Clone();response[0]=3;
             BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(9),challenge);
-            path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response));
+            path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner));
         }
         else if(dp==Game && guests.TryGetValue(source,out var peer) && Decode(data,peer.Seen))
+        {
             await peer.Socket.SendAsync(data.AsMemory(Header),ct);
+            peer.Choice.History.Received(data.Length - Header);
+        }
     }
     private async Task ReceiveHost(Guest g,uint who,CancellationToken ct)
     {
@@ -468,6 +558,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 var received=await g.Socket.ReceiveAsync(ct);
                 Send(who,Game,GuestPort,received.Buffer,g);
             }
+            catch (ObjectDisposedException) { return; }
+            catch (SocketException) when (!guests.TryGetValue(who, out var current) || current != g) { return; }
             catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused) {}
         }
     }

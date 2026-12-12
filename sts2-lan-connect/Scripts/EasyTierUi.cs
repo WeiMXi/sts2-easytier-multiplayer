@@ -149,7 +149,7 @@ internal static class EasyTierUi
             return;
         }
         // Do not log raw child output or include room credentials in logs/UI.
-        LanConnectPopupUtil.ShowInfo(error is InvalidOperationException
-            ? error.Message : "远程联机失败。请检查 EasyTier 文件存在且有执行权限。");
+        LanConnectPopupUtil.ShowInfo(error is InvalidOperationException or TimeoutException
+            ? error.Message : "远程联机失败。请检查网络和节点设置后重试。");
     }
 }
