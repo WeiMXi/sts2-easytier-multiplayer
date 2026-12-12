@@ -13,7 +13,7 @@ internal static class EasyTierInviteWire
     internal const string LaunchFlag = "+sts2et_join";
     internal const string DelegatedLaunchFlag = "+sts2et_guest";
     internal const int Channel = 13271;
-    internal const int MaxPacket = 200;
+    internal const int MaxPacket = 240;
     internal const string RequestPrefix = "STS2ET1? ";
     internal const string ReplyPrefix = "STS2ET1! ";
 
@@ -71,6 +71,38 @@ internal static class EasyTierInviteWire
         return true;
     }
 
+    internal static bool ValidRoomCode(ReadOnlySpan<char> code)
+    {
+        if(code.Length is <86 or >154 || !code.StartsWith("sts2et",StringComparison.Ordinal) ||
+            !code[7..].StartsWith(".sts2-",StringComparison.Ordinal) || code[37]!='.') return false;
+        static bool Hex(ReadOnlySpan<char> chars)
+        {
+            foreach(char c in chars) if(c is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))return false;
+            return true;
+        }
+        if(!Hex(code.Slice(13,24))||!Hex(code.Slice(38,48)))return false;
+        int lanes=(code.Length-86)/17;
+        if(code.Length!=86+17*lanes || !(code[6] switch
+          {'1'=>lanes==0,'2' or '5'=>lanes==1,'3'=>lanes==2,'4'=>lanes is 3 or 4,_=>false}))return false;
+        for(int i=0;i<lanes;i++)
+        {
+            int start=86+17*i;
+            if(code[start]!='.' || !Hex(code.Slice(start+1,16)))return false;
+            for(int j=0;j<i;j++)
+                if(code.Slice(start+1,16).SequenceEqual(code.Slice(87+17*j,16)))return false;
+        }
+        return true;
+    }
+    internal static bool TryReadHostRoom(string message,string ticket,out string code)
+    {
+        code="";
+        string expected=ReplyPrefix+ticket+" ";
+        if(!ValidTicket(ticket)|| !message.StartsWith(expected,StringComparison.Ordinal)
+           || !ValidRoomCode(message.AsSpan(expected.Length)))return false;
+        code=message[expected.Length..];
+        return true;
+    }
+
     internal static bool ValidTicket(string? ticket)
     {
         if (ticket is null || ticket.Length != 32) return false;
@@ -124,7 +156,8 @@ internal static class EasyTierDiscoveryWire
             || !EasyTierInviteWire.ValidTicket(nonce) || now >= deadline)
             return false;
         string prefix = ReplyPrefix + nonce + " ";
-        if (packet.Length != prefix.Length + 86 || !packet.StartsWith(prefix, StringComparison.Ordinal))
+        if (!packet.StartsWith(prefix, StringComparison.Ordinal) ||
+            !EasyTierInviteWire.ValidRoomCode(packet.AsSpan(prefix.Length)))
             return false;
         roomCode = packet[prefix.Length..];
         return true;

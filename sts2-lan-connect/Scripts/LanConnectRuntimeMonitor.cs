@@ -69,6 +69,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
 
         _timeUntilScan = ScanIntervalSeconds;
         EasyTierSession.TickLifecycle();
+        EasyTierSession.TickDirectConnections();
         EasyTierRunRecovery.Tick();
         EasyTierResumeLobby.Tick();
         EasyTierConnectProgress.Tick();

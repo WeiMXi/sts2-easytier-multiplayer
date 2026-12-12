@@ -4,6 +4,8 @@
 
 [下载发布包](../../releases) · [本地构建](docs/BUILD.md) · [第三方许可证](THIRD_PARTY_NOTICES.md) · [Changelog](CHANGELOG.md)
 
+> **当前分支：0.2.0 纯 C# 候选。** [构建、功能及测试说明](docs/MANAGED-CANDIDATE.md)。本分支并非正式发行；下方稳定版安装说明适用于旧版。
+
 ## 安装与开房
 
 1. 使用与你同队的玩家相同的游戏版本和 Mod 版本。**v0.1.34 面向 Steam public-beta v0.114.0**。从 Release 或创意工坊安装，并确保全员使用同一版。无需另装 EasyTier。

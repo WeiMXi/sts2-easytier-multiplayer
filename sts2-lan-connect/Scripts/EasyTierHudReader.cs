@@ -16,6 +16,7 @@ namespace Sts2LanConnect.Scripts;
 
 internal sealed class EasyTierHudEndpoint(int port, string cliPath, string token, string hostname, ulong steamId, int configuredPeerCount = 0, bool latencyFirst = false, bool recoveryGrace = false)
 {
+    internal Func<EasyTierHudSnapshot>? ManagedSnapshot { get; init; }
     internal int Port { get; } = port;
     internal string CliPath { get; } = cliPath;
     internal string Token { get; } = token;
@@ -34,6 +35,8 @@ internal sealed record EasyTierHudPeer(
     internal string? Nat { get; init; }
     internal string? Tunnel { get; init; }
     internal double? LinkLoss { get; init; }
+    internal string? ManagedDetail { get; init; }
+    internal bool ManagedFirstHop { get; init; }
     internal string Received => Traffic(RxPackets, RxBytes);
     internal string Sent => Traffic(TxPackets, TxBytes);
     private static string Traffic(ulong? packets, ulong? bytes) =>
@@ -84,6 +87,8 @@ internal sealed record EasyTierHudSnapshot(IReadOnlyList<EasyTierHudPeer> Peers)
     {
         if (peer.Local) return "本机";
         if (peer.Hops == 1) return $"本机 → {peer.Name}（直连）";
+        if (peer.ManagedFirstHop && peer.NextHop!=0)
+            return $"本机 → {Peers.FirstOrDefault(n=>n.Id==peer.NextHop)?.Name??"未知中继"} → … → {peer.Name}（只确认首跳）";
         if (peer.Hops < 1) return "路径未上报";
         string hop = (peer.NextHop == 0 ? null : Peers.FirstOrDefault(n => n.Id == peer.NextHop)?.Name) ?? "未知下一跳";
         return $"本机 → {hop}{(peer.Hops > 2 ? " → …" : "")} → {peer.Name}（{peer.Hops} 跳）";
@@ -92,126 +97,15 @@ internal sealed record EasyTierHudSnapshot(IReadOnlyList<EasyTierHudPeer> Peers)
 
 internal static class EasyTierHudReader
 {
-    private const int MaxJson = 1_048_576;
-    private static readonly ConditionalWeakTable<EasyTierHudEndpoint, SnapshotQuery> Queries = new();
-
-    private sealed class SnapshotQuery
-    {
-        internal Task<EasyTierHudSnapshot>? Job;
-        internal long CompletedAt;
-    }
-
     internal static Task<EasyTierHudSnapshot> ReadAsync(EasyTierHudEndpoint endpoint)
     {
-        var state = Queries.GetValue(endpoint, _ => new SnapshotQuery());
-        lock (state)
-        {
-            if (state.Job is { } current && (!current.IsCompleted ||
-                Environment.TickCount64 - state.CompletedAt < (current.IsCompletedSuccessfully ? 1_800 : 400)))
-                return current;
-            // A brief failure cooldown prevents tightly overlapping users of the shared CLI
-            // from creating a burst, without holding the failure for almost a full UI tick.
-            // Process.Start synchronously spawns the executable even in an async method;
-            // put launch, pipes, and JSON work entirely off the game thread.
-            state.Job = Task.Run(async () =>
-            {
-                try
-                {
-                    // Avoid two simultaneous CLI spawn bursts. Diagnostics and the HUD
-                    // share this same in-flight batch instead of starting their own.
-                    var (overview, overviewIssue) = await TryQuery(endpoint, false).ConfigureAwait(false);
-                    var (details, detailIssue) = await TryQuery(endpoint, true).ConfigureAwait(false);
-                    using (overview)
-                    using (details)
-                    {
-                        if (overview is null && details is null)
-                            throw new EasyTierHudReadException(overviewIssue, detailIssue);
-                        return Parse(overview?.RootElement ?? default, details?.RootElement ?? default, endpoint)
-                            with { OverviewIssue = overviewIssue, DetailIssue = detailIssue };
-                    }
-                }
-                finally { lock (state) state.CompletedAt = Environment.TickCount64; }
-            });
-            return state.Job;
-        }
-    }
-
-    private sealed class QueryException(EasyTierHudIssue issue) : IOException("EasyTier CLI read failed.")
-    {
-        internal EasyTierHudIssue Issue { get; } = issue;
-    }
-
-    private static async Task<(JsonDocument? Data, EasyTierHudIssue Issue)> TryQuery(
-        EasyTierHudEndpoint endpoint, bool verbose)
-    {
-        try
-        {
-            return (ReadArray(await Query(endpoint, verbose).ConfigureAwait(false)), EasyTierHudIssue.None);
-        }
-        catch (OperationCanceledException) { return (null, EasyTierHudIssue.TimedOut); }
-        catch (JsonException) { return (null, EasyTierHudIssue.OutputInvalid); }
-        catch (QueryException e) { return (null, e.Issue); }
-        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception
-            or UnauthorizedAccessException or InvalidOperationException)
-        {
-            return (null, EasyTierHudIssue.StartFailed);
-        }
-    }
-
-    private static async Task<string> Query(EasyTierHudEndpoint endpoint, bool verbose)
-    {
-        var info = new ProcessStartInfo
-        {
-            FileName = endpoint.CliPath, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-        };
-        EasyTierProcessEnvironment.Clean(info);
-        foreach (string arg in new[] { "-p", $"127.0.0.1:{endpoint.Port}", "-o", "json" })
-            info.ArgumentList.Add(arg);
-        if (verbose) info.ArgumentList.Add("-v");
-        info.ArgumentList.Add("peer");
-        info.ArgumentList.Add("list");
-        using Process child = Process.Start(info) ?? throw new IOException("Cannot run EasyTier CLI.");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        try
-        {
-            Task<string> output = ReadLimited(child.StandardOutput, timeout);
-            Task drain = child.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-            try
-            {
-                await Task.WhenAll(output, drain, child.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
-            }
-            catch when (output.IsFaulted && output.Exception?.GetBaseException() is QueryException q)
-            {
-                throw q;
-            }
-            if (child.ExitCode != 0) throw new QueryException(EasyTierHudIssue.RpcFailed);
-            return await output.ConfigureAwait(false);
-        }
-        finally
-        {
-            try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            catch (System.ComponentModel.Win32Exception) { }
-        }
-    }
-
-    private static async Task<string> ReadLimited(StreamReader reader, CancellationTokenSource timeout)
-    {
-        var buffer = new char[8192];
-        var text = new StringBuilder();
-        int n;
-        while ((n = await reader.ReadAsync(buffer.AsMemory(), timeout.Token).ConfigureAwait(false)) > 0)
-        {
-            if (text.Length + n > MaxJson)
-            {
-                timeout.Cancel();
-                throw new QueryException(EasyTierHudIssue.OutputTooLarge);
-            }
-            text.Append(buffer, 0, n);
-        }
-        return text.ToString();
+        // Runtime has only a managed in-process provider. The legacy parser
+        // below is retained for offline compatibility data/tests, never queried.
+        if(endpoint.ManagedSnapshot is not { } managed)
+            return Task.FromException<EasyTierHudSnapshot>(new EasyTierHudReadException(
+                EasyTierHudIssue.RpcFailed,EasyTierHudIssue.RpcFailed));
+        try{return Task.FromResult(managed());}
+        catch(Exception e){return Task.FromException<EasyTierHudSnapshot>(e);}
     }
 
     internal static JsonDocument ReadArray(string output)

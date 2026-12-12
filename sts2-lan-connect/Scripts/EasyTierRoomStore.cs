@@ -1,141 +1,95 @@
-using System;
-using System.IO;
-using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using MegaCrit.Sts2.Core.Logging;
-
+using MegaCrit.Sts2.Core.Modding;
 namespace Sts2LanConnect.Scripts;
 
-// Separate from the game saves, Steam Cloud and the installed mod.
-// Linux: user-only directory/file permissions. Windows: current-user DPAPI.
-internal sealed class EasyTierRoomStore(string directory)
+internal sealed class EasyTierRoomStore
 {
     internal const int MaxRememberedGuests = 8;
-    private const int MaxBytes = 8192;
-    private const UnixFileMode DirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-    private const UnixFileMode FileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-
-    private sealed record Payload(string? Checkpoint, string? Host, string[]? Guests);
+    private static State _memory = State.Empty;
     internal sealed record State(string? Checkpoint, EasyTierRoom? Host, EasyTierRoom[] Guests)
     {
         internal static readonly State Empty = new(null, null, []);
     }
-
-    internal static EasyTierRoomStore Local()
+    internal static EasyTierRoomStore Local() => new();
+    private const string DataName = "remembered-rooms-managed-vault-v1.txt";
+    private const string FormerPlaintext = "remembered-rooms-managed-v1.json";
+    private RoomCodeEnvelope? _vault;
+    private static ModStorage Storage=>ModStorage.For("sts2_lan_connect");
+    private sealed record Saved(string? Checkpoint,string? Host,string[]? Guests);
+    private string? _lastWritten;
+    internal State Read() => _memory;
+    internal bool Locked => _vault is null;
+    internal static bool HasVault => Storage.Exists(DataName);
+    internal State EnableOrUnlock(string password, State current)
     {
-        string folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify);
-        if (string.IsNullOrEmpty(folder)) throw new IOException("Local app data unavailable.");
-        return new(Path.Combine(folder, "sts2-lan-connect"));
-    }
-
-    private string FilePath => Path.Combine(directory, "rooms-v1");
-
-    private void EnsurePrivateDir()
-    {
-        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(directory);
-        else Directory.CreateDirectory(directory, DirMode);
-        if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException("Refusing redirected credential storage.");
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(directory, DirMode);
-    }
-
-    internal State Read()
-    {
-        if (!File.Exists(FilePath)) return State.Empty;
-        EnsurePrivateDir();
-        if (File.GetAttributes(FilePath).HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException("Refusing redirected credential file.");
-        if (!OperatingSystem.IsWindows())
+        if (_vault is not null) return current;
+        if (Storage.Exists(DataName))
         {
-            var mode = File.GetUnixFileMode(FilePath);
-            if ((mode & ~FileMode) != 0) throw new IOException("Credential file is not private.");
+            RoomCodeEnvelope? opened = null;
+            try
+            {
+                var result = RoomCodeEnvelope.Unlock(Storage.ReadText(DataName) ?? "", password);
+                opened = result.Vault;
+                var old = ParseState(result.Text);
+                var combined = new State(current.Host is null ? old.Checkpoint : current.Checkpoint,
+                    current.Host ?? old.Host, current.Guests.Concat(old.Guests).Distinct().Take(MaxRememberedGuests).ToArray());
+                _vault = opened;
+                _lastWritten = result.Text;
+                Persist(combined);
+                return _memory = combined;
+            }
+            catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or
+                ArgumentException or IOException or JsonException or FormatException)
+            {
+                opened?.Dispose(); _vault = null; _lastWritten = null;
+                throw new InvalidOperationException("无法解锁房间码。请检查口令和存储权限。", ex);
+            }
         }
-        using var source = new FileStream(FilePath, System.IO.FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        if (source.Length is <= 0 or > MaxBytes) return State.Empty;
-        byte[] bytes = new byte[(int)source.Length];
-        source.ReadExactly(bytes);
-        if (OperatingSystem.IsWindows()) bytes = WindowsProtect(bytes, encrypt: false);
-        var payload = JsonSerializer.Deserialize<Payload>(bytes);
-        return new(
-            payload?.Checkpoint,
-            Decode(payload?.Host),
-            (payload?.Guests ?? []).Take(MaxRememberedGuests).Select(Decode).OfType<EasyTierRoom>()
-                .Distinct().ToArray());
+        if (Storage.Exists(FormerPlaintext))
+            throw new InvalidOperationException("检测到早期测试版的明文房间记录。请先私下复制需要保留的房间码，再取消勾选并保存以清除明文记录。");
+        var created = RoomCodeEnvelope.Create(password);
+        try { _vault = created; Persist(current); return current; }
+        catch { created.Dispose(); _vault = null; throw; }
     }
-
+    private static State ParseState(string text)
+    {
+        var data=JsonSerializer.Deserialize<Saved>(text)??throw new JsonException();
+        EasyTierRoom Parse(string code)
+        {
+            var room=EasyTierRoom.Decode(code);
+            if(room.RelayKey is null || room.Encode()!=code) throw new InvalidDataException("Invalid stored managed room code");
+            return room;
+        }
+        if(data.Guests is null || data.Guests.Length>MaxRememberedGuests ||
+            (data.Host is null)!=(data.Checkpoint is null) ||
+            data.Checkpoint is { } key && (key.Length!=64 || !key.All(Uri.IsHexDigit))) throw new JsonException();
+        return new State(data.Checkpoint,data.Host is null?null:Parse(data.Host),data.Guests.Select(Parse).ToArray());
+    }
     internal void Write(State state)
     {
-        EnsurePrivateDir();
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Payload(state.Checkpoint,
-            state.Host?.Encode(), state.Guests.Take(MaxRememberedGuests).Select(room => room.Encode()).ToArray()));
-        if (OperatingSystem.IsWindows()) bytes = WindowsProtect(bytes, encrypt: true);
-        if (bytes.Length > MaxBytes) throw new IOException("Credential state exceeds size limit.");
-        string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-        try
-        {
-            var options = new FileStreamOptions { Mode = System.IO.FileMode.CreateNew, Access = FileAccess.Write };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = FileMode;
-            using (var file = new FileStream(temporary, options))
-            {
-                file.Write(bytes);
-                file.Flush(flushToDisk: true);
-            }
-            File.Move(temporary, FilePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporary)) File.Delete(temporary);
-        }
+        _memory=state;
+        if(_vault is null || !EasyTierPeerCatalog.LoadCurrent().StoreRoomCodes)return;
+        Persist(state);
     }
-
-    private static EasyTierRoom? Decode(string? code)
+    internal void Persist(State state)
     {
-        if (code is null) return null;
-        try { return EasyTierRoom.Decode(code); }
-        catch (InvalidOperationException) { return null; }
+        var saved=new Saved(state.Checkpoint,state.Host?.RelayKey is null?null:state.Host.Encode(),
+            state.Guests.Where(x=>x.RelayKey is not null).Select(x=>x.Encode()).ToArray());
+        if(saved.Host is null) saved=saved with { Checkpoint=null };
+        var json=JsonSerializer.Serialize(saved);
+        if(json==_lastWritten) return;
+        Storage.WriteText(DataName,(_vault ?? throw new InvalidOperationException("房间码保险箱尚未解锁。")).Seal(json));
+        _lastWritten=json;
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DataBlob { public int Length; public IntPtr Data; }
-
-    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CryptProtectData(ref DataBlob input, string? description, IntPtr entropy,
-        IntPtr reserved, IntPtr prompt, uint flags, out DataBlob output);
-    [DllImport("crypt32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CryptUnprotectData(ref DataBlob input, IntPtr description, IntPtr entropy,
-        IntPtr reserved, IntPtr prompt, uint flags, out DataBlob output);
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern IntPtr LocalFree(IntPtr p);
-
-    private static byte[] WindowsProtect(byte[] bytes, bool encrypt)
+    internal void DeletePersistent()
     {
-        const uint noUi = 1;
-        var input = new DataBlob { Length = bytes.Length, Data = Marshal.AllocHGlobal(bytes.Length) };
-        DataBlob output = default;
-        try
-        {
-            Marshal.Copy(bytes, 0, input.Data, bytes.Length);
-            bool ok = encrypt
-                ? CryptProtectData(ref input, null, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, noUi, out output)
-                : CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, noUi, out output);
-            if (!ok || output.Data == IntPtr.Zero || output.Length is <= 0 or > MaxBytes)
-                throw new IOException("Windows could not protect or restore room credentials.");
-            var result = new byte[output.Length];
-            Marshal.Copy(output.Data, result, 0, result.Length);
-            return result;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(input.Data);
-            if (output.Data != IntPtr.Zero) LocalFree(output.Data);
-        }
+        if(Storage.Exists(DataName)) Storage.Delete(DataName);
+        if(Storage.Exists(FormerPlaintext)) Storage.Delete(FormerPlaintext);
+        _vault?.Dispose(); _vault=null;
+        _lastWritten=null;
     }
 }
-
 internal static class EasyTierRememberedRooms
 {
     private static EasyTierRoomStore? _store;
@@ -153,7 +107,6 @@ internal static class EasyTierRememberedRooms
 
     internal static void SetHost(string checkpoint, EasyTierRoom room)
     {
-        if (Current.Checkpoint == checkpoint && Current.Host == room) return;
         Save(Current with { Checkpoint = checkpoint, Host = room });
     }
 
@@ -163,6 +116,15 @@ internal static class EasyTierRememberedRooms
         var guests = Current.Guests.Where(previous => previous != room).Prepend(room)
             .Take(EasyTierRoomStore.MaxRememberedGuests).ToArray();
         Save(Current with { Guests = guests });
+    }
+
+    internal static bool PersistenceLocked => _store?.Locked != false;
+
+    internal static void ChangePersistence(bool enabled, string password = "")
+    {
+        _store ??= EasyTierRoomStore.Local();
+        if(enabled) Current = _store.EnableOrUnlock(password, Current);
+        else _store.DeletePersistent();
     }
 
     private static void Save(EasyTierRoomStore.State state)

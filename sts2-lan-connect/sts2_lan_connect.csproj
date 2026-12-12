@@ -1,7 +1,9 @@
 <Project Sdk="Godot.NET.Sdk">
   <PropertyGroup>
+    <GodotDisabledSourceGenerators>GodotPluginsInitializer</GodotDisabledSourceGenerators>
+    <DefineConstants Condition="'$(EnableDirectLab)' == 'true'">$(DefineConstants);STS2_DIRECT_LAB</DefineConstants>
     <AssemblyName>sts2_lan_connect</AssemblyName>
-    <Version>0.1.49</Version>
+    <Version>0.2.0</Version>
     <TargetFramework>net9.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <ImplicitUsings>enable</ImplicitUsings>

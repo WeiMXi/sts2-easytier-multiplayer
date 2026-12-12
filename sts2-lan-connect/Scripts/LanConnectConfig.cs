@@ -1,10 +1,8 @@
 using System;
-using System.IO;
-using System.Reflection;
-using System.Text;
 using System.Text.Json;
 using Godot;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Modding;
 
 namespace Sts2LanConnect.Scripts;
 
@@ -140,65 +138,38 @@ internal static class LanConnectConfig
 
     public static void Load()
     {
-        lock (Sync)
+        lock(Sync)
         {
-            string path = GetConfigPath();
-            if (!File.Exists(path))
-            {
-                SaveUnsafe();
-                return;
-            }
-
             try
             {
-                string json = File.ReadAllText(path, Encoding.UTF8);
-                _data = JsonSerializer.Deserialize<LanConnectConfigData>(json) ?? new LanConnectConfigData();
-                _data.PreferredPlayerName = LanPlayerProfileRegistry.NormalizeDisplayName(_data.PreferredPlayerName);
+                var storage=ModStorage.For("sts2_lan_connect");
+                bool installed=storage.Exists(ConfigFileName);
+                string? json=installed?storage.ReadText(ConfigFileName)
+                    :storage.ModFolderFileExists(ConfigFileName)?storage.ReadModFolderText(ConfigFileName):null;
+                if(string.IsNullOrWhiteSpace(json))return;
+                if(json.Length>65536) throw new JsonException("Settings size exceeds limit");
+                _data=JsonSerializer.Deserialize<LanConnectConfigData>(json)??new();
+                _data.PreferredPlayerName=LanPlayerProfileRegistry.NormalizeDisplayName(_data.PreferredPlayerName);
+                if(!installed) SaveUnsafe();
             }
-            catch (Exception ex)
+            catch(Exception ex)
             {
-                Log.Warn($"sts2_lan_connect failed to read config: {ex.Message}");
-                _data = new LanConnectConfigData();
-                SaveUnsafe();
+                // Bad or temporarily inaccessible settings must never prevent mod initialization.
+                Log.Warn($"sts2_lan_connect could not read settings: {ex.GetType().Name}");
             }
         }
     }
 
     private static void SaveUnsafe()
     {
-        string path = GetConfigPath();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string json = JsonSerializer.Serialize(_data, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        });
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, json, Encoding.UTF8);
-            File.Move(temp, path, overwrite: true);
+            ModStorage.For("sts2_lan_connect").WriteText(ConfigFileName,
+                JsonSerializer.Serialize(_data,new JsonSerializerOptions{WriteIndented=true}));
         }
-        finally
+        catch(Exception ex)
         {
-            if (File.Exists(temp)) File.Delete(temp);
+            Log.Warn($"sts2_lan_connect could not persist settings: {ex.GetType().Name}");
         }
-    }
-
-    private static string GetConfigPath()
-    {
-        string modDirectory = ResolveModDirectory();
-        return Path.Combine(modDirectory, ConfigFileName);
-    }
-
-    private static string ResolveModDirectory()
-    {
-        string? assemblyLocation = Assembly.GetExecutingAssembly().Location;
-        string? assemblyDirectory = string.IsNullOrWhiteSpace(assemblyLocation) ? null : Path.GetDirectoryName(assemblyLocation);
-        if (!string.IsNullOrWhiteSpace(assemblyDirectory) && Directory.Exists(assemblyDirectory))
-        {
-            return assemblyDirectory;
-        }
-
-        return Path.Combine(AppContext.BaseDirectory, "mods", "sts2_lan_connect");
     }
 }

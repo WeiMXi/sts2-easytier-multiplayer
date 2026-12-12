@@ -6,7 +6,7 @@ namespace Sts2LanConnect.Scripts;
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
 // The optional constructor default also applies when older JSON lacks RecoveryGrace.
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true);
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool ExpandedRelayPool = false, bool DirectEnabled = true);
 
 internal sealed class EasyTierNodesNotConfiguredException() : InvalidOperationException("未启用 EasyTier 节点。请先选择信任的节点并保存，然后重试。");
 
@@ -118,7 +118,7 @@ internal static class EasyTierPeerCatalog
         return uri.Scheme switch
         {
             "tcp" or "udp" => uri.Port > 0 && uri.AbsolutePath is "" or "/",
-            "txt" => uri.Port == -1 && uri.HostNameType == UriHostNameType.Dns && uri.AbsolutePath is "" or "/",
+            "txt" or "srv" => uri.Port == -1 && uri.HostNameType == UriHostNameType.Dns && uri.AbsolutePath is "" or "/",
             "ws" or "wss" or "https" => uri.Port > 0,
             _ => false
         };
@@ -185,7 +185,7 @@ internal static class EasyTierPeerCatalog
         string[] custom = UnknownNodes(ValidEndpoints(selection.Custom).Concat(enabled));
         if (custom.Length > MaxCustom)
             throw new InvalidOperationException($"最多可保存 {MaxCustom} 个自定义节点。");
-        return new(enabled, custom, selection.LatencyFirst, selection.RecoveryGrace);
+        return new(enabled, custom, selection.LatencyFirst, selection.RecoveryGrace, selection.RedundantGamePackets, selection.StoreRoomCodes, selection.ExpandedRelayPool, selection.DirectEnabled);
     }
 
     private static string[] UnknownNodes(IEnumerable<string> input)
@@ -201,7 +201,7 @@ internal static class EasyTierPeerCatalog
         foreach (string value in input)
         {
             if (!TryEndpoint(value, out string endpoint))
-                throw new InvalidOperationException("节点地址无效。支持 tcp、udp、ws、wss、https 和 txt。");
+                throw new InvalidOperationException("节点地址无效。支持 tcp、udp、wss、https、txt 和 srv（保留旧版 ws 配置）。");
             if (seen.Add(Key(endpoint))) output.Add(endpoint);
         }
         return output.ToArray();
