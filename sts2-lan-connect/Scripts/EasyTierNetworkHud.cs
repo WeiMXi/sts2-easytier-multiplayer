@@ -733,6 +733,13 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             meta.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             stack.AddChild(meta);
         }
+        if (peer.ManagedDetail is { } detail)
+        {
+            var live=Text(detail,14,Muted);
+            live.AutowrapMode=TextServer.AutowrapMode.WordSmart;
+            stack.AddChild(live);
+            _metricRefresh[1].Add(peers=>UpdateText(live,peers[peer.Id].ManagedDetail??""));
+        }
         stack.AddChild(Text("连接路径", 14, Ink));
         var path = new HFlowContainer();
         path.AddThemeConstantOverride("h_separation", 4);
@@ -750,6 +757,13 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             path.AddChild(Text("›", 15, Muted));
             path.AddChild(Pill(peer.Public ? peer.Name : nickname(peer), roleColor));
             if (peer.Hops > 1) path.AddChild(Text($"{peer.Hops} 跳", 14, Muted));
+        }
+        else if(peer.ManagedFirstHop && peer.NextHop!=0)
+        {
+            var relay=all.Peers.FirstOrDefault(n=>n.Id==peer.NextHop);
+            path.AddChild(Text("›",15,Muted)); path.AddChild(Pill(relay?.Name??"未知中继",Violet));
+            path.AddChild(Text("› … ›",15,Muted)); path.AddChild(Pill(nickname(peer),roleColor));
+            path.AddChild(Text("只确认首跳",14,Muted));
         }
         else if (!peer.Local) path.AddChild(Text("路径未上报", 14, Muted));
         stack.AddChild(path);

@@ -90,9 +90,15 @@ internal static class EasyTierNodeSettings
         {
             Text = "优先选择低延迟路径（实验）",
             ButtonPressed = selection.LatencyFirst,
-            TooltipText = "默认优先较少跳数。开启后按 EasyTier 的路径延迟估计选路，不保证降低丢包。\n仅在下次新开或加入 EasyTier 房间生效，当前对局和复用原连接的快速 SL 不换路由策略。"
+            TooltipText = "默认用主路，备路可接替。开启后比较认证的玩家到房主往返时间，不保证降低丢包。\n仅在下次新开或加入 EasyTier 房间生效，当前对局和复用原连接的快速 SL 不换路由策略。"
         };
         root.AddChild(latencyFirst);
+        var widerPool=new CheckBox {
+            Text="最多四条中继（房主设置，默认关闭）",
+            TooltipText="默认最多两条。开启后可以从最多四个已启用节点中选路；客机仍只需能用其中一条。双发最多使用两路。",
+            ButtonPressed=selection.ExpandedRelayPool
+        };
+        root.AddChild(widerPool);
         var recoveryGrace = new CheckBox
         {
             Text = "对局短时断流时多等一会（默认开启）",
@@ -101,6 +107,51 @@ internal static class EasyTierNodeSettings
                 + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒。可取消勾选；下次新建或加入房间生效。"
         };
         root.AddChild(recoveryGrace);
+        var direct = new CheckBox
+        {
+            Text = "尝试 P2P 直连（默认开启）",
+            ButtonPressed = selection.DirectEnabled,
+            TooltipText = "双方启用后才尝试。参与直连的房主或队友会获得你的公网 UDP 地址；地址发现使用 EasyTier 上游已有的 STUN 服务。失败继续走中继，下次入房生效。"
+        };
+        root.AddChild(direct);
+        var redundant = new CheckBox
+        {
+            Text = "主备线路同时发送游戏包（默认关闭）",
+            ButtonPressed = selection.RedundantGamePackets,
+            TooltipText = "只在主、备线路都已验证双向可用时生效。接收端去重；可能增加公共中继流量。关闭仍保留备用和自动切换。"
+        };
+        root.AddChild(redundant);
+        var rememberRooms = new CheckBox
+        {
+            Text = "用口令加密保存房间码（默认关闭）",
+            ButtonPressed = selection.StoreRoomCodes,
+            TooltipText = "每次重启后在这里解锁。口令不保存；关闭并保存会删除本机的房间码记录，不影响游戏存档。"
+        };
+        root.AddChild(rememberRooms);
+        var vaultPassword = new LineEdit
+        {
+            Secret = true,
+            MaxLength = 160,
+            PlaceholderText = "房间码口令（至少 12 字符）",
+            Visible = rememberRooms.ButtonPressed && EasyTierRememberedRooms.PersistenceLocked
+        };
+        root.AddChild(vaultPassword);
+        var confirmPassword = new LineEdit
+        {
+            Secret = true,
+            MaxLength = 160,
+            PlaceholderText = "再输入一次新口令",
+            Visible = false
+        };
+        root.AddChild(confirmPassword);
+        bool existingVault = EasyTierRoomStore.HasVault;
+        if (rememberRooms.ButtonPressed) confirmPassword.Visible = !existingVault && vaultPassword.Visible;
+        rememberRooms.Toggled += enabled =>
+        {
+            vaultPassword.Visible = enabled && EasyTierRememberedRooms.PersistenceLocked;
+            confirmPassword.Visible = vaultPassword.Visible && !existingVault;
+        };
+
         var rows = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         rows.AddThemeConstantOverride("separation", 5);
 
@@ -116,7 +167,7 @@ internal static class EasyTierNodeSettings
         var probe = new Button
         {
             Text = "测试连通性",
-            TooltipText = "仅测试已勾选节点：tcp/ws 仅测 TCP 端口连通，wss/https 额外验证 TLS 握手（不含 EasyTier 协议；udp/txt 跳过）"
+            TooltipText = "仅测试已勾选节点：tcp/ws 仅测 TCP 端口连通，wss/https 额外验证 TLS 握手（不含 EasyTier 协议；udp/txt/srv 跳过）"
         };
         var reset = new Button { Text = "恢复默认勾选" };
         var clear = new Button { Text = "取消全部勾选" };
@@ -268,7 +319,7 @@ internal static class EasyTierNodeSettings
         {
             if (!EasyTierPeerCatalog.TryEndpoint(input.Text, out string endpoint))
             {
-                Status("地址无效，请使用 tcp、udp、ws、wss、https 或 txt。");
+                Status("地址无效，请使用 tcp、udp、wss、https、txt 或 srv。");
                 return;
             }
             string key = EasyTierPeerCatalog.Key(endpoint);
@@ -505,7 +556,19 @@ internal static class EasyTierNodeSettings
             {
                 string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
-                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed, recoveryGrace.ButtonPressed));
+                if (rememberRooms.ButtonPressed && (!EasyTierRememberedRooms.PersistenceLocked || vaultPassword.Text.Length != 0 || !selection.StoreRoomCodes))
+                {
+                    if (confirmPassword.Visible && vaultPassword.Text != confirmPassword.Text)
+                    {
+                        Status("两次口令不一致。");
+                        return;
+                    }
+                    EasyTierRememberedRooms.ChangePersistence(true, vaultPassword.Text);
+                }
+                vaultPassword.Text = "";
+                confirmPassword.Text = "";
+                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed, recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, widerPool.ButtonPressed, direct.ButtonPressed));
+                if (!rememberRooms.ButtonPressed) EasyTierRememberedRooms.ChangePersistence(false);
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -534,7 +597,7 @@ internal static class EasyTierNodeSettings
     {
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? uri))
             return ("无效", BadInk, ProbeKind.Failed);
-        if (uri.Scheme is "udp" or "txt")
+        if (uri.Scheme is "udp" or "txt" or "srv")
             return ("UDP/DNS", MutedInk, ProbeKind.Skipped);
         if (uri.Scheme is not ("tcp" or "ws" or "wss" or "https"))
             return ("不支持", MutedInk, ProbeKind.Skipped);

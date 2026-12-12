@@ -39,7 +39,7 @@ internal static class EasyTierResumeDiscovery
         if (!message.StartsWith(expected, StringComparison.Ordinal)) return false;
         ReadOnlySpan<char> tail = message.AsSpan(expected.Length);
         int split = tail.IndexOf(' ');
-        if (split is < 1 or > 20 || tail.Length - split - 1 != 86 ||
+        if (split is < 1 or > 20 || !EasyTierInviteWire.ValidRoomCode(tail[(split+1)..]) ||
             !ulong.TryParse(tail[..split], NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsed) || parsed <= 1)
             return false;
         seat = parsed; code = tail[(split + 1)..].ToString(); return true;

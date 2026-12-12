@@ -179,7 +179,7 @@ internal static class JoinFriendScreenPatches
 
         LineEdit roomCode = new()
         {
-            PlaceholderText = "粘贴完整房间码（sts2et1. 开头）",
+            PlaceholderText = "粘贴完整房间码",
             Secret = true,
             MaxLength = EasyTierRoom.MaxPastedCodeLength,
             CustomMinimumSize = new Vector2(0, 32),

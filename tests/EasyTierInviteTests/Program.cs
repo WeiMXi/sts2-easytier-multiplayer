@@ -1,3 +1,4 @@
+using System.Linq;
 using System;using Sts2LanConnect.Scripts;
 static void Assert(bool pass,string name){ if(!pass) throw new Exception(name); Console.WriteLine("PASS "+name); }
 const ulong host=76561198012345678, invited=76561198087654321;
@@ -182,3 +183,24 @@ try
     Assert(closed, "corrupt binding store fails closed rather than reassigning a seat");
 }
 finally { if (System.IO.Directory.Exists(storePath)) System.IO.Directory.Delete(storePath, true); }
+
+
+{
+ string nonce=new('1',32);
+ string[] keys=["0123456789abcdef","1023456789abcdef","2023456789abcdef","3023456789abcdef"];
+ for(int i=0;i<=4;i++)
+ {
+  int v=Math.Min(i+1,4);
+  string code=$"sts2et{v}.sts2-"+new string('a',24)+"."+new string('b',48)+
+    (i==0?"":"."+string.Join(".",keys.Take(i)));
+  Assert(EasyTierInviteWire.TryReadHostRoom(EasyTierInviteWire.ReplyPrefix+nonce+" "+code,nonce,out var actual)
+    && actual==code, "host and delegated room reply carries v"+v+" with "+i+" relay fingerprints");
+  Assert(EasyTierDiscoveryWire.TryReadReply(EasyTierDiscoveryWire.ReplyPrefix+nonce+" "+code,true,true,123,123,nonce,1,2,out actual)
+    && actual==code, "friend discovery preserves full room code");
+  string reply=EasyTierResumeDiscovery.Reply(nonce,ulong.MaxValue,code);
+  Assert(reply.Length<=EasyTierInviteWire.MaxPacket && EasyTierResumeDiscovery.TryReadReply(reply,nonce,out var seat,out actual)
+    && seat==ulong.MaxValue && actual==code,"resume seat packet stays within bounded transport limit");
+  if(i>0) Assert(!EasyTierInviteWire.ValidRoomCode(code.AsSpan(0,code.Length-1)),"truncated relay fingerprint rejected");
+  if(i==4) Assert(!EasyTierInviteWire.ValidRoomCode(code.Replace(keys[3],keys[0])),"duplicate relay fingerprint rejected");
+ }
+}

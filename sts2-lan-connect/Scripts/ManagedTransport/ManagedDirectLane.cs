@@ -1,0 +1,95 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+namespace ManagedProof;
+
+internal sealed class ManagedDirectLane : IAsyncDisposable
+{
+    private readonly UdpClient _udp;
+    private readonly ManagedDirectPath _proof;
+    private readonly IPEndPoint[] _peers;
+    private long _txBytes,_rxBytes;
+    internal long Rtt=>_proof.Rtt(Environment.TickCount64);
+    internal long TxBytes=>Interlocked.Read(ref _txBytes);
+    internal long RxBytes=>Interlocked.Read(ref _rxBytes);
+    internal int Paths=>_peers.Length;
+    internal bool UsesIPv6=>_proof.Selected(Environment.TickCount64)?.AddressFamily==AddressFamily.InterNetworkV6;
+    private readonly CancellationTokenSource _life;
+    private readonly Task _run;
+    private readonly Channel<byte[]> _send=Channel.CreateBounded<byte[]>(16);
+    private long _tx,_rx;
+    internal bool Ready => !_run.IsCompleted && _proof.Ready(Environment.TickCount64);
+    internal bool Finished => _run.IsCompleted;
+    internal long Tx => Interlocked.Read(ref _tx);
+    internal long Rx => Interlocked.Read(ref _rx);
+
+    internal ManagedDirectLane(IPEndPoint[] endpoints,byte[] key,byte[] salt,bool host,
+        Func<byte[],CancellationToken,Task<bool>> receive,CancellationToken parent,UdpClient adopted)
+    {
+        _peers=endpoints;
+        _udp=adopted;
+        _proof=new ManagedDirectPath(_peers,key,salt,host);
+        _life=CancellationTokenSource.CreateLinkedTokenSource(parent);
+        _run=Run(receive);
+    }
+    internal bool TrySend(byte[] payload) => payload.Length<=1212 && Ready && _send.Writer.TryWrite(payload);
+    private async Task TryProbe(byte[] probe,IPEndPoint endpoint,CancellationToken ct)
+    {
+        try { await _udp.SendAsync(probe,ManagedStun.OnSocket(_udp,endpoint),ct); }
+        catch(SocketException) {} // One inaccessible family must not cancel the other.
+    }
+    private async Task Run(Func<byte[],CancellationToken,Task<bool>> receive)
+    {
+        var token=_life.Token;
+        async Task Pump()
+        {
+            while(!token.IsCancellationRequested)
+            {
+                var datagram=await _udp.ReceiveAsync(token);
+                var (reply,game)=_proof.Receive(datagram.Buffer,ManagedStun.Normalize(datagram.RemoteEndPoint),Environment.TickCount64);
+                if(reply is not null)await _udp.SendAsync(reply,datagram.RemoteEndPoint,token);
+                if(game is not null && await receive(game,token)) {Interlocked.Increment(ref _rx);Interlocked.Add(ref _rxBytes,game.Length);}
+            }
+        }
+        async Task Out()
+        {
+            long lastVerified=Environment.TickCount64;
+            while(!token.IsCancellationRequested)
+            {
+                long now=Environment.TickCount64;
+                if(_proof.Ready(now)) lastVerified=now;
+                if(now-lastVerified>8000) return; // stop sending to an unverified endpoint
+
+                if(_proof.Probe(now) is {} probe)
+                {
+                    var selected=_proof.Selected(now);
+                    if(selected is not null) await TryProbe(probe,selected,token);
+                    else foreach(var candidate in _peers) await TryProbe(probe,candidate,token);
+                }
+                for(int i=0;i<16 && _send.Reader.TryRead(out var frame);i++)
+                    if(_proof.Selected(Environment.TickCount64) is {} target && _proof.Game(frame,Environment.TickCount64) is {} payload)
+                    {
+                        await _udp.SendAsync(payload,ManagedStun.OnSocket(_udp,target),token);
+                        Interlocked.Increment(ref _tx);Interlocked.Add(ref _txBytes,frame.Length);
+                    }
+                await Task.Delay(5,token);
+            }
+        }
+        var a=Pump();var b=Out();
+        try { await await Task.WhenAny(a,b); }
+        catch(OperationCanceledException) when(token.IsCancellationRequested){}
+        catch(SocketException) {}  // fixture link failure never tears down the game
+        finally
+        {
+            await _life.CancelAsync();
+            try{await Task.WhenAll(a,b);}catch(OperationCanceledException) when(token.IsCancellationRequested){}
+            catch(SocketException){}
+        }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        await _life.CancelAsync();
+        try{await _run;}
+        finally{_udp.Dispose(); _proof.Dispose(); _life.Dispose();}
+    }
+}

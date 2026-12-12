@@ -976,9 +976,7 @@ internal static class EasyTierSteamInvites
                     _guest = new GuestAttempt(host, ticket, now, via, guest.DiscoveryMarker, guest.Member);
                 return;
             }
-            string expected = EasyTierInviteWire.ReplyPrefix + guest.Ticket + " ";
-            if (message.Length != expected.Length + 86 || !message.StartsWith(expected, StringComparison.Ordinal)) return;
-            roomCode = message[expected.Length..];
+            if(!EasyTierInviteWire.TryReadHostRoom(message,guest.Ticket,out roomCode))return;
         }
         else if (guest.DiscoveryScreen is { } screen)
         {
@@ -989,9 +987,7 @@ internal static class EasyTierSteamInvites
         }
         else
         {
-            string expected = EasyTierInviteWire.ReplyPrefix + guest.Ticket + " ";
-            if (!message.StartsWith(expected, StringComparison.Ordinal)) return;
-            roomCode = message[expected.Length..];
+            if(!EasyTierInviteWire.TryReadHostRoom(message,guest.Ticket,out roomCode))return;
         }
         EasyTierRoom decoded;
         try { decoded = EasyTierRoom.Decode(roomCode); }

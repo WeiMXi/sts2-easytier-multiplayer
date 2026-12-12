@@ -103,6 +103,14 @@ internal static class EasyTierHudRoster
         return null;
     }
 
+    internal static string? DirectToken(EasyTierHudEndpoint endpoint,ulong sender)
+    {
+        ResetIfNeeded(endpoint);
+        if(TokenBySender.TryGetValue(sender,out string? token) && Members.TryGetValue(token,out var entry) &&
+           entry.Member.GameId==sender && entry.Until>Environment.TickCount64) return token;
+        return null;
+    }
+
     private static void Remove(string token, ulong sender)
     {
         Members.Remove(token);

@@ -1,0 +1,311 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using System.Net;
+using System.Net.Sockets;
+using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Serialization;
+using MegaCrit.Sts2.Core.Multiplayer.Transport;
+using Sts2LanConnect.Scripts;
+
+namespace ManagedProof;
+
+internal sealed class ManagedDirectControl : INetMessage
+{
+    internal byte Kind;
+    internal byte[] Guest=new byte[16], Host=new byte[16], Public=new byte[64], Proof=new byte[32];
+    internal ushort Port;
+    internal uint Address, AlternateAddress;
+    internal ushort AlternatePort, V6Port;
+    internal byte[] V6Address=new byte[16];
+    public bool ShouldBroadcast=>false;
+    public bool ShouldBuffer=>false;
+    public NetTransferMode Mode=>NetTransferMode.Reliable;
+    public LogLevel LogLevel=>LogLevel.Debug;
+    public void Serialize(PacketWriter w)
+    {
+        w.WriteByte(Kind,8);
+        w.WriteULong(Port,16);
+        w.WriteULong(Address,32);
+        w.WriteULong(AlternateAddress,32);
+        w.WriteULong(AlternatePort,16);
+        w.WriteULong(V6Port,16);
+        foreach(var a in new[]{Guest,Host,Public,Proof,V6Address})
+            foreach(byte b in a)w.WriteByte(b,8);
+    }
+    public void Deserialize(PacketReader r)
+    {
+        Kind=r.ReadByte(8);
+        Port=(ushort)r.ReadULong(16);
+        Address=(uint)r.ReadULong(32);
+        AlternateAddress=(uint)r.ReadULong(32);
+        AlternatePort=(ushort)r.ReadULong(16);
+        V6Port=(ushort)r.ReadULong(16);
+        foreach(var a in new[]{Guest,Host,Public,Proof,V6Address})
+            for(int i=0;i<a.Length;i++)a[i]=r.ReadByte(8);
+    }
+}
+
+// Negotiation uses the native session, scoped to its admitted peer.
+internal sealed class ManagedDirectRendezvous : IDisposable
+{
+    private readonly INetGameService service;
+    private readonly BondTransport bond;
+    private readonly ulong local,other;
+    private readonly uint remote;
+    private uint advertisedAddress, guestAddress, hostAddress;
+    private uint advertisedAlternate, guestAlternate, hostAlternate;
+    private ushort advertisedAlternatePort, guestAlternatePort, hostAlternatePort;
+    private IPEndPoint? advertisedV6, guestV6, hostV6;
+    private long lastHello;
+    private ushort advertised;
+    private UdpClient? pendingSocket;
+    private Task<ManagedStun.Result>? discovery;
+    private readonly CancellationTokenSource discoveryLife=new();
+    internal bool MappingFailed {get;private set;}
+    internal int MappingRejected {get;private set;}
+    internal int MappedPort=>advertised;
+    private readonly bool host;
+    private readonly long deadline=Environment.TickCount64+14000;
+    private readonly MessageHandlerDelegate<ManagedDirectControl> handler;
+    private ECDiffieHellman? ephemeral;
+    private byte[] g=new byte[16],h=new byte[16],gPub=new byte[64],hPub=new byte[64];
+    private byte[]? key,salt;
+    private ushort guestPort, hostPort;
+    private int stage;
+    internal int CandidatesSent {get;private set;}
+    internal int Rejected {get;private set;}
+    internal bool Negotiated {get;private set;}
+    internal int Sent {get;private set;}
+
+    public ManagedDirectRendezvous(INetGameService service,BondTransport bond,ulong other,uint remote)
+    {
+        if(!service.IsConnected || other==0 || other==service.NetId) throw new ArgumentException("Live peer required");
+        this.service=service; this.bond=bond;this.other=other;this.remote=remote;
+        local=service.NetId;host=service is NetHostGameService;
+        if(!host && (service is not NetClientGameService client || client.HostNetId!=other))
+            throw new ArgumentException("Rendezvous must target the current host");
+        handler=Handle;
+        service.RegisterMessageHandler(handler);
+    }
+    private bool Current(ulong sender,bool checkDeadline=true)=>service.IsConnected && service.NetId==local && sender==other &&
+        (!checkDeadline || Environment.TickCount64<=deadline) && (service is not NetHostGameService server ||
+        server.ConnectedPeers.Any(p=>p.peerId==other && p.readyForBroadcasting));
+    private static bool Empty(byte[] bytes)=>bytes.All(x=>x==0);
+    private static bool Eq(ReadOnlySpan<byte>a,ReadOnlySpan<byte>b)=>CryptographicOperations.FixedTimeEquals(a,b);
+    private static bool HasNoEndpoint(ManagedDirectControl m)=>m.Port==0 && m.Address==0 && m.AlternatePort==0 && m.AlternateAddress==0 && m.V6Port==0 && Empty(m.V6Address) && Empty(m.Public);
+    private void Send(byte type,ushort port=0,byte[]? pub=null,byte[]? proof=null)
+    {
+        var v6=type is 3 or 4?advertisedV6:null;
+        var message=new ManagedDirectControl {Kind=type,Port=port,Address=port==0?0:advertisedAddress,Guest=g,Host=h,
+            Public=pub??new byte[64],Proof=proof??new byte[32],
+            AlternateAddress=port==0?0:advertisedAlternate, AlternatePort=port==0?(ushort)0:advertisedAlternatePort,
+            V6Port=(ushort)(v6?.Port??0), V6Address=v6?.Address.GetAddressBytes()??new byte[16]};
+        if(service is NetHostGameService actual)actual.SendMessage(message,other);
+        else service.SendMessage(message);
+        Sent++;
+        if(port!=0 || v6 is not null)CandidatesSent++;
+    }
+    internal void Begin()
+    {
+        if(host || stage>1 || !Current(other) || !Empty(h) || Environment.TickCount64-lastHello<1000)return;
+        if(stage==0)g=RandomNumberGenerator.GetBytes(16);
+        stage=1;lastHello=Environment.TickCount64;Send(1);
+    }
+    private byte[] NewPub()
+    {
+        ephemeral=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        var point=ephemeral.ExportParameters(false).Q;
+        return [..point.X!,..point.Y!];
+    }
+    private void Derive(byte[] remotePublic)
+    {
+        using var peer=ECDiffieHellman.Create(new ECParameters{
+            Curve=ECCurve.NamedCurves.nistP256,Q=new ECPoint{X=remotePublic[..32],Y=remotePublic[32..]}
+        });
+        byte[] secret=ephemeral!.DeriveKeyMaterial(peer.PublicKey);
+        Span<byte> binding=stackalloc byte[76];
+        binding.Clear();
+        BinaryPrimitives.WriteUInt64BigEndian(binding,host?local:other);
+        BinaryPrimitives.WriteUInt64BigEndian(binding[8..],host?other:local);
+        BinaryPrimitives.WriteUInt16BigEndian(binding[16..],guestPort);
+        BinaryPrimitives.WriteUInt16BigEndian(binding[18..],hostPort);
+        BinaryPrimitives.WriteUInt32BigEndian(binding[20..],guestAddress);
+        BinaryPrimitives.WriteUInt32BigEndian(binding[24..],hostAddress);
+        BinaryPrimitives.WriteUInt32BigEndian(binding[28..],guestAlternate);
+        BinaryPrimitives.WriteUInt32BigEndian(binding[32..],hostAlternate);
+        BinaryPrimitives.WriteUInt16BigEndian(binding[36..],guestAlternatePort);
+        BinaryPrimitives.WriteUInt16BigEndian(binding[38..],hostAlternatePort);
+        if(guestV6 is not null)
+        {
+            guestV6.Address.TryWriteBytes(binding[40..56],out _);
+            BinaryPrimitives.WriteUInt16BigEndian(binding[56..],(ushort)guestV6.Port);
+        }
+        if(hostV6 is not null)
+        {
+            hostV6.Address.TryWriteBytes(binding[58..74],out _);
+            BinaryPrimitives.WriteUInt16BigEndian(binding[74..],(ushort)hostV6.Port);
+        }
+
+        try
+        {
+            salt=SHA256.HashData([..g,..h,..gPub,..hPub,..binding]);
+            key=HKDF.DeriveKey(HashAlgorithmName.SHA256,secret,32,salt,Encoding.ASCII.GetBytes("sts2-managed-direct/rendezvous-v3"));
+        }
+        finally{CryptographicOperations.ZeroMemory(secret);ephemeral.Dispose();ephemeral=null;}
+    }
+    private byte[] Proof(bool isHost)=>HMACSHA256.HashData(key!,
+        Encoding.ASCII.GetBytes(isHost?"confirm-host-v1":"confirm-guest-v1"));
+    private void Gather()
+    {
+        pendingSocket=ManagedStun.Bind();
+        discovery=ManagedStun.Discover(pendingSocket,discoveryLife.Token);
+    }
+    internal void Tick()
+    {
+        Begin();
+        if(Environment.TickCount64>deadline && stage!=4)
+        {
+            if(stage!=5) { discoveryLife.Cancel(); pendingSocket?.Dispose(); pendingSocket=null; stage=5; }
+        }
+        if(discovery is not {IsCompleted:true} finished)return;
+        discovery=null;
+        bond.NoteNatHint(remote,finished.IsCompletedSuccessfully?finished.Result.Hint + (finished.Result.V6 is not null?" · IPv6 可探测":""):"地址发现未完成");
+        if(!finished.IsCompletedSuccessfully || finished.Result.Candidate is null && finished.Result.V6 is null)
+        {
+            _=finished.Exception;
+            if(finished.IsCompletedSuccessfully)MappingRejected=finished.Result.Rejected;
+            MappingFailed=true;stage=5;
+            pendingSocket?.Dispose();pendingSocket=null;return;
+        }
+        MappingRejected=finished.Result.Rejected;
+        advertisedV6=finished.Result.V6;
+        if(finished.Result.Candidate is {} primary)
+        {
+            advertised=(ushort)primary.Port;
+            advertisedAddress=BinaryPrimitives.ReadUInt32BigEndian(primary.Address.GetAddressBytes());
+        }
+        if(finished.Result.Alternate is {} alt)
+        {
+            advertisedAlternate=BinaryPrimitives.ReadUInt32BigEndian(alt.Address.GetAddressBytes());
+            advertisedAlternatePort=(ushort)alt.Port;
+        }
+        try
+        {
+            if(!host && stage==7 && Current(other))
+            {
+                gPub=NewPub();guestPort=advertised;guestAddress=advertisedAddress;guestAlternate=advertisedAlternate;guestAlternatePort=advertisedAlternatePort;guestV6=advertisedV6;
+                stage=2;Send(3,advertised,gPub);
+            }
+            else if(host && stage==8 && Current(other))
+            {
+                hPub=NewPub();hostPort=advertised;hostAddress=advertisedAddress;hostAlternate=advertisedAlternate;hostAlternatePort=advertisedAlternatePort;hostV6=advertisedV6;
+                Derive(gPub);
+                stage=3;Send(4,advertised,hPub,Proof(true));
+            }
+        }
+        catch(Exception e) when(e is ArgumentException or InvalidOperationException or CryptographicException or SocketException)
+        { Rejected++;stage=5;pendingSocket?.Dispose();pendingSocket=null; }
+    }
+    private static IPEndPoint Endpoint(uint address,int port) =>
+        new(new IPAddress(new byte[]{(byte)(address>>24),(byte)(address>>16),(byte)(address>>8),(byte)address}),port);
+    private static IPEndPoint? ParseV6(ManagedDirectControl m) =>
+        m.V6Port==0?null:new(new IPAddress(m.V6Address),m.V6Port);
+
+    private static bool HasCandidates(ManagedDirectControl m)
+    {
+        bool primary=ManagedStun.ValidCandidate(Endpoint(m.Address,m.Port));
+        bool emptyV4=m.Address==0 && m.Port==0;
+        var v6=ParseV6(m);
+        bool validV6=v6 is not null && !v6.Address.IsIPv4MappedToIPv6 && ManagedStun.ValidCandidate(v6);
+        bool emptyV6=m.V6Port==0 && Empty(m.V6Address);
+        if(!primary && !emptyV4 || !validV6 && !emptyV6 || !primary && !validV6)return false;
+        return m.AlternateAddress==0 && m.AlternatePort==0 ||
+            primary && ManagedStun.ValidCandidate(Endpoint(m.AlternateAddress,m.AlternatePort)) &&
+            (m.AlternateAddress!=m.Address || m.AlternatePort!=m.Port);
+    }
+
+    private void Activate(int peerPort,uint peerAddress,ushort secondPort,uint secondAddress,IPEndPoint? v6)
+    {
+        if(pendingSocket is null)throw new InvalidOperationException("Mapped socket unavailable");
+        var endpoints=new List<IPEndPoint>(3);
+        if(peerPort!=0 && advertised!=0) endpoints.Add(Endpoint(peerAddress,peerPort));
+        if(secondPort!=0 && advertised!=0) endpoints.Add(Endpoint(secondAddress,secondPort));
+        if(v6 is not null && advertisedV6 is not null) endpoints.Add(v6);
+        if(endpoints.Count==0) throw new InvalidOperationException("No common IP family");
+        bond.StartManagedDirect(remote,endpoints.ToArray(),key!,salt!,pendingSocket);
+        pendingSocket=null;
+        Negotiated=true;
+        stage=4;
+        CryptographicOperations.ZeroMemory(key!);key=null;
+    }
+    internal void Revoke()
+    {
+        if(stage!=4 || !Current(other,false))return;
+        // Deliver consent withdrawal over the existing game session.
+        Send(6);
+        Disable();
+    }
+    private void Disable()
+    {
+        stage=6;Negotiated=false;
+        _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},
+            TaskContinuationOptions.OnlyOnFaulted|TaskContinuationOptions.ExecuteSynchronously);
+    }
+    private void Handle(ManagedDirectControl m,ulong sender)
+    {
+        if(stage==4 && m.Kind==6 && Current(sender,false) && Eq(g,m.Guest) && Eq(h,m.Host)
+          && HasNoEndpoint(m) && Empty(m.Proof))
+        { Disable();return; }
+        if(!Current(sender) || stage is >3){Rejected++;return;}
+        try
+        {
+            if(host && stage==0 && m.Kind==1 && !Empty(m.Guest) && Empty(m.Host) &&
+                HasNoEndpoint(m) && Empty(m.Proof))
+            {
+                g=m.Guest;
+                h=RandomNumberGenerator.GetBytes(16);
+                stage=1;Send(2);return;
+            }
+            if(host && stage==1 && m.Kind==1 && Eq(g,m.Guest) && Empty(m.Host) && HasNoEndpoint(m) && Empty(m.Proof)) {Send(2);return;}
+            if(!host && stage==1 && m.Kind==2 && Eq(g,m.Guest) && !Empty(m.Host) && !Eq(g,m.Host)
+                && HasNoEndpoint(m) && Empty(m.Proof))
+            {
+                h=m.Host;stage=7;Gather();return;
+            }
+            if(!Eq(g,m.Guest)||!Eq(h,m.Host)){Rejected++;return;}
+            if(host && stage==1 && m.Kind==3 && HasCandidates(m) && !Empty(m.Public) && Empty(m.Proof))
+            {
+                gPub=m.Public;guestPort=m.Port;guestAddress=m.Address;guestAlternate=m.AlternateAddress;guestAlternatePort=m.AlternatePort;guestV6=ParseV6(m);stage=8;Gather();return;
+            }
+            if(!host && stage==2 && m.Kind==4 && HasCandidates(m) && !Empty(m.Public))
+            {
+                hPub=m.Public;hostPort=m.Port;hostAddress=m.Address;hostAlternate=m.AlternateAddress;hostAlternatePort=m.AlternatePort;hostV6=ParseV6(m);Derive(hPub);
+                if(!Eq(Proof(true),m.Proof)){Rejected++;stage=5;pendingSocket?.Dispose();pendingSocket=null;return;}
+                Send(5,proof:Proof(false));
+                Activate(hostPort,hostAddress,hostAlternatePort,hostAlternate,hostV6);return;
+            }
+            if(host && stage==3 && m.Kind==5 && HasNoEndpoint(m) && Eq(Proof(false),m.Proof))
+            {
+                Activate(guestPort,guestAddress,guestAlternatePort,guestAlternate,guestV6);return;
+            }
+            Rejected++;
+        }
+        catch(Exception e) when(e is ArgumentException or CryptographicException or InvalidOperationException or System.Net.Sockets.SocketException)
+        { Rejected++; stage=5; pendingSocket?.Dispose();pendingSocket=null; } // keep the relay, do not print candidate details
+    }
+    public void Dispose()
+    {
+        service.UnregisterMessageHandler(handler);
+        if(stage==4) _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+        discoveryLife.Cancel();
+        pendingSocket?.Dispose();pendingSocket=null;
+        if(discovery is {} task) _=task.ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+        discoveryLife.Dispose();
+        ephemeral?.Dispose();ephemeral=null;
+        if(key is not null)CryptographicOperations.ZeroMemory(key);
+        key=null;stage=5;
+    }
+}
