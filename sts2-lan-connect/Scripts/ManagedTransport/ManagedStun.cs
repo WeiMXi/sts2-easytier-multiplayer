@@ -129,6 +129,7 @@ internal static class ManagedStun
     internal record Result(IPEndPoint? Candidate,int Rejected,IPEndPoint? Alternate=null,string Hint="未测到",IPEndPoint? V6=null);
     internal static async Task<Result> Discover(UdpClient udp,IPEndPoint server,CancellationToken life)
     {
+        life.ThrowIfCancellationRequested();
         if(!ValidCandidate(server)) return new(null,0);
         byte[] request=new byte[20]; request[1]=1;
         BinaryPrimitives.WriteUInt32BigEndian(request.AsSpan(4),Cookie);
@@ -151,12 +152,18 @@ internal static class ManagedStun
                 }
             }
             catch(OperationCanceledException) when(!life.IsCancellationRequested){}
+            catch(SocketException)
+            {
+                // One unreachable server or address family must not erase an earlier result.
+                life.ThrowIfCancellationRequested();
+                break;
+            }
         }
         return new(null,rejected);
     }
-    private static IPEndPoint? Decode(ReadOnlySpan<byte> data,ReadOnlySpan<byte> id)
+    internal static IPEndPoint? Decode(ReadOnlySpan<byte> data,ReadOnlySpan<byte> id)
     {
-        if(data.Length is <20 or >512 || data[0]!=1 || data[1]!=1 ||
+        if(id.Length != 12 || data.Length is <20 or >512 || data[0]!=1 || data[1]!=1 ||
            BinaryPrimitives.ReadUInt32BigEndian(data[4..])!=Cookie ||
            !CryptographicOperations.FixedTimeEquals(data.Slice(8,12),id) ||
            BinaryPrimitives.ReadUInt16BigEndian(data[2..])!=data.Length-20 || (data.Length&3)!=0)return null;
@@ -191,7 +198,20 @@ internal static class ManagedStun
                     if(!ValidCandidate(mapped))return null;
                     candidate=mapped;
                 }
-                else if(type<0x8000)return null;
+                else if (type < 0x8000)
+                {
+                    // Legacy address metadata may accompany XOR-MAPPED-ADDRESS.
+                    // Validate its framing but never nominate a candidate from it.
+                    bool metadata = type switch
+                    {
+                        0x0001 or 0x0004 or 0x0005 =>
+                            len is 8 or 20 && attr[4] == 0 && attr[5] == (len == 8 ? 1 : 2),
+                        0x0026 => true,
+                        0x0027 => len == 4,
+                        _ => false
+                    };
+                    if (!metadata) return null;
+                }
                 attr=attr[(4+padded)..];
             }
             return candidate;

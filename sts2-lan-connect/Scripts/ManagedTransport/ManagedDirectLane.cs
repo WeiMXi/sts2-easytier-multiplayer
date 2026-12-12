@@ -51,7 +51,14 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         {
             while(!token.IsCancellationRequested)
             {
-                var datagram=await _udp.ReceiveAsync(token);
+                UdpReceiveResult datagram;
+                try { datagram = await _udp.ReceiveAsync(token); }
+                catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
+                {
+                    // A delayed ICMP error may belong to a different candidate.
+                    await Task.Delay(10, token);
+                    continue;
+                }
                 var (reply,game)=_proof.Receive(datagram.Buffer,ManagedStun.Normalize(datagram.RemoteEndPoint),Environment.TickCount64);
                 if(reply is not null)await _udp.SendAsync(reply,datagram.RemoteEndPoint,token);
                 if(game is not null && await receive(game,token)) {Interlocked.Increment(ref _rx);Interlocked.Add(ref _rxBytes,game.Length);}
