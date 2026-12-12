@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Reflection;
 using System.Runtime.Loader;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
@@ -44,8 +43,14 @@ static void Run(Assembly mod)
     Check(PassThrough(PlatformType.None, host), "plain LAN without EasyTier uses original naming");
     var service = DispatchProxy.Create<INetGameService, NameFixtureService>();
     var fixture = (NameFixtureService)(object)service;
-    // The bridge only checks HasExited. Keep this fixture offline.
-    var process = RuntimeHelpers.GetUninitializedObject(Find("TransportSession"));
+    // Run field initializers (including the lifetime lock) without opening a socket.
+    var constructor = Find("TransportSession").GetConstructors().Single();
+    var parameters = constructor.GetParameters();
+    var room = Find("EasyTierRoom").GetMethod("Create", flags)!.Invoke(null, null);
+    var links = Array.CreateInstance(parameters[4].ParameterType.GetElementType()!, 0);
+    var mode = Activator.CreateInstance(parameters[7].ParameterType);
+    var process = constructor.Invoke([room, true, 0u, (ushort)0, links, false, false,
+        mode, (Action<string>)(_ => { }), false]);
     session.GetField("_process", flags)!.SetValue(null, process);
     session.GetField("_hudEndpoint", flags)!.SetValue(null, endpoint);
     session.GetField("_hudService", flags)!.SetValue(null, service);
@@ -67,6 +72,7 @@ static void Run(Assembly mod)
         session.GetField("_hudService", flags)!.SetValue(null, null);
         session.GetField("_hudEndpoint", flags)!.SetValue(null, null);
         session.GetField("_process", flags)!.SetValue(null, null);
+        process.GetType().GetMethod("Stop", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(process, null);
     }
 }
 
