@@ -4,21 +4,28 @@ namespace Sts2LanConnect.Scripts;
 
 internal static class EasyTierOverlayFont
 {
-    // The Mod's UI copy is in Simplified Chinese. Prefer the actual game
-    // face on every OS, instead of fontconfig/Flatpak choosing per glyph.
-    internal const string GameBodyPath = "res://themes/fonts/zhs/source_han_serif_sc_medium_shared.tres";
-    internal const string GameFallbackPath = "res://themes/fonts/zhs/noto_sans_mono_cjksc_regular_shared.tres";
-    private static Font? _regular;
+    // Match the game's Latin menu lettering, but use its bundled CJK sans
+    // for the Mod's Chinese UI instead of the serif previously forced for all text.
+    internal const string GameLatinPath = "res://themes/kreon_regular_shared.tres";
+    internal const string GameMenuTitlePath = "res://themes/kreon_bold_glyph_space_one.tres";
+    internal const string GameChinesePath = "res://themes/fonts/zhs/noto_sans_mono_cjksc_regular_shared.tres";
+    private static Font? _regular, _emphasis, _chinese;
 
-    internal static Font Regular => _regular ??= LoadGameFont(GameBodyPath)
-        ?? LoadGameFont(GameFallbackPath)
-        ?? new SystemFont
-        {
-            FontNames = ["Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Noto Sans"],
-            FontWeight = 400,
-            FontItalic = false,
-            AllowSystemFallback = true
-        };
+    internal static Font Regular => _regular ??= WithChinese(LoadGameFont(GameLatinPath));
+    internal static Font Emphasis => _emphasis ??= WithChinese(LoadGameFont(GameMenuTitlePath));
+    private static Font Chinese => _chinese ??= LoadGameFont(GameChinesePath) ?? new SystemFont
+    {
+        FontNames = ["Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Noto Sans"],
+        FontWeight = 400,
+        FontItalic = false,
+        AllowSystemFallback = true
+    };
+
+    private static Font WithChinese(Font? latin) => latin is null ? Chinese : new FontVariation
+    {
+        BaseFont = latin,
+        Fallbacks = new Godot.Collections.Array<Font> { Chinese }
+    };
 
     private static Font? LoadGameFont(string path) =>
         ResourceLoader.Exists(path) ? ResourceLoader.Load<Font>(path) : null;
@@ -38,7 +45,12 @@ internal static class EasyTierOverlayFont
     {
         if (root is RichTextLabel)
             foreach (string key in new[] { "normal_font", "bold_font", "italics_font", "bold_italics_font", "mono_font" })
-                root.AddThemeFontOverride(key, Regular);
+                root.AddThemeFontOverride(key, key switch
+                {
+                    "bold_font" or "bold_italics_font" => Emphasis,
+                    "mono_font" => Chinese,
+                    _ => Regular
+                });
         else if (root is Label or BaseButton or LineEdit or TextEdit)
             root.AddThemeFontOverride("font", Regular);
         foreach (Node child in root.GetChildren())

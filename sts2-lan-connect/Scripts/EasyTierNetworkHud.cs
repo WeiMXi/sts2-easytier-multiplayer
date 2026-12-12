@@ -116,6 +116,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         frame.AddThemeConstantOverride("separation", 8);
         _panel.AddChild(frame);
         _dragHandle = Text("联机网络", 22, EasyTierOverlayStyle.Gold);
+        _dragHandle.HorizontalAlignment = HorizontalAlignment.Center;
+        _dragHandle.VerticalAlignment = VerticalAlignment.Center;
+        _dragHandle.CustomMinimumSize = new Vector2(0, 28);
         _dragHandle.AddThemeConstantOverride("outline_size", 3);
         _dragHandle.AddThemeColorOverride("font_outline_color", new Color("#4a3419"));
         _dragHandle.Name = "EasyTierNetworkDragHandle";
@@ -123,7 +126,12 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _dragHandle.MouseDefaultCursorShape = Control.CursorShape.Drag;
         _dragHandle.TooltipText = "拖动标题移动窗口 · 双击还原位置";
         _dragHandle.GuiInput += DragDock;
-        frame.AddChild(_dragHandle);
+        // Keep the full-width hit area, but place the glyphs away from the cracked
+        // corners and bevel of the game stone panel.
+        var heading = new MarginContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        heading.AddThemeConstantOverride("margin_top", 8);
+        heading.AddChild(_dragHandle);
+        frame.AddChild(heading);
         _panel.VisibilityChanged += EndDockDrag;
         _root.VisibilityChanged += PublishChatObstacle;
         _placementHud = this;
@@ -160,7 +168,12 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         frame.AddChild(_scroll);
         _footer = Text(Notes, 15, Muted);
         _footer.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        frame.AddChild(_footer);
+        var footerMargin = new MarginContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        footerMargin.AddThemeConstantOverride("margin_left", 9);
+        footerMargin.AddThemeConstantOverride("margin_right", 9);
+        footerMargin.AddThemeConstantOverride("margin_bottom", 12);
+        footerMargin.AddChild(_footer);
+        frame.AddChild(footerMargin);
         GetViewport().SizeChanged += Layout;
         Layout();
         SyncTabs();
