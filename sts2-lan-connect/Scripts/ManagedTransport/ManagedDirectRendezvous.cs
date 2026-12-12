@@ -68,13 +68,13 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     internal int MappingRejected {get;private set;}
     internal int MappedPort=>advertised;
     private readonly bool host;
-    private readonly long deadline=Environment.TickCount64+14000;
-    private readonly MessageHandlerDelegate<ManagedDirectControl> handler;
+    private long deadline;
     private ECDiffieHellman? ephemeral;
     private byte[] g=new byte[16],h=new byte[16],gPub=new byte[64],hPub=new byte[64];
     private byte[]? key,salt;
     private ushort guestPort, hostPort;
-    private int stage;
+    private enum Phase { Idle, Hello, AwaitHost, AwaitProof, Active, Failed, Revoked, GatherGuest, GatherHost }
+    private Phase stage;
     internal int CandidatesSent {get;private set;}
     internal int Rejected {get;private set;}
     internal bool Negotiated {get;private set;}
@@ -85,10 +85,9 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         if(!service.IsConnected || other==0 || other==service.NetId) throw new ArgumentException("Live peer required");
         this.service=service; this.bond=bond;this.other=other;this.remote=remote;
         local=service.NetId;host=service is NetHostGameService;
+        deadline = host ? long.MaxValue : Environment.TickCount64 + 14000;
         if(!host && (service is not NetClientGameService client || client.HostNetId!=other))
             throw new ArgumentException("Rendezvous must target the current host");
-        handler=Handle;
-        service.RegisterMessageHandler(handler);
     }
     private bool Current(ulong sender,bool checkDeadline=true)=>service.IsConnected && service.NetId==local && sender==other &&
         (!checkDeadline || Environment.TickCount64<=deadline) && (service is not NetHostGameService server ||
@@ -110,9 +109,9 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     }
     internal void Begin()
     {
-        if(host || stage>1 || !Current(other) || !Empty(h) || Environment.TickCount64-lastHello<1000)return;
-        if(stage==0)g=RandomNumberGenerator.GetBytes(16);
-        stage=1;lastHello=Environment.TickCount64;Send(1);
+        if(host || stage > Phase.Hello || !Current(other) || !Empty(h) || Environment.TickCount64-lastHello<1000)return;
+        if(stage == Phase.Idle)g=RandomNumberGenerator.GetBytes(16);
+        stage = Phase.Hello;lastHello=Environment.TickCount64;Send(1);
     }
     private byte[] NewPub()
     {
@@ -163,12 +162,16 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         pendingSocket=ManagedStun.Bind();
         discovery=ManagedStun.Discover(pendingSocket,discoveryLife.Token);
     }
+    internal bool Revoked => stage == Phase.Revoked;
+    internal bool Failed => stage == Phase.Failed || (stage == Phase.Active && bond.IsDirectFinished(remote));
+
     internal void Tick()
     {
+        if (stage is Phase.Active or Phase.Failed or Phase.Revoked) return;
         Begin();
-        if(Environment.TickCount64>deadline && stage!=4)
+        if(Environment.TickCount64>deadline && stage != Phase.Active)
         {
-            if(stage!=5) { discoveryLife.Cancel(); pendingSocket?.Dispose(); pendingSocket=null; stage=5; }
+            if(stage != Phase.Failed) { discoveryLife.Cancel(); pendingSocket?.Dispose(); pendingSocket=null; stage = Phase.Failed; }
         }
         if(discovery is not {IsCompleted:true} finished)return;
         discovery=null;
@@ -177,7 +180,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         {
             _=finished.Exception;
             if(finished.IsCompletedSuccessfully)MappingRejected=finished.Result.Rejected;
-            MappingFailed=true;stage=5;
+            MappingFailed=true;stage = Phase.Failed;
             pendingSocket?.Dispose();pendingSocket=null;return;
         }
         MappingRejected=finished.Result.Rejected;
@@ -194,20 +197,20 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         }
         try
         {
-            if(!host && stage==7 && Current(other))
+            if(!host && stage == Phase.GatherGuest && Current(other))
             {
                 gPub=NewPub();guestPort=advertised;guestAddress=advertisedAddress;guestAlternate=advertisedAlternate;guestAlternatePort=advertisedAlternatePort;guestV6=advertisedV6;
-                stage=2;Send(3,advertised,gPub);
+                stage = Phase.AwaitHost;Send(3,advertised,gPub);
             }
-            else if(host && stage==8 && Current(other))
+            else if(host && stage == Phase.GatherHost && Current(other))
             {
                 hPub=NewPub();hostPort=advertised;hostAddress=advertisedAddress;hostAlternate=advertisedAlternate;hostAlternatePort=advertisedAlternatePort;hostV6=advertisedV6;
                 Derive(gPub);
-                stage=3;Send(4,advertised,hPub,Proof(true));
+                stage = Phase.AwaitProof;Send(4,advertised,hPub,Proof(true));
             }
         }
         catch(Exception e) when(e is ArgumentException or InvalidOperationException or CryptographicException or SocketException)
-        { Rejected++;stage=5;pendingSocket?.Dispose();pendingSocket=null; }
+        { Rejected++;stage = Phase.Failed;pendingSocket?.Dispose();pendingSocket=null; }
     }
     private static IPEndPoint Endpoint(uint address,int port) =>
         new(new IPAddress(new byte[]{(byte)(address>>24),(byte)(address>>16),(byte)(address>>8),(byte)address}),port);
@@ -238,74 +241,74 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         bond.StartManagedDirect(remote,endpoints.ToArray(),key!,salt!,pendingSocket);
         pendingSocket=null;
         Negotiated=true;
-        stage=4;
+        stage = Phase.Active;
         CryptographicOperations.ZeroMemory(key!);key=null;
     }
     internal void Revoke()
     {
-        if(stage!=4 || !Current(other,false))return;
+        if(stage != Phase.Active || !Current(other,false))return;
         // Deliver consent withdrawal over the existing game session.
         Send(6);
         Disable();
     }
     private void Disable()
     {
-        stage=6;Negotiated=false;
+        stage = Phase.Revoked;Negotiated=false;
         _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},
             TaskContinuationOptions.OnlyOnFaulted|TaskContinuationOptions.ExecuteSynchronously);
     }
-    private void Handle(ManagedDirectControl m,ulong sender)
+    internal void Handle(ManagedDirectControl m,ulong sender)
     {
-        if(stage==4 && m.Kind==6 && Current(sender,false) && Eq(g,m.Guest) && Eq(h,m.Host)
+        if(stage == Phase.Active && m.Kind==6 && Current(sender,false) && Eq(g,m.Guest) && Eq(h,m.Host)
           && HasNoEndpoint(m) && Empty(m.Proof))
         { Disable();return; }
-        if(!Current(sender) || stage is >3){Rejected++;return;}
+        if(!Current(sender) || stage > Phase.AwaitProof){Rejected++;return;}
         try
         {
-            if(host && stage==0 && m.Kind==1 && !Empty(m.Guest) && Empty(m.Host) &&
+            if(host && stage == Phase.Idle && m.Kind==1 && !Empty(m.Guest) && Empty(m.Host) &&
                 HasNoEndpoint(m) && Empty(m.Proof))
             {
+                deadline = Environment.TickCount64 + 14000;
                 g=m.Guest;
                 h=RandomNumberGenerator.GetBytes(16);
-                stage=1;Send(2);return;
+                stage = Phase.Hello;Send(2);return;
             }
-            if(host && stage==1 && m.Kind==1 && Eq(g,m.Guest) && Empty(m.Host) && HasNoEndpoint(m) && Empty(m.Proof)) {Send(2);return;}
-            if(!host && stage==1 && m.Kind==2 && Eq(g,m.Guest) && !Empty(m.Host) && !Eq(g,m.Host)
+            if(host && stage == Phase.Hello && m.Kind==1 && Eq(g,m.Guest) && Empty(m.Host) && HasNoEndpoint(m) && Empty(m.Proof)) {Send(2);return;}
+            if(!host && stage == Phase.Hello && m.Kind==2 && Eq(g,m.Guest) && !Empty(m.Host) && !Eq(g,m.Host)
                 && HasNoEndpoint(m) && Empty(m.Proof))
             {
-                h=m.Host;stage=7;Gather();return;
+                h=m.Host;stage = Phase.GatherGuest;Gather();return;
             }
             if(!Eq(g,m.Guest)||!Eq(h,m.Host)){Rejected++;return;}
-            if(host && stage==1 && m.Kind==3 && HasCandidates(m) && !Empty(m.Public) && Empty(m.Proof))
+            if(host && stage == Phase.Hello && m.Kind==3 && HasCandidates(m) && !Empty(m.Public) && Empty(m.Proof))
             {
-                gPub=m.Public;guestPort=m.Port;guestAddress=m.Address;guestAlternate=m.AlternateAddress;guestAlternatePort=m.AlternatePort;guestV6=ParseV6(m);stage=8;Gather();return;
+                gPub=m.Public;guestPort=m.Port;guestAddress=m.Address;guestAlternate=m.AlternateAddress;guestAlternatePort=m.AlternatePort;guestV6=ParseV6(m);stage = Phase.GatherHost;Gather();return;
             }
-            if(!host && stage==2 && m.Kind==4 && HasCandidates(m) && !Empty(m.Public))
+            if(!host && stage == Phase.AwaitHost && m.Kind==4 && HasCandidates(m) && !Empty(m.Public))
             {
                 hPub=m.Public;hostPort=m.Port;hostAddress=m.Address;hostAlternate=m.AlternateAddress;hostAlternatePort=m.AlternatePort;hostV6=ParseV6(m);Derive(hPub);
-                if(!Eq(Proof(true),m.Proof)){Rejected++;stage=5;pendingSocket?.Dispose();pendingSocket=null;return;}
+                if(!Eq(Proof(true),m.Proof)){Rejected++;stage = Phase.Failed;pendingSocket?.Dispose();pendingSocket=null;return;}
                 Send(5,proof:Proof(false));
                 Activate(hostPort,hostAddress,hostAlternatePort,hostAlternate,hostV6);return;
             }
-            if(host && stage==3 && m.Kind==5 && HasNoEndpoint(m) && Eq(Proof(false),m.Proof))
+            if(host && stage == Phase.AwaitProof && m.Kind==5 && HasNoEndpoint(m) && Eq(Proof(false),m.Proof))
             {
                 Activate(guestPort,guestAddress,guestAlternatePort,guestAlternate,guestV6);return;
             }
             Rejected++;
         }
         catch(Exception e) when(e is ArgumentException or CryptographicException or InvalidOperationException or System.Net.Sockets.SocketException)
-        { Rejected++; stage=5; pendingSocket?.Dispose();pendingSocket=null; } // keep the relay, do not print candidate details
+        { Rejected++; stage = Phase.Failed; pendingSocket?.Dispose();pendingSocket=null; } // keep the relay, do not print candidate details
     }
     public void Dispose()
     {
-        service.UnregisterMessageHandler(handler);
-        if(stage==4) _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+        if(stage == Phase.Active) _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
         discoveryLife.Cancel();
         pendingSocket?.Dispose();pendingSocket=null;
         if(discovery is {} task) _=task.ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
         discoveryLife.Dispose();
         ephemeral?.Dispose();ephemeral=null;
         if(key is not null)CryptographicOperations.ZeroMemory(key);
-        key=null;stage=5;
+        key=null;stage = Phase.Failed;
     }
 }

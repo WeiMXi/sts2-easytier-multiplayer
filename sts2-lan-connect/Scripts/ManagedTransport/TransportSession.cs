@@ -3,7 +3,7 @@ using ManagedProof;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, ushort port, (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] links,bool bond,bool redundant,bool latencyFirst,Action<string> linkEvent,bool directEnabled = true)
+internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, ushort port, (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] links,bool bond,bool redundant,RoutingMode mode,Action<string> linkEvent,bool directEnabled = true)
 {
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -30,7 +30,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             {
                 if(bond)
                 {
-                    Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,latencyFirst);
+                    Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,mode);
                     var work=Bond.Run(redundant,_lifetime.Token);
                     if(await Task.WhenAny(Bond.Ready,work)==work) {await work;return;}
                     _ready.TrySetResult();
@@ -48,7 +48,19 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         // Observe exceptional completion even after the game stops the lease.
         _ = _run.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted |
           TaskContinuationOptions.ExecuteSynchronously);
-        await _ready.Task.WaitAsync(TimeSpan.FromSeconds(16),token);
+        try
+        {
+            await _ready.Task.WaitAsync(TimeSpan.FromSeconds(host ? 12 : 24), token);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException &&
+            !token.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+        {
+            bool linked = Bond?.Peers.Any(p => p.LinkReady) ?? _solo?.LinkReady == true;
+            string message = !linked ? "连接中继超时，请检查网络或更换节点后重试。"
+                : host ? "中继已连接，但房间通告超时，请更换节点后重试。"
+                : "中继已连接，但未能及时确认房主，请核对房间码和双方节点。";
+            throw new TimeoutException(message, ex);
+        }
     }
 
     internal EasyTierHudSnapshot Snapshot(EasyTierHudEndpoint endpoint)
@@ -78,25 +90,25 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             string display=EasyTierHudIdentity.Clean(route.Name??"",55);
             string? token=EasyTierHudIdentity.IsToken(display)?display:null;
             var lanes=Bond?.Observe(route.Ip)??[];
-            bool directReady=Bond?.IsDirectReady(route.Ip)==true;
-            string? details=lanes.Length==0?null:string.Join("；",lanes.Select(l=>
+            bool directSelected=Bond?.DirectSelected(route.Ip)==true;
+            string? details=lanes.Length==0?null:string.Join("；",lanes.Select((l,index)=>
             {
                 var seen = paths.FirstOrDefault(p => p.RelayId == l.Id).Route;
-                string state = !l.Ready ? "未验证" : (l.Selected ? (directReady ? "备用 " : "选用 ") : "就绪 ") + (l.Rtt<0 ? "延迟未知" : $"{l.Rtt} ms");
+                string state = !l.Ready ? "未验证" : (l.Selected ? "选用 " : "就绪 ") + l.Quality.Describe();
                 long now=Environment.TickCount64;
                 string traffic = seen is null ? "" : $" · 通告 {Math.Max(0,now-seen.AdvertisedAt)/1000}s 前 · 收 {seen.Rx} 包/{seen.RxBytes} B · 发 {seen.Tx} 包/{seen.TxBytes} B"
                     +(seen.PacketAt>0?$" · 最近收包 {Math.Max(0,now-seen.PacketAt)/1000}s 前":"");
 
-                return (names.TryGetValue(l.Id,out var n) ? n : l.Lane==0 ? "主线路" : "备用线路") + " " + state + traffic;
+                return $"中继 {index+1} " + (names.TryGetValue(l.Id,out var n) ? n+" " : "") + state + traffic;
             }));
-            long directRtt=directReady?Bond!.DirectRtt(route.Ip):-1;
+            long directRtt=directSelected?Bond!.DirectRtt(route.Ip):-1;
             if(Bond?.DirectStatus(route.Ip) is {} direct) details = details is null ? direct : direct+"；"+details;
             rows.Add(new(route.Id,token is not null || display.Length==0?ip:display,0,0,token,ip,false,false,
-                directReady?route.Id:Bond is null?via:Bond.NextHopFor(route.Ip),directReady?1:-1,
+                directSelected?route.Id:Bond is null?via:(lanes.FirstOrDefault(l => l.Selected && l.Ready)?.Id ?? 0),directSelected?1:-1,
                 directRtt>=0?directRtt:null,
                 (ulong)paths.Sum(x=>x.Route.Rx),(ulong)paths.Sum(x=>x.Route.Tx),
                 (ulong)paths.Sum(x=>x.Route.RxBytes),(ulong)paths.Sum(x=>x.Route.TxBytes))
-                {ManagedFirstHop=!directReady,ManagedDetail=details,Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directReady?Bond?.DirectFamily(route.Ip):null});
+                {ManagedFirstHop=!directSelected,ManagedDetail=details,Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directSelected?Bond?.DirectFamily(route.Ip):null});
         }
         return new(rows);
     }

@@ -17,6 +17,9 @@ string[] wanted = [.. stock013To016.Take(3), newWss, beijing];
 string[] stock012 = [wanted[0], wanted[1], retiredDefault, stock013To016[3]];
 try
 {
+    Check(!EasyTierPeerCatalog.TryEndpoint("ws://example.org:8080", out _) &&
+        EasyTierPeerCatalog.TryEndpoint("ws://127.0.0.1:8080", out _) &&
+        EasyTierPeerCatalog.TryEndpoint("wss://example.org", out _), "WS is local only, WSS supports remote peers");
     Check(EasyTierPeerCatalog.Public.Count == 18 && EasyTierPeerCatalog.Public.All(p => EasyTierPeerCatalog.TryEndpoint(p.Endpoint, out _)),
         "all 18 bundled addresses are distinct supported public inputs");
     Check(EasyTierPeerCatalog.Public.DistinctBy(p => EasyTierPeerCatalog.Key(p.Endpoint)).Count() == 18,
@@ -118,6 +121,18 @@ try
     File.WriteAllText(saved, """{"Enabled":[],"Custom":["tcp://127.0.0.1:29001"],"RecoveryGrace":false}""");
     Check(EasyTierPeerCatalog.Load(saved, legacy) is { RecoveryGrace: false, Enabled.Length: 0, Custom.Length: 1 },
         "upgrading preserves both an explicit opt-out and a manually emptied node selection");
+    File.WriteAllText(saved, """{"Enabled":["ws://example.org","tcp://localhost:11010"],"Custom":["ws://example.org"],"StoreRoomCodes":true}""");
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { Enabled.Length: 1, StoreRoomCodes: true }
+        && File.ReadAllText(saved).Contains("ws://example.org"), "legacy remote WS does not invalidate remaining preferences");
+    File.WriteAllText(saved, """{"Enabled":[],"Custom":[],"LatencyFirst":true,"DirectEnabled":false}""");
+    Check(EasyTierPeerCatalog.Load(saved, legacy) is { EffectiveMode: ManagedProof.RoutingMode.LowLatency, DirectEnabled: false },
+        "legacy low latency and P2P opt-out survive migration");
+    foreach (var mode in Enum.GetValues<ManagedProof.RoutingMode>())
+    {
+        EasyTierPeerCatalog.Save(saved, new([custom], [custom], Mode: mode, DirectEnabled: false));
+        var loaded = EasyTierPeerCatalog.Load(saved, legacy);
+        Check(loaded.EffectiveMode == mode && !loaded.DirectEnabled, $"round trip {mode} without enabling direct");
+    }
     File.WriteAllText(saved, "{bad");
     try { EasyTierPeerCatalog.Load(saved, legacy); throw new Exception("corrupt settings unexpectedly ignored"); }
     catch (System.Text.Json.JsonException) { Console.WriteLine("PASS reports malformed saved settings instead of silently connecting elsewhere"); }

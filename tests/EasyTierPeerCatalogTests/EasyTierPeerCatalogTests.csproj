@@ -7,5 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierPeerCatalog.cs" Link="EasyTierPeerCatalog.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RelayDiscovery.cs" Link="RelayDiscovery.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/PathSelection.cs" Link="PathSelection.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RouteHistory.cs" Link="RouteHistory.cs"/>
   </ItemGroup>
 </Project>

@@ -17,7 +17,8 @@ internal static class LoopbackTransport
         bool host=ownIp==HostIp;
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var ct=linked.Token;
-        using var peer=new Peer(network,secret,ownIp,nodeToken,report);
+        var identity = new Peer.PeerIdentity(ownIp);
+        using var peer=new Peer(network,secret,identity,nodeToken,report);
         using (var connect=CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             connect.CancelAfter(TimeSpan.FromSeconds(8));
@@ -31,6 +32,20 @@ internal static class LoopbackTransport
         var pong=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var nonce=System.Security.Cryptography.RandomNumberGenerator.GetBytes(24);
         var loops=new List<Task>();
+        // The legacy listener and its lease requests share one read loop.
+        long nextSweep = 0;
+        peer.BeforeLease = () =>
+        {
+            long now = Environment.TickCount64;
+            if (now < nextSweep) return;
+            nextSweep = now + 5000;
+            identity.Sweep(now, _ => false, address =>
+            {
+                peer.Forget(address);
+                foreach (var key in hostSockets.Keys.Where(k => k.Item1 == address).ToArray())
+                    if (hostSockets.Remove(key, out var old)) old.Socket.Dispose();
+            });
+        };
         peer.Datagram += async (ip,sport,dport,buffer)=>
         {
             if (host)
@@ -51,6 +66,7 @@ internal static class LoopbackTransport
                     }
                     loops.RemoveAll(t=>t.IsCompletedSuccessfully);
                     if (hostSockets.Count>=48) return;
+                    if (!peer.Route(ip, out var owner)) return;
                     var socket=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
                     socket.Connect(IPAddress.Loopback,localPort);
                     mapping=(socket,now);
@@ -62,7 +78,7 @@ internal static class LoopbackTransport
                             catch(ObjectDisposedException) { return; }
                             catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset)
                             { continue; }
-                            if (got.Buffer.Length<=1400) await peer.SendUdp(ip,GamePort,sport,got.Buffer,ct);
+                            if (got.Buffer.Length<=1400) await peer.SendUdp(ip,GamePort,sport,got.Buffer,ct,owner);
                         }
                     }));
                 }

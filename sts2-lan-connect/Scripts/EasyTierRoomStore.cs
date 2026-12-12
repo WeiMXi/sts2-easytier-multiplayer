@@ -21,6 +21,7 @@ internal sealed class EasyTierRoomStore
     internal State Read() => _memory;
     internal bool Locked => _vault is null;
     internal static bool HasVault => Storage.Exists(DataName);
+    internal static bool HasRecords => HasVault || Storage.Exists(FormerPlaintext);
     internal State EnableOrUnlock(string password, State current)
     {
         if (_vault is not null) return current;
@@ -47,7 +48,7 @@ internal sealed class EasyTierRoomStore
             }
         }
         if (Storage.Exists(FormerPlaintext))
-            throw new InvalidOperationException("检测到早期测试版的明文房间记录。请先私下复制需要保留的房间码，再取消勾选并保存以清除明文记录。");
+            throw new InvalidOperationException("检测到早期测试版的明文房间记录。请先私下复制需要保留的房间码，再勾选删除本机记录并保存。");
         var created = RoomCodeEnvelope.Create(password);
         try { _vault = created; Persist(current); return current; }
         catch { created.Dispose(); _vault = null; throw; }
@@ -72,22 +73,33 @@ internal sealed class EasyTierRoomStore
         if(_vault is null || !EasyTierPeerCatalog.LoadCurrent().StoreRoomCodes)return;
         Persist(state);
     }
-    internal void Persist(State state)
+    private static string SerializeState(State state)
     {
         var saved=new Saved(state.Checkpoint,state.Host?.RelayKey is null?null:state.Host.Encode(),
             state.Guests.Where(x=>x.RelayKey is not null).Select(x=>x.Encode()).ToArray());
         if(saved.Host is null) saved=saved with { Checkpoint=null };
-        var json=JsonSerializer.Serialize(saved);
+        return JsonSerializer.Serialize(saved);
+    }
+
+    internal void Persist(State state)
+    {
+        var json = SerializeState(state);
         if(json==_lastWritten) return;
         Storage.WriteText(DataName,(_vault ?? throw new InvalidOperationException("房间码保险箱尚未解锁。")).Seal(json));
         _lastWritten=json;
     }
+    internal void Lock()
+    {
+        _vault?.Dispose();
+        _vault = null;
+        _lastWritten = null;
+    }
+
     internal void DeletePersistent()
     {
         if(Storage.Exists(DataName)) Storage.Delete(DataName);
         if(Storage.Exists(FormerPlaintext)) Storage.Delete(FormerPlaintext);
-        _vault?.Dispose(); _vault=null;
-        _lastWritten=null;
+        Lock();
     }
 }
 internal static class EasyTierRememberedRooms
@@ -124,7 +136,12 @@ internal static class EasyTierRememberedRooms
     {
         _store ??= EasyTierRoomStore.Local();
         if(enabled) Current = _store.EnableOrUnlock(password, Current);
-        else _store.DeletePersistent();
+        else _store.Lock();
+    }
+
+    internal static void DeleteRecords()
+    {
+        (_store ??= EasyTierRoomStore.Local()).DeletePersistent();
     }
 
     private static void Save(EasyTierRoomStore.State state)

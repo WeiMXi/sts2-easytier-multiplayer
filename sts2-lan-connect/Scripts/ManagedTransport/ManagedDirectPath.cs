@@ -12,12 +12,13 @@ internal sealed class ManagedDirectPath : IDisposable
     private readonly AesGcm tx, rx;
     private readonly IPEndPoint[] others;
     private IPEndPoint? selected;
-    private long rtt=-1;
+    internal PathQuality Quality(long now) => challenges.Quality(now);
     internal IPEndPoint? Selected(long now) { lock(gate)return now<=validUntil?selected:null; }
-    internal long Rtt(long now) { lock(gate)return now<=validUntil?rtt:-1; }
+    internal long Rtt(long now) { lock(gate)return now<=validUntil?(long)Quality(now).Rtt:-1; }
     private readonly object gate=new();
     private ulong sent, high, seen;
-    private byte[]? challenge;
+    private readonly ProbeWindow<byte[]> challenges = new(HealthyMs,
+        static (a, b) => CryptographicOperations.FixedTimeEquals(a, b));
     private long lastProbe=-10_000, validUntil=-10_000;
     private int ignored;
     public int Rejected=>Volatile.Read(ref ignored);
@@ -60,7 +61,8 @@ internal sealed class ManagedDirectPath : IDisposable
         {
             if(now-lastProbe<250)return null;
             lastProbe=now;
-            challenge=RandomNumberGenerator.GetBytes(ChallengeSize);
+            var challenge = RandomNumberGenerator.GetBytes(ChallengeSize);
+            challenges.Issue(challenge, now);
             return Protect(Kind.Probe,challenge);
         }
     }
@@ -105,10 +107,8 @@ internal sealed class ManagedDirectPath : IDisposable
                 return (Protect(Kind.Echo,plaintext),null);
             if(type==Kind.Echo)
             {
-                if(challenge is null || now-lastProbe>HealthyMs ||
-                   !CryptographicOperations.FixedTimeEquals(plaintext,challenge))return Ignore();
-                challenge=null;
-                selected=sender; rtt=now-lastProbe;
+                if (!challenges.Consume(plaintext, now, out _)) return Ignore();
+                selected = sender;
                 validUntil=now+HealthyMs;
             }
             return type==Kind.Game && now<=validUntil?(null,plaintext):(null,null);

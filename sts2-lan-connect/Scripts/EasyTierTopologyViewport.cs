@@ -15,6 +15,9 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private readonly Label[] _legend = new Label[3];
     private EasyTierTopologyView? _graph;
     private MouseButton _drag;
+    internal Action<EasyTierHudPeer>? PlayerClicked;
+    private Vector2 _pressed;
+    private bool _moved;
     private Vector2 _previous;
     private int _lastZoomPercent = -1;
 
@@ -144,10 +147,17 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
                     if (button.Pressed && _drag == MouseButton.None)
                     {
                         _drag = button.ButtonIndex;
-                        _previous = button.Position;
+                        _previous = _pressed = button.Position;
+                        _moved = false;
                         _frame.MouseDefaultCursorShape = CursorShape.Move;
                     }
-                    else if (!button.Pressed && _drag == button.ButtonIndex) EndDrag();
+                    else if (!button.Pressed && _drag == button.ButtonIndex)
+                    {
+                        EndDrag();
+                        if (!_moved && button.ButtonIndex == MouseButton.Left && _graph is { } graph &&
+                            graph.PlayerAt((button.Position - graph.Position) / graph.Scale) is { } player)
+                            PlayerClicked?.Invoke(player);
+                    }
                     _frame.AcceptEvent();
                     break;
             }
@@ -158,6 +168,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             if ((motion.ButtonMask & mask) == 0) EndDrag();
             else
             {
+                _moved |= motion.Position.DistanceTo(_pressed) > 5;
                 _camera.Pan(ToCamera(motion.Position - _previous));
                 _previous = motion.Position;
                 Present();

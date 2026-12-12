@@ -112,7 +112,9 @@ static void Run(Type lobby)
 
     // Exercise the actual manifest version formatter and mismatch logic with no Steam login.
     var formatter = typeof(ModManager).GetNestedType("<>c", BindingFlags.NonPublic)!
-        .GetMethod("<GetGameplayRelevantModNameList>b__44_1", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+        .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+        .Single(m => m.Name.StartsWith("<GetGameplayRelevantModNameList>", StringComparison.Ordinal)
+            && m.ReturnType == typeof(string) && m.GetParameters() is [{ ParameterType: var t }] && t == typeof(Mod));
     var mod = (Mod)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Mod));
     typeof(Mod).GetField("manifest")!.SetValue(mod, new ModManifest
         { id = "sts2_lan_connect", version = "0.1.32", affectsGameplay = true });

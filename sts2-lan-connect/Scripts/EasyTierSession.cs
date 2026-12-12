@@ -24,125 +24,39 @@ using MegaCrit.Sts2.Core.Runs;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed record EasyTierRoom(string Name, string Secret)
-{
-    internal const string HostIp = "10.0.0.1";
-    private const string Prefix = "sts2et1";
-    internal string? RelayKey { get; set; }
-    internal string? BackupKey { get; set; }
-    internal bool BondSingle { get; set; }
-    internal string? ExtraKeys { get; set; }
-    internal string[] RelayKeys=>new[]{RelayKey,BackupKey}.OfType<string>()
-        .Concat(ExtraKeys?.Split('.')??[]).ToArray();
-    internal string EncodedRelayKey => RelayKey ?? "";
-
-    internal static EasyTierRoom Create() => new(
-        "sts2-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant(),
-        Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant());
-
-    public override string ToString() => "EasyTier room (credentials hidden)";
-
-    // For matching host/guest diagnostics only. Not a credential or a join token.
-    internal string CheckTag() => Convert.ToHexString(
-        HMACSHA256.HashData(Convert.FromHexString(Secret),
-            Encoding.ASCII.GetBytes("sts2-easytier-room-check-v1:" + Name)).AsSpan(0, 5));
-
-    internal string Encode() => RelayKey is null ? $"{Prefix}.{Name}.{Secret}"
-        : BackupKey is null ? $"sts2et{(BondSingle?5:2)}.{Name}.{Secret}.{RelayKey}"
-        : ExtraKeys is null ? $"sts2et3.{Name}.{Secret}.{RelayKey}.{BackupKey}"
-        : $"sts2et{(RelayKeys.Length > 4 ? 6 : 4)}.{Name}.{Secret}.{RelayKey}.{BackupKey}.{ExtraKeys}";
-
-    internal const int MaxPastedCodeLength = EasyTierInviteWire.MaxRoomCodeChars;
-    private const string CodePattern = @"(?:sts2et1\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})|sts2et2\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})|sts2et3\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})\.([a-f0-9]{16})|sts2et4\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16}(?:\.[a-f0-9]{16}){2,3})|sts2et5\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})|sts2et6\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16}(?:\.[a-f0-9]{16}){4,}))";
-    private static readonly Regex WholeCode = new(@"\A" + CodePattern + @"\z",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-    private static readonly Regex EmbeddedCode = new(@"(?<![a-z0-9._-])" + CodePattern + @"(?![a-z0-9_-]|\.[a-z0-9._-])",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-    private static readonly Regex CheckNumber = new(@"\A[0-9a-f]{10}\z",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    internal static EasyTierRoom Decode(string text)
-    {
-        if (text.Length > MaxPastedCodeLength)
-            throw new InvalidOperationException("粘贴的文字太长。请只复制房主的完整房间码。");
-
-        // Undo common chat/paste formatting without guessing or accepting
-        // missing credential characters. This does not change the wire format.
-        var clean = new StringBuilder(text.Length);
-        foreach (char c in text)
-        {
-            if (c is '\u200B' or '\u2060' or '\uFEFF') continue;
-            clean.Append(c switch
-            {
-                '．' => '.', '－' => '-',
-                >= '０' and <= '９' or >= 'Ａ' and <= 'Ｚ' or >= 'ａ' and <= 'ｚ' => (char)(c - 0xFEE0),
-                _ => c
-            });
-        }
-
-        string code = clean.ToString().Trim();
-        if (code.Length == 0)
-            throw new InvalidOperationException("没读到房间码。请让房主点「复制完整房间码」，再重新复制并粘贴。");
-        if (CheckNumber.IsMatch(code))
-            throw new InvalidOperationException("这 10 位是房间核对号，不能加入。请让房主点「复制完整房间码」，发送完整房间码。");
-
-        string alone = code.Trim(' ', '\r', '\n', '\t', '`', '"', '\'', '“', '”', '‘', '’', '「', '」');
-        string compact = string.Concat(alone.Where(c => !char.IsWhiteSpace(c)));
-        Match match = WholeCode.Match(compact);
-        if (!match.Success)
-        {
-            MatchCollection embedded = EmbeddedCode.Matches(code);
-            if (embedded.Count > 1)
-                throw new InvalidOperationException("这段文字里有多个房间码。请只粘贴房主当前发的那个。");
-            if (embedded.Count == 1) match = embedded[0];
-        }
-
-        if (!match.Success)
-            throw new InvalidOperationException("没识别到完整房间码。请重新复制房主发的、完整房间码；不要只复制房间核对号。");
-        if(match.Groups[15].Success)
-            return new EasyTierRoom("sts2-"+match.Groups[13].Value.ToLowerInvariant(),match.Groups[14].Value.ToLowerInvariant())
-                {RelayKey=match.Groups[15].Value.ToLowerInvariant(),BondSingle=true};
-        if (match.Groups[12].Success || match.Groups[18].Success)
-        {
-            int i = match.Groups[18].Success ? 16 : 10;
-            if (match.Groups[0].Length > MaxPastedCodeLength)
-                throw new InvalidOperationException("房间码太长。");
-            string[] keys = match.Groups[i + 2].Value.ToLowerInvariant().Split('.');
-            if (keys.Distinct().Count() != keys.Length)
-                throw new InvalidOperationException("房间码的节点重复。");
-            return new EasyTierRoom("sts2-" + match.Groups[i].Value.ToLowerInvariant(),
-                match.Groups[i + 1].Value.ToLowerInvariant())
-                { RelayKey = keys[0], BackupKey = keys[1], ExtraKeys = string.Join(".", keys.Skip(2)) };
-        }
-        if (match.Groups[9].Success)
-        {
-            string primary=match.Groups[8].Value.ToLowerInvariant(), backup=match.Groups[9].Value.ToLowerInvariant();
-            if(primary==backup) throw new InvalidOperationException("房间码的主备节点重复。");
-            return new EasyTierRoom("sts2-"+match.Groups[6].Value.ToLowerInvariant(),match.Groups[7].Value.ToLowerInvariant())
-                {RelayKey=primary,BackupKey=backup};
-        }
-        return match.Groups[5].Success ? new EasyTierRoom("sts2-" + match.Groups[3].Value.ToLowerInvariant(),
-            match.Groups[4].Value.ToLowerInvariant()) { RelayKey = match.Groups[5].Value.ToLowerInvariant() }
-            : new EasyTierRoom("sts2-" + match.Groups[1].Value.ToLowerInvariant(),match.Groups[2].Value.ToLowerInvariant());
-    }
-}
-
 internal static class EasyTierSession
 {
     private static readonly object Gate = new();
     private static readonly Dictionary<ulong,(uint Target, ManagedProof.ManagedDirectRendezvous Pair)> DirectPairs = new();
 
+    private static readonly Dictionary<ulong, ManagedProof.DirectRetry> Retries = new();
+    private static long _addressChanged;
+    private static long _lastNetworkChange = -12000;
+    private static bool _watchingNetwork;
+    private static void AddressChanged(object? sender, EventArgs args) =>
+        Interlocked.Exchange(ref _addressChanged, Environment.TickCount64);
+
+    private static MessageHandlerDelegate<ManagedProof.ManagedDirectControl>? _directHandler;
+
     private static void ClearDirectPairs()
     {
         foreach(var entry in DirectPairs.Values) entry.Pair.Dispose();
         DirectPairs.Clear();
+        Retries.Clear();
+        _lastNetworkChange = -12000;
+        if (_watchingNetwork)
+        {
+            NetworkChange.NetworkAddressChanged -= AddressChanged;
+            _watchingNetwork = false;
+        }
+        Interlocked.Exchange(ref _addressChanged, 0);
     }
 
     internal static void TickDirectConnections()
     {
         lock(Gate)
         {
-            if(_process is not {DirectEnabled:true, Bond: {} bond} ||
+            if(Lifecycle.Phase != SessionPhase.Active || _process is not {DirectEnabled:true, Bond: {} bond} ||
                 _hudEndpoint is not {} hud || _hudService is not {IsConnected:true} service) return;
 #if STS2_DIRECT_LAB
             if (ManagedProof.ManagedStun.FixtureServer is null) return; // no public egress in lab builds
@@ -150,6 +64,15 @@ internal static class EasyTierSession
             var peers = service is NetHostGameService host
                 ? host.ConnectedPeers.Where(p=>p.readyForBroadcasting).Select(p=>p.peerId).Take(15).ToArray()
                 : service is NetClientGameService {HostNetId:not 0} guest ? new[]{guest.HostNetId} : [];
+            long now = Environment.TickCount64;
+            long changed = Interlocked.Read(ref _addressChanged);
+            if (changed != 0 && now - changed >= 1500 &&
+                Interlocked.CompareExchange(ref _addressChanged, 0, changed) == changed)
+            {
+                _lastNetworkChange = now;
+                foreach (var retry in Retries.Values) retry.NetworkChanged(now);
+            }
+            foreach (ulong id in Retries.Keys.Where(id => !peers.Contains(id)).ToArray()) Retries.Remove(id);
             foreach(ulong id in DirectPairs.Keys.Where(id=>!peers.Contains(id)).ToArray())
             {
                 DirectPairs[id].Pair.Dispose();DirectPairs.Remove(id);
@@ -158,12 +81,28 @@ internal static class EasyTierSession
             {
                 if(!DirectPairs.TryGetValue(id,out var entry))
                 {
+                    if (Retries.TryGetValue(id, out var waiting) && now < waiting.Due) continue;
                     uint target=bond.ResolveDirectTarget(EasyTierHudRoster.DirectToken(hud,id));
                     if(target==0 || DirectPairs.Values.Any(pair=>pair.Target==target)) continue;
                     var pair=new ManagedProof.ManagedDirectRendezvous(service,bond,id,target);
                     DirectPairs[id]=entry=(target,pair);
                 }
+                if (entry.Pair.Revoked) continue;
                 entry.Pair.Tick();
+                if (bond.IsDirectReady(entry.Target))
+                {
+                    Retries.Remove(id);
+                    continue;
+                }
+                if (!entry.Pair.Failed) continue;
+                entry.Pair.Dispose();
+                DirectPairs.Remove(id);
+                if (service is NetClientGameService)
+                {
+                    if (!Retries.TryGetValue(id, out var retry)) Retries[id] = retry = new();
+                    retry.Failed(now, Random.Shared.Next(1501));
+                    if (changed != 0 || now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
+                }
             }
         }
     }
@@ -172,9 +111,9 @@ internal static class EasyTierSession
     private static EasyTierHudEndpoint? _hudEndpoint;
     private static INetGameService? _hudService;
     private static Action<NetErrorInfo>? _onDisconnected;
-    private static Lease? _lease;
-    private static bool _connectionEstablished;
-    private static bool _stopping;
+    private static readonly SessionLifecycle<Lease> Lifecycle = new();
+    private static Lease? _lease => Lifecycle.Owner;
+    private static CancellationTokenSource? _startup;
     private const long QuickHoldMs = 20_000;
     private const long GuestLobbyQuitDrainMs = 750;
     private static long _guestLobbyQuitDrainUntil;
@@ -182,10 +121,8 @@ internal static class EasyTierSession
     {
         internal readonly Lease Lease = lease;
         internal readonly INetGameService Service = service;
-        internal readonly long ArmedUntil = Environment.TickCount64 + QuickHoldMs;
-        internal long DetachedUntil;
-        internal bool Detached => DetachedUntil != 0;
-        internal bool Expired(long now) => now >= (Detached ? DetachedUntil : ArmedUntil);
+        internal long Deadline = Environment.TickCount64 + QuickHoldMs;
+        internal bool Expired(long now) => now >= Deadline;
     }
     private static QuickHold? _quickHold;
     internal sealed class Lease(ushort port, EasyTierRoom room, bool host)
@@ -214,6 +151,11 @@ internal static class EasyTierSession
         }
     }
 
+    internal static ManagedProof.BondTransport? DiagnosticsBond
+    {
+        get { lock (Gate) return _process is { HasExited: false } ? _process.Bond : null; }
+    }
+
     internal static EasyTierHudEndpoint? GetHudEndpoint()
     {
         lock (Gate) return _process is not null && !_process.HasExited ? _hudEndpoint : null;
@@ -225,10 +167,33 @@ internal static class EasyTierSession
         lock (Gate)
         {
             EnsureCurrent(lease);
-            if (_hudService is not null)
+            if (_hudService is not null || !Lifecycle.Move(lease,
+                    service.IsConnected ? SessionPhase.Active : SessionPhase.Handshake))
                 throw new InvalidOperationException("此远程房间已绑定游戏连接。");
             _hudService = service;
-            _connectionEstablished = service.IsConnected;
+            // Register before either peer starts probing. Early hellos are retried by the
+            // sender. Only a locally verified pair can process a control message.
+            _directHandler = (message, sender) =>
+            {
+                lock (Gate)
+                {
+                    if (ReferenceEquals(_hudService, service) && DirectPairs.TryGetValue(sender, out var pair))
+                        pair.Pair.Handle(message, sender);
+                }
+            };
+            service.RegisterMessageHandler(_directHandler);
+            if (_process is { DirectEnabled: true, Bond: not null })
+            {
+                try
+                {
+                    NetworkChange.NetworkAddressChanged += AddressChanged;
+                    _watchingNetwork = true;
+                }
+                catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException or SocketException)
+                {
+                    // Time-based recovery remains available without OS notifications.
+                }
+            }
             EasyTierDiagnostics.Note(lease.Diagnostic, $"game.service.attached connected={service.IsConnected}");
             _onDisconnected = reason =>
             {
@@ -239,11 +204,11 @@ internal static class EasyTierSession
                     EasyTierRunRecovery.ReportServiceDisconnected(service, reason);
                     EasyTierDiagnostics.Disconnected(lease.Diagnostic, reasonName, reason.SelfInitiated);
                     if (!lease.Host) lease.Progress?.NoteNativeFailure(reasonName);
-                    if (!_stopping && _quickHold is { Detached: false } hold && ReferenceEquals(hold.Lease, lease)
+                    if (_quickHold is { } hold && ReferenceEquals(hold.Lease, lease)
                         && ReferenceEquals(hold.Service, service) && !hold.Expired(Environment.TickCount64)
-                        && reason.GetReason() == NetError.Quit && reason.SelfInitiated == lease.Host)
+                        && reason.GetReason() == NetError.Quit && reason.SelfInitiated == lease.Host && Lifecycle.Move(lease, SessionPhase.Held))
                     {
-                        hold.DetachedUntil = Environment.TickCount64 + QuickHoldMs;
+                        hold.Deadline = Environment.TickCount64 + QuickHoldMs;
                         DetachGameService();
                         // The adapter remembers the old native client's UDP source. Replace it
                         // on attach; keep the EasyTier child, forward port and virtual route.
@@ -252,13 +217,15 @@ internal static class EasyTierSession
                         if (_process is not null) _process.SourcePort = 0;
                         EasyTierDiagnostics.Note(lease.Diagnostic, "easy.quick_reload.held");
                     }
-                    else if (ShouldDrainGuestLobbyQuit(lease.Host, _stopping, reason.GetReason(),
-                        reason.SelfInitiated, RunManager.Instance is { IsInProgress: true }))
+                    else if (ShouldDrainGuestLobbyQuit(lease.Host, Lifecycle.Stopping, reason.GetReason(),
+                        reason.SelfInitiated, RunManager.Instance is { IsInProgress: true }) &&
+                        Lifecycle.Move(lease, SessionPhase.Draining))
                     {
                         // Native lobby cleanup flushes Quit into the loopback adapter, then
                         // raises this event synchronously before destroying ENet. Destroying
                         // the adapter/child now can drop that datagram and leave the host's
                         // native peer occupied until timeout. Keep only the old forwarding path.
+                        _quickHold = null;
                         _guestLobbyQuitDrainUntil = Environment.TickCount64 + GuestLobbyQuitDrainMs;
                         DetachGameService();
                         EasyTierDiagnostics.Note(lease.Diagnostic, "easy.guest_lobby_quit.draining");
@@ -280,7 +247,10 @@ internal static class EasyTierSession
         {
             if (_lease is not { } lease || !ReferenceEquals(lease.Room, room)
                 || !ReferenceEquals(service, _hudService) || !service.IsConnected
-                || _process is not { HasExited: false } || _stopping) return false;
+                || _process is not { HasExited: false } || Lifecycle.Stopping) return false;
+            // Native validation can finish between two lifecycle ticks.
+            if (Lifecycle.Phase == SessionPhase.Handshake) Lifecycle.Move(lease, SessionPhase.Active);
+            if (Lifecycle.Phase != SessionPhase.Active) return false;
             _quickHold = new QuickHold(lease, service);
             return true;
         }
@@ -293,7 +263,7 @@ internal static class EasyTierSession
             if (_quickHold is not { } hold || !ReferenceEquals(hold.Service, service)
                 || !ReferenceEquals(hold.Lease.Room, room)) return;
             _quickHold = null;
-            if (hold.Detached && ReferenceEquals(hold.Lease, _lease)) StopCore();
+            if (Lifecycle.Phase == SessionPhase.Held && ReferenceEquals(hold.Lease, _lease)) StopCore();
         }
     }
 
@@ -304,15 +274,15 @@ internal static class EasyTierSession
     }
 
     private static bool MatchesDetached(EasyTierRoom room, bool host) =>
-        !_stopping && _hudService is null && _process is { HasExited: false } &&
-        _quickHold is { Detached: true } hold && !hold.Expired(Environment.TickCount64) &&
+        Lifecycle.Phase == SessionPhase.Held && _hudService is null && _process is { HasExited: false } &&
+        _quickHold is { } hold && !hold.Expired(Environment.TickCount64) &&
         ReferenceEquals(hold.Lease, _lease) && ReferenceEquals(room, hold.Lease.Room) && host == hold.Lease.Host;
 
     private static Lease? AdoptQuickReload(EasyTierRoom room, bool host)
     {
         lock (Gate)
         {
-            if (_quickHold is { Detached: true } hold && hold.Expired(Environment.TickCount64)) StopCore();
+            if (Lifecycle.Phase == SessionPhase.Held && _quickHold is { } hold && hold.Expired(Environment.TickCount64)) StopCore();
             if (!MatchesDetached(room, host)) return null;
             Lease previous = _lease!;
             var fresh = new Lease(previous.ForwardPort, room, host) { Diagnostic = previous.Diagnostic };
@@ -326,7 +296,7 @@ internal static class EasyTierSession
                 return null;
             }
             _quickHold = null;
-            _lease = fresh;
+            if (!Lifecycle.Adopt(previous, fresh)) throw new InvalidOperationException("快速重载会话已失效。");
             // A fresh lease fences any asynchronous Stop(oldLease) from killing the surviving core.
             EasyTierDiagnostics.Note(fresh.Diagnostic, "easy.quick_reload.reused");
             if (!host) LanQuickReloadProgress.NoteGuestRoute(room, localReady: true, enteringHandshake: true);
@@ -336,19 +306,21 @@ internal static class EasyTierSession
 
     private static void DetachGameService()
     {
+        if (_hudService is not null && _directHandler is not null)
+            _hudService.UnregisterMessageHandler(_directHandler);
+        _directHandler = null;
         ClearDirectPairs();
         if (_hudService is not null && _onDisconnected is not null)
             _hudService.Disconnected -= _onDisconnected;
         _hudService = null;
         _onDisconnected = null;
-        _connectionEstablished = false;
     }
 
     internal static void EnsureCurrent(Lease lease)
     {
         lock (Gate)
         {
-            if (!ReferenceEquals(_lease, lease) || _stopping)
+            if (!ReferenceEquals(_lease, lease) || Lifecycle.Stopping)
                 throw new OperationCanceledException("远程联机已取消。");
             if (_process is null || _process.HasExited)
                 throw new InvalidOperationException("EasyTier 进程已退出。");
@@ -377,14 +349,14 @@ internal static class EasyTierSession
             if (_quickHold is { } hold && hold.Expired(Environment.TickCount64))
             {
                 _quickHold = null;
-                if (hold.Detached) { StopCore(); return; }
+                if (Lifecycle.Phase == SessionPhase.Held) { StopCore(); return; }
             }
             if ((_hudEndpoint is not null && _process.HasExited) || _lease?.EnetPath is { IsRunning: false })
             {
                 serviceToDisconnect = _hudService;
                 StopCore();
             }
-            else if (_stopping || (_guestLobbyQuitDrainUntil != 0 &&
+            else if (Lifecycle.Stopping || (Lifecycle.Phase == SessionPhase.Draining &&
                 Environment.TickCount64 >= _guestLobbyQuitDrainUntil))
             {
                 StopCore();
@@ -392,11 +364,10 @@ internal static class EasyTierSession
             else if (_hudService is { } service)
             {
                 bool connected = service.IsConnected;
-                if (_connectionEstablished && !connected)
+                if (Lifecycle.Phase == SessionPhase.Active && !connected)
                     StopCore();
-                else if (!_connectionEstablished && connected)
+                else if (connected && Lifecycle.Phase == SessionPhase.Handshake && Lifecycle.Move(_lease!, SessionPhase.Active))
                 {
-                    _connectionEstablished = true;
                     EasyTierDiagnostics.Note(_lease?.Diagnostic, "game.service.version_validated");
                     if (_lease is { Host: false } joined)
                     {
@@ -426,7 +397,7 @@ internal static class EasyTierSession
     internal static EasyTierHudEndpoint? GetRecoveryEndpointForService(INetGameService service)
     {
         lock (Gate)
-            return ReferenceEquals(service, _hudService) && _process is { HasExited: false } && !_stopping
+            return ReferenceEquals(service, _hudService) && _process is { HasExited: false } && !Lifecycle.Stopping
                 && !(_quickHold is { } hold && ReferenceEquals(service, hold.Service)
                     && !hold.Expired(Environment.TickCount64)) ? _hudEndpoint : null;
     }
@@ -435,7 +406,7 @@ internal static class EasyTierSession
     {
         lock (Gate)
             return _lease is { } lease && lease.Host == host && ReferenceEquals(service, _hudService)
-                && _process is { HasExited: false } && !_stopping ? lease.Room : null;
+                && _process is { HasExited: false } && !Lifecycle.Stopping ? lease.Room : null;
     }
 
     internal static string RelayKey(Uri uri)
@@ -469,12 +440,14 @@ internal static class EasyTierSession
         if (quickReload && AdoptQuickReload(room, host) is { } held) return held;
         var selection = EasyTierPeerCatalog.LoadCurrent(ModDirectory);
         ushort port = host ? LanConnectConstants.DefaultPort : ReserveUdpPort();
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(token);
+        token = startup.Token;
         var lease = new Lease(port, room, host) { Progress = progress };
         lock (Gate)
         {
             if (_process is { HasExited: true }) StopCore();
-            if (_lease is not null) throw new InvalidOperationException("已有远程联机网络。");
-            _lease = lease;
+            if (!Lifecycle.Begin(lease)) throw new InvalidOperationException("已有远程联机网络。");
+            _startup = startup;
             lease.Diagnostic = EasyTierDiagnostics.Begin(host);
         }
         try
@@ -511,24 +484,28 @@ internal static class EasyTierSession
             var links = candidates.Select(r => (Lane: Array.IndexOf(keys, RelayKey(r.Uri)),
                 Key: RelayKey(r.Uri), Endpoint: r)).ToArray();
             var managed = new TransportSession(room,host,host?ManagedProof.LoopbackTransport.HostIp:0,port,
-                links,bond,selection.RedundantGamePackets,selection.LatencyFirst,message =>
+                links,bond,selection.RedundantGamePackets,selection.EffectiveMode,message =>
             {
                 if (message.StartsWith("relay link interrupted",StringComparison.Ordinal))
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
                 else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.reopened");
             },selection.DirectEnabled);
+            Task starting;
             lock (Gate)
             {
-                if (!ReferenceEquals(lease,_lease)) throw new OperationCanceledException();
-                _process=managed;
+                token.ThrowIfCancellationRequested();
+                if (!Lifecycle.Move(lease, SessionPhase.Starting)) throw new OperationCanceledException();
+                _process = managed;
+                starting = managed.Start(token);
             }
-            using var attempt=CancellationTokenSource.CreateLinkedTokenSource(token);
-            attempt.CancelAfter(TimeSpan.FromSeconds(host?5:24));
-            await managed.Start(attempt.Token);
+            await starting;
             lock(Gate)
             {
+                token.ThrowIfCancellationRequested();
                 EnsureCurrent(lease);
+                if (!Lifecycle.Move(lease, SessionPhase.Ready)) throw new OperationCanceledException();
+                _startup = null;
                 if (host)
                 {
                     room.RelayKey=keys[0]; room.BackupKey=keys.ElementAtOrDefault(1); room.BondSingle=useNewSingle;
@@ -579,7 +556,7 @@ internal static class EasyTierSession
                 !ReferenceEquals(expectedEndpoint, GetRecoveryEndpointForService(expectedService)) ||
                 !expectedService.IsConnected) return false;
             lease = current;
-            _stopping = true; // fence the short window before native Quit enters our existing cleanup path
+            if (!Lifecycle.Stop(current)) return false;
             EasyTierDiagnostics.Note(lease.Diagnostic, "game.recovery.cancelled_by_guest");
         }
         return DisconnectAndStop(lease);
@@ -594,7 +571,7 @@ internal static class EasyTierSession
             lease = _lease;
             if (lease is null || (expected is not null && !ReferenceEquals(expected, lease))) return false;
             service = _hudService;
-            _stopping = true;
+            Lifecycle.Stop(lease);
         }
 
         // Give the game a chance to perform its own ENet disconnect first. Its event may stop
@@ -610,21 +587,29 @@ internal static class EasyTierSession
         catch (Exception ex) { Log.Warn($"sts2_lan_connect disconnect failed: {ex.GetType().Name}"); }
     }
 
-    // Keep a failed-to-terminate child tracked (and the stop control visible) instead of
-    // discarding its PID. Never look up a process by name or touch another EasyTier instance.
+    private static ManagedProof.RouteHistory.Snapshot[] _lastHistory = [];
+    internal static ManagedProof.RouteHistory.Snapshot[] ReportHistory()
+    {
+        lock (Gate) return _process is null ? _lastHistory : _process.Bond?.Histories().ToArray() ?? [];
+    }
+
     private static void StopCore()
     {
+        if (_lease is not { } lease) return;
+        Lifecycle.Stop(lease);
+        var startup = _startup;
+        _startup = null;
+        _ = startup?.CancelAsync();
         DetachGameService();
         _hudEndpoint = null;
         _quickHold = null;
         _guestLobbyQuitDrainUntil = 0;
         var child = _process;
-        var lease = _lease;
+        if (child is not null) _lastHistory = child.Bond?.Histories().ToArray() ?? [];
         _process = null;
-        _lease = null;
-        _stopping = false;
-        lease?.EnetPath?.Dispose();
-        if (lease is not null) lease.EnetPath = null;
+        Lifecycle.Clear();
+        lease.EnetPath?.Dispose();
+        lease.EnetPath = null;
         child?.Stop();
     }
 

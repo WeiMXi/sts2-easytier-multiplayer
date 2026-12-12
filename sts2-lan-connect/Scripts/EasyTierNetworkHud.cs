@@ -236,6 +236,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         }
         if (!ReferenceEquals(_source, endpoint))
         {
+            CloseHistory();
             _source = endpoint;
             _snapshot = null;
             _snapshotAt = null;
@@ -328,6 +329,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             RequestPaint();
             return;
         }
+        CloseHistory();
         _open = !_open;
         ResetCompactPresentation();
         SyncTabs();
@@ -372,6 +374,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private void SetView(int index)
     {
         if (_tab == index) { SyncTabs(); return; }
+        CloseHistory();
         _tab = index;
         ResetCompactPresentation();
         _body = _views[index];
@@ -585,7 +588,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         if (_status.Text != status) _status.Text = status;
         string footer = _tab switch
         {
-            0 => "拖动平移 · 滚轮缩放 · 适应重置。实线＝直连，虚线＝下一跳；连线数字为链路 RTT。— 表示未上报。",
+            0 => "点击玩家查看详情 · 拖动平移 · 滚轮缩放。实线＝直连，虚线＝下一跳，数字为链路 RTT。",
             1 => Notes + " 路径仅展示可识别的节点，多于两跳时可能省略。",
             _ => useGameCompact ? "与成员列表使用同一组游戏心跳 RTT。"
                 : "游戏心跳与直连链路分别标注，未测量显示 —。"
@@ -663,6 +666,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _graphViewport = new EasyTierTopologyViewport(_graphCamera, _hudFont);
             _body.AddChild(_graphViewport);
             _graph = new EasyTierTopologyView(shown, _hudFont, Nickname, QualityForPeer, Character);
+            _graphViewport.PlayerClicked = ShowHistory;
             _graphViewport.SetGraph(_graph);
             Layout();
         }
@@ -848,6 +852,36 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         return right;
     }
 
+    private PanelContainer? _history;
+    private void CloseHistory()
+    {
+        _history?.QueueFree();
+        _history = null;
+    }
+
+    private void ShowHistory(EasyTierHudPeer peer)
+    {
+        CloseHistory();
+        var panel = _history = new PanelContainer { Name = "PlayerDiagnostics" };
+        panel.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.StonePanel(12));
+        _root.AddChild(panel);
+        var box = new VBoxContainer();
+        panel.AddChild(box);
+        var row = new HBoxContainer();
+        var title = Text(PlayerName(peer), 17, Teal);
+        title.ClipText = true;
+        title.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        row.AddChild(title);
+        row.AddChild(Action("关闭", CloseHistory));
+        box.AddChild(row);
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        box.AddChild(scroll);
+        scroll.AddChild(new EasyTierPeerHistory(peer.Id, _hudFont) { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        panel.Size = new Vector2(Math.Min(380, _root.Size.X - 20), Math.Min(400, _root.Size.Y - 20));
+        panel.Position = (_root.Size - panel.Size) / 2;
+    }
+
     private void AddDetails(EasyTierHudPeer peer, EasyTierHudSnapshot all, Func<EasyTierHudPeer, string> nickname, string? character)
     {
         var card = new PanelContainer
@@ -1023,6 +1057,17 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             return label;
         }
+        if (!peer.Local && !peer.Public)
+        {
+            detail.AddChild(new EasyTierPeerHistory(peer.Id, _hudFont));
+            title.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+            title.TooltipText += " · 点击查看连接详情";
+            title.GuiInput += e =>
+            {
+                if (e is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true })
+                    detailsToggle.EmitSignal(BaseButton.SignalName.Pressed);
+            };
+        }
         detail.AddChild(Full($"主机 {peer.Name} · 虚拟 IP {peer.Ip ?? "—"}"));
         if (!peer.Local) detail.AddChild(Full("路径：" + all.Path(peer)));
         Label? exact = null;
@@ -1134,6 +1179,9 @@ internal sealed partial class EasyTierTopologyView : Control
     internal (int Local, int Relay, int Player) LegendCounts => _snapshot is null ? default :
         (_snapshot.Peers.Count(p => p.Local), _snapshot.Peers.Count(p => p.Public && !p.Local),
             _snapshot.Peers.Count(p => !p.Public && !p.Local));
+
+    internal EasyTierHudPeer? PlayerAt(Vector2 point) => _snapshot?.Peers.FirstOrDefault(p =>
+        !p.Public && !p.Local && _nodes.TryGetValue(p.Id, out var box) && box.HasPoint(point));
 
     public EasyTierTopologyView() { }
     internal EasyTierTopologyView(EasyTierHudSnapshot snapshot, Font font,

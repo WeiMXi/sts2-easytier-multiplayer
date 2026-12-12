@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for project in EasyTierHudTests EasyTierInviteTests EasyTierPeerCatalogTests LanPlayerProfileTests EasyTierRunRecoveryTests; do
+dotnet run --project tests/PackageChecks -c Release
+for project in EasyTierHudTests EasyTierLifecycleTests EasyTierInviteTests EasyTierPeerCatalogTests LanPlayerProfileTests EasyTierRunRecoveryTests; do
     dotnet run --project "tests/$project" -c Release
 done
 if [[ -n "${1:-}" ]]; then

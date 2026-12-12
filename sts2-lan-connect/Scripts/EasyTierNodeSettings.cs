@@ -1,3 +1,4 @@
+using ManagedProof;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Security;
@@ -9,7 +10,7 @@ using Godot;
 
 namespace Sts2LanConnect.Scripts;
 
-internal static class EasyTierNodeSettings
+internal static partial class EasyTierNodeSettings
 {
     private enum ProbeKind { Skipped, Tcp, Tls, TlsFailed, Failed }
 
@@ -87,13 +88,17 @@ internal static class EasyTierNodeSettings
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
 
-        var latencyFirst = new CheckBox
+        var strategy = new OptionButton
         {
-            Text = "优先选择低延迟路径（实验）",
-            ButtonPressed = selection.LatencyFirst,
-            TooltipText = "默认用主路，备路可接替。开启后比较认证的玩家到房主往返时间，不保证降低丢包。\n仅在下次新开或加入 EasyTier 房间生效，当前对局和复用原连接的快速 SL 不换路由策略。"
+            TooltipText = "自动优化综合往返延迟、抖动和探测超时。优先稳定会加重抖动和超时的影响。\n"
+                + "优先直连在 P2P 可用时使用直连。关闭 P2P 后只比较中继。下次新建或加入房间生效。"
         };
-        root.AddChild(latencyFirst);
+        strategy.AddItem("选路策略 · 自动优化（推荐）", (int)RoutingMode.Automatic);
+        strategy.AddItem("选路策略 · 优先稳定", (int)RoutingMode.Stable);
+        strategy.AddItem("选路策略 · 优先直连", (int)RoutingMode.PreferDirect);
+        strategy.AddItem("选路策略 · 优先低延迟", (int)RoutingMode.LowLatency);
+        strategy.Select(strategy.GetItemIndex((int)selection.EffectiveMode));
+        root.AddChild(strategy);
         var recoveryGrace = new CheckBox
         {
             Text = "对局短时断流时多等一会（默认开启）",
@@ -104,7 +109,7 @@ internal static class EasyTierNodeSettings
         root.AddChild(recoveryGrace);
         var direct = new CheckBox
         {
-            Text = "尝试 P2P 直连（默认开启）",
+            Text = "尝试 P2P 直连（关闭后仅中继）",
             ButtonPressed = selection.DirectEnabled,
             TooltipText = "双方启用后才尝试。参与直连的房主或队友会获得你的公网 UDP 地址；地址发现使用 EasyTier 上游已有的 STUN 服务。失败继续走中继，下次入房生效。"
         };
@@ -113,14 +118,14 @@ internal static class EasyTierNodeSettings
         {
             Text = "主备线路同时发送游戏包（默认关闭）",
             ButtonPressed = selection.RedundantGamePackets,
-            TooltipText = "只在主、备线路都已验证双向可用时生效。接收端去重；可能增加公共中继流量。关闭仍保留备用和自动切换。"
+            TooltipText = "在两条已验证路径上发送同一份游戏包，可包含直连和中继。接收端去重，可能增加中继流量。"
         };
         root.AddChild(redundant);
         var rememberRooms = new CheckBox
         {
             Text = "用口令加密保存房间码（默认关闭）",
             ButtonPressed = selection.StoreRoomCodes,
-            TooltipText = "每次重启后在这里解锁。口令不保存；关闭并保存会删除本机的房间码记录，不影响游戏存档。"
+            TooltipText = "每次重启后在这里解锁。口令不保存；关闭只会停止保存并锁定保险箱，不影响游戏存档。"
         };
         root.AddChild(rememberRooms);
         var vaultPassword = new LineEdit
@@ -140,9 +145,18 @@ internal static class EasyTierNodeSettings
         };
         root.AddChild(confirmPassword);
         bool existingVault = EasyTierRoomStore.HasVault;
+        var deleteRecords = new CheckBox
+        {
+            Text = "确认删除本机房间码记录（保存后不可恢复）",
+            Visible = !rememberRooms.ButtonPressed && EasyTierRoomStore.HasRecords,
+            TooltipText = "只删除磁盘上的房间码记录，不影响游戏存档。"
+        };
+        root.AddChild(deleteRecords);
         if (rememberRooms.ButtonPressed) confirmPassword.Visible = !existingVault && vaultPassword.Visible;
         rememberRooms.Toggled += enabled =>
         {
+            deleteRecords.ButtonPressed = false;
+            deleteRecords.Visible = !enabled && EasyTierRoomStore.HasRecords;
             vaultPassword.Visible = enabled && EasyTierRememberedRooms.PersistenceLocked;
             confirmPassword.Visible = vaultPassword.Visible && !existingVault;
         };
@@ -175,6 +189,8 @@ internal static class EasyTierNodeSettings
         presets.AddThemeConstantOverride("h_separation", 6);
         presets.AddThemeConstantOverride("v_separation", 6);
         presets.AddChild(probe);
+        var health = new Button { Name = "HealthCheck", Text = "联机体检" };
+        presets.AddChild(health);
         presets.AddChild(reset);
         presets.AddChild(clear);
         presets.AddChild(exportBtn);
@@ -314,7 +330,7 @@ internal static class EasyTierNodeSettings
         {
             if (!EasyTierPeerCatalog.TryEndpoint(input.Text, out string endpoint))
             {
-                Status("地址无效，请使用 tcp、udp、wss、https、txt 或 srv。");
+                Status("地址无效，请使用 tcp、udp、wss、https、txt 或 srv。ws 仅限本机。");
                 return;
             }
             string key = EasyTierPeerCatalog.Key(endpoint);
@@ -484,6 +500,12 @@ internal static class EasyTierNodeSettings
         add.Pressed += AddCustom;
         input.TextSubmitted += _ => AddCustom();
         probe.Pressed += StartProbe;
+        health.Pressed += () =>
+        {
+            InvalidateProbeResults(); Status();
+            ShowHealth(panel, shell, SelectedEndpoints(), strategy.GetItemText(strategy.Selected),
+                direct.ButtonPressed, redundant.ButtonPressed);
+        };
         reset.Pressed += () =>
         {
             enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
@@ -562,8 +584,14 @@ internal static class EasyTierNodeSettings
                 }
                 vaultPassword.Text = "";
                 confirmPassword.Text = "";
-                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed, recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, direct.ButtonPressed));
-                if (!rememberRooms.ButtonPressed) EasyTierRememberedRooms.ChangePersistence(false);
+                var mode = (RoutingMode)strategy.GetSelectedId();
+                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
+                    recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, direct.ButtonPressed, mode));
+                if (!rememberRooms.ButtonPressed)
+                {
+                    EasyTierRememberedRooms.ChangePersistence(false);
+                    if (deleteRecords.ButtonPressed) EasyTierRememberedRooms.DeleteRecords();
+                }
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -588,9 +616,9 @@ internal static class EasyTierNodeSettings
         cancel.GrabFocus();
     }
 
-    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeEndpointAsync(string endpoint, CancellationToken ct)
+    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeEndpointAsync(string endpoint, CancellationToken ct, bool discovered = false)
     {
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? uri))
+        if (!EasyTierPeerCatalog.TryEndpoint(endpoint, out var valid) || !Uri.TryCreate(valid, UriKind.Absolute, out Uri? uri))
             return ("无效", BadInk, ProbeKind.Failed);
         if (uri.Scheme is "udp" or "txt" or "srv")
             return ("UDP/DNS", MutedInk, ProbeKind.Skipped);
@@ -607,7 +635,14 @@ internal static class EasyTierNodeSettings
         {
             string host = uri.IdnHost;
             using var client = new TcpClient();
-            await client.ConnectAsync(host, port, timeout.Token).ConfigureAwait(false);
+            if (discovered)
+            {
+                var socket = await RelayDiscovery.OpenPublic(host, port, timeout.Token).ConfigureAwait(false);
+                client.Client.Dispose();
+                client.Client = socket;
+            }
+            else
+                await client.ConnectAsync(host, port, timeout.Token).ConfigureAwait(false);
             tcpConnected = true;
             if (useTls)
             {
@@ -621,6 +656,10 @@ internal static class EasyTierNodeSettings
             long ms = Math.Max(1, sw.ElapsedMilliseconds);
             Color color = ms <= 90 ? GoodInk : ms <= 180 ? WarnInk : BadInk;
             return useTls ? ($"TLS {ms} ms", color, ProbeKind.Tls) : ($"TCP {ms} ms", color, ProbeKind.Tcp);
+        }
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain)
+        {
+            return ("DNS 失败", BadInk, ProbeKind.Failed);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

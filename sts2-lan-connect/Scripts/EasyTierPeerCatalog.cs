@@ -1,3 +1,4 @@
+using ManagedProof;
 using System.IO;
 using System.Text.Json;
 
@@ -6,7 +7,11 @@ namespace Sts2LanConnect.Scripts;
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
 // The optional constructor default also applies when older JSON lacks RecoveryGrace.
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool DirectEnabled = true);
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool DirectEnabled = true, RoutingMode? Mode = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal RoutingMode EffectiveMode => Mode ?? (LatencyFirst ? RoutingMode.LowLatency : RoutingMode.Automatic);
+}
 
 internal sealed class EasyTierNodesNotConfiguredException() : InvalidOperationException("未启用 EasyTier 节点。请先选择信任的节点并保存，然后重试。");
 
@@ -117,9 +122,9 @@ internal static class EasyTierPeerCatalog
         catch (UriFormatException) { return false; }
         return uri.Scheme switch
         {
-            "tcp" or "udp" => uri.Port > 0 && uri.AbsolutePath is "" or "/",
+            "tcp" or "udp" or "ws" or "wss" => ManagedProof.RelayDiscovery.Direct(uri, configured: true),
             "txt" or "srv" => uri.Port == -1 && uri.HostNameType == UriHostNameType.Dns && uri.AbsolutePath is "" or "/",
-            "ws" or "wss" or "https" => uri.Port > 0,
+            "https" => uri.Port > 0,
             _ => false
         };
     }
@@ -131,13 +136,23 @@ internal static class EasyTierPeerCatalog
         return $"{uri.Scheme}://{uri.IdnHost.ToLowerInvariant()}:{uri.Port}{path}";
     }
 
+    private static bool SupportedLegacyEntry(string raw) =>
+        !Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme != "ws" || uri.IsLoopback;
+
     internal static EasyTierPeerSelection Load(string preferencesPath, string legacyPath)
     {
         if (File.Exists(preferencesPath))
         {
             var saved = JsonSerializer.Deserialize<EasyTierPeerSelection>(ReadSmall(preferencesPath))
                 ?? throw new InvalidOperationException("节点设置文件为空。");
-            return Validate(saved);
+            // Older versions accepted remote WS entries but could never use them.
+            // Keep other nodes and preferences intact, without rewriting the user's file.
+            if (saved.Enabled is null || saved.Custom is null) return Validate(saved);
+            return Validate(saved with
+            {
+                Enabled = saved.Enabled.Where(SupportedLegacyEntry).ToArray(),
+                Custom = saved.Custom.Where(SupportedLegacyEntry).ToArray()
+            });
         }
 
         // The old package used an all-or-nothing peers.txt. Upgrade only the exact stock list.
@@ -185,7 +200,8 @@ internal static class EasyTierPeerCatalog
         string[] custom = UnknownNodes(ValidEndpoints(selection.Custom).Concat(enabled));
         if (custom.Length > MaxCustom)
             throw new InvalidOperationException($"最多可保存 {MaxCustom} 个自定义节点。");
-        return new(enabled, custom, selection.LatencyFirst, selection.RecoveryGrace, selection.RedundantGamePackets, selection.StoreRoomCodes, selection.DirectEnabled);
+        if (!Enum.IsDefined(selection.EffectiveMode)) throw new InvalidOperationException("路径策略无效。");
+        return selection with { Enabled = enabled, Custom = custom };
     }
 
     private static string[] UnknownNodes(IEnumerable<string> input)
@@ -201,7 +217,7 @@ internal static class EasyTierPeerCatalog
         foreach (string value in input)
         {
             if (!TryEndpoint(value, out string endpoint))
-                throw new InvalidOperationException("节点地址无效。支持 tcp、udp、wss、https、txt 和 srv（保留旧版 ws 配置）。");
+                throw new InvalidOperationException("节点地址无效。支持 tcp、udp、wss、https、txt 和 srv（ws 仅限本机回环地址）。");
             if (seen.Add(Key(endpoint))) output.Add(endpoint);
         }
         return output.ToArray();

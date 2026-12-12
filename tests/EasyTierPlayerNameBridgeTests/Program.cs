@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Reflection;
 using System.Runtime.Loader;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
@@ -44,7 +44,8 @@ static void Run(Assembly mod)
     Check(PassThrough(PlatformType.None, host), "plain LAN without EasyTier uses original naming");
     var service = DispatchProxy.Create<INetGameService, NameFixtureService>();
     var fixture = (NameFixtureService)(object)service;
-    using var process = Process.GetCurrentProcess();
+    // The bridge only checks HasExited. Keep this fixture offline.
+    var process = RuntimeHelpers.GetUninitializedObject(Find("TransportSession"));
     session.GetField("_process", flags)!.SetValue(null, process);
     session.GetField("_hudEndpoint", flags)!.SetValue(null, endpoint);
     session.GetField("_hudService", flags)!.SetValue(null, service);
