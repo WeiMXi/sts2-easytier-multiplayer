@@ -45,7 +45,8 @@ internal static class LanQuickReload
             button.GetNodeOrNull<MegaLabel>("Label")?.SetTextAutoSize("快速 SL");
             // The original menu uses explicit controller focus links.
             button.FocusNeighborTop = original.GetPath();
-            button.FocusNeighborBottom = original.FocusNeighborBottom;
+            button.FocusNeighborBottom = original.GetNodeOrNull<Control>(original.FocusNeighborBottom)?.GetPath()
+                ?? original.FocusNeighborBottom;
             button.FocusNeighborLeft = button.GetPath();
             button.FocusNeighborRight = button.GetPath();
             original.FocusNeighborBottom = button.GetPath();
@@ -54,7 +55,15 @@ internal static class LanQuickReload
         {
             button.Visible = eligible && !_busy;
             if (original is not null)
+            {
                 original.FocusNeighborBottom = button.Visible ? button.GetPath() : button.FocusNeighborBottom;
+                if (button.GetNodeOrNull<Control>(button.FocusNeighborBottom) is { } next)
+                {
+                    var above = next.GetNodeOrNull<Control>(next.FocusNeighborTop);
+                    if (above == button || above == original)
+                        next.FocusNeighborTop = button.Visible ? button.GetPath() : original.GetPath();
+                }
+            }
         }
     }
 

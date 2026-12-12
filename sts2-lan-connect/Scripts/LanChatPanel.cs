@@ -430,6 +430,7 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     private void ApplyLayout()
     {
+        if (!IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
         Vector2 viewportSize = GetViewportRect().Size;
         // Align right with the F9 network button and grow downward when opened.
         // An explicitly dragged position remains the user's choice.

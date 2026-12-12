@@ -264,6 +264,39 @@ Check(restored.Guests.Single() == sampleRoom, "vault remains readable after disa
 EasyTierRememberedRooms.DeleteRecords();
 Check(store.Locked && !EasyTierRoomStore.HasRecords, "explicit deletion removes records");
 
+var disabledSettings = new EasyTierPeerSelection([], []);
+var enabledSettings = disabledSettings with { StoreRoomCodes = true };
+var savedSettings = disabledSettings;
+void SaveSettings(EasyTierPeerSelection old, string password, string confirmation = "") =>
+    EasyTierRememberedRooms.SaveSettings(old, enabledSettings, password, confirmation, next => savedSettings = next);
+try { SaveSettings(enabledSettings, ""); throw new Exception("empty new password"); }
+catch (InvalidOperationException) { Check(!EasyTierRoomStore.HasVault, "missing vault needs a new password even with stale preferences"); }
+try { SaveSettings(disabledSettings, passphrase, "different"); throw new Exception("confirmation ignored"); }
+catch (InvalidOperationException) { Check(!savedSettings.StoreRoomCodes, "confirmation precedes settings write"); }
+var fakeStorage = MegaCrit.Sts2.Core.Modding.ModStorage.For("sts2_lan_connect");
+fakeStorage.RejectWrite = true;
+try { SaveSettings(disabledSettings, passphrase, passphrase); throw new Exception("vault failure ignored"); }
+catch (IOException) { Check(!savedSettings.StoreRoomCodes && store.Locked, "failed vault creation restores disabled setting"); }
+finally { fakeStorage.RejectWrite = false; }
+SaveSettings(disabledSettings, passphrase, passphrase);
+EasyTierRememberedRooms.ChangePersistence(false);
+SaveSettings(enabledSettings, "");
+Check(store.Locked && savedSettings.StoreRoomCodes, "node edits preserve an existing locked vault");
+try { SaveSettings(disabledSettings, ""); throw new Exception("reactivation without password"); }
+catch (InvalidOperationException) { Check(store.Locked, "reactivation requires the original password"); }
+var priorRooms = EasyTierRememberedRooms.Current;
+try
+{
+    EasyTierRememberedRooms.SaveSettings(disabledSettings, enabledSettings, passphrase, "", _ => throw new IOException());
+    throw new Exception("save failure ignored");
+}
+catch (IOException)
+{
+    Check(store.Locked && EasyTierRememberedRooms.Current == priorRooms && store.Read() == priorRooms,
+        "failed preference save relocks and restores previous memory state");
+}
+EasyTierRememberedRooms.DeleteRecords();
+
 // A loopback listener that never answers the handshake. No relay or game install required.
 using var silent = new TcpListener(IPAddress.Loopback, 0);
 silent.Start();

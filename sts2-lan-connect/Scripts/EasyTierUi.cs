@@ -136,6 +136,7 @@ internal static class EasyTierUi
         };
         picker.Confirmed += picker.QueueFree;
         picker.CloseRequested += picker.QueueFree;
+        picker.Canceled += picker.QueueFree;
         tree.Root.AddChild(picker);
         EasyTierOverlayFont.Apply(picker);
         picker.PopupCentered();

@@ -287,6 +287,7 @@ internal static class MultiplayerSubmenuPatches
         dialog.AddButton("换新房间码续局", false, "renew").Pressed += () => Resume(true);
         dialog.Confirmed += dialog.QueueFree;
         dialog.CloseRequested += dialog.QueueFree;
+        dialog.Canceled += dialog.QueueFree;
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(dialog);
         dialog.PopupCentered(new Vector2I(525, 0));

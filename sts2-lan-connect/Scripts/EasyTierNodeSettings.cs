@@ -145,6 +145,19 @@ internal static partial class EasyTierNodeSettings
         };
         root.AddChild(confirmPassword);
         bool existingVault = EasyTierRoomStore.HasVault;
+        var vaultState = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        vaultState.AddThemeFontSizeOverride("font_size", 14);
+        vaultState.AddThemeColorOverride("font_color", MutedInk);
+        root.AddChild(vaultState);
+        void RefreshVaultState()
+        {
+            vaultState.Visible = rememberRooms.ButtonPressed;
+            vaultState.Text = !EasyTierRememberedRooms.PersistenceLocked ? "保险箱已解锁"
+                : !existingVault ? "设置新口令并确认，保存后创建保险箱。"
+                : selection.StoreRoomCodes ? "保险箱已锁定。输入原口令解锁，留空只保存节点设置。"
+                : "已找到保险箱。输入原口令以重新启用保存。";
+        }
+        RefreshVaultState();
         var deleteRecords = new CheckBox
         {
             Text = "确认删除本机房间码记录（保存后不可恢复）",
@@ -155,6 +168,7 @@ internal static partial class EasyTierNodeSettings
         if (rememberRooms.ButtonPressed) confirmPassword.Visible = !existingVault && vaultPassword.Visible;
         rememberRooms.Toggled += enabled =>
         {
+            RefreshVaultState();
             deleteRecords.ButtonPressed = false;
             deleteRecords.Visible = !enabled && EasyTierRoomStore.HasRecords;
             vaultPassword.Visible = enabled && EasyTierRememberedRooms.PersistenceLocked;
@@ -573,25 +587,13 @@ internal static partial class EasyTierNodeSettings
             {
                 string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
-                if (rememberRooms.ButtonPressed && (!EasyTierRememberedRooms.PersistenceLocked || vaultPassword.Text.Length != 0 || !selection.StoreRoomCodes))
-                {
-                    if (confirmPassword.Visible && vaultPassword.Text != confirmPassword.Text)
-                    {
-                        Status("两次口令不一致。");
-                        return;
-                    }
-                    EasyTierRememberedRooms.ChangePersistence(true, vaultPassword.Text);
-                }
-                vaultPassword.Text = "";
-                confirmPassword.Text = "";
                 var mode = (RoutingMode)strategy.GetSelectedId();
-                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
-                    recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, direct.ButtonPressed, mode));
-                if (!rememberRooms.ButtonPressed)
-                {
-                    EasyTierRememberedRooms.ChangePersistence(false);
-                    if (deleteRecords.ButtonPressed) EasyTierRememberedRooms.DeleteRecords();
-                }
+                EasyTierRememberedRooms.SaveSettings(selection, new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
+                    recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, direct.ButtonPressed, mode),
+                    vaultPassword.Text, confirmPassword.Text, EasyTierPeerCatalog.SaveCurrent);
+                vaultPassword.Text = confirmPassword.Text = "";
+                if (!rememberRooms.ButtonPressed && deleteRecords.ButtonPressed)
+                    EasyTierRememberedRooms.DeleteRecords();
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -599,6 +601,12 @@ internal static partial class EasyTierNodeSettings
                 Status(ex is InvalidOperationException ? ex.Message : "未能保存节点设置，请检查用户目录权限。");
             }
         };
+        vaultPassword.TextSubmitted += _ =>
+        {
+            if (confirmPassword.Visible) confirmPassword.GrabFocus();
+            else save.EmitSignal(BaseButton.SignalName.Pressed);
+        };
+        confirmPassword.TextSubmitted += _ => save.EmitSignal(BaseButton.SignalName.Pressed);
         cancel.Pressed += layer.QueueFree;
         layer.TreeExiting += () => CancelActiveProbe(closing: true);
         RefreshRows();
