@@ -323,7 +323,7 @@ internal static class EasyTierSession
             if (!ReferenceEquals(_lease, lease) || Lifecycle.Stopping)
                 throw new OperationCanceledException("远程联机已取消。");
             if (_process is null || _process.HasExited)
-                throw new InvalidOperationException("EasyTier 进程已退出。");
+                throw new InvalidOperationException("远程联机传输已停止。");
             if (lease.EnetPath is { IsRunning: false })
                 throw new InvalidOperationException("EasyTier 本地 ENet 转发已退出。");
         }
@@ -452,6 +452,7 @@ internal static class EasyTierSession
         }
         try
         {
+            if (!host) progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRelays);
             var resolved = (await ManagedProof.RelayDiscovery.Resolve(selection.Enabled,token))
                 .DistinctBy(e => RelayKey(e.Uri)).ToArray();
             token.ThrowIfCancellationRequested();
@@ -486,6 +487,8 @@ internal static class EasyTierSession
             var managed = new TransportSession(room,host,host?ManagedProof.LoopbackTransport.HostIp:0,port,
                 links,bond,selection.RedundantGamePackets,selection.EffectiveMode,message =>
             {
+                if (!host && message.StartsWith("handshake relay=", StringComparison.Ordinal))
+                    progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRoute);
                 if (message.StartsWith("relay link interrupted",StringComparison.Ordinal))
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
                 else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))
@@ -513,7 +516,7 @@ internal static class EasyTierSession
                 }
                 var steamId=SteamInitializer.Initialized ? SteamUser.GetSteamID().m_SteamID : 0UL;
                 EasyTierHudEndpoint ep = null!;
-                ep = new EasyTierHudEndpoint(0,"",managed.Token,EasyTierHudIdentity.Clean(Environment.MachineName,55),steamId,candidates.Length,false,selection.RecoveryGrace)
+                ep = new EasyTierHudEndpoint(0,"",managed.Token,EasyTierHudIdentity.Clean(Environment.MachineName,55),steamId,candidates.Length,selection.EffectiveMode == ManagedProof.RoutingMode.LowLatency,selection.RecoveryGrace)
                     {
                         EnabledSourceCount = selection.Enabled.Length,
                         ResolvedRelayCount = resolved.Length,
@@ -525,6 +528,12 @@ internal static class EasyTierSession
                 {
                     lease.EnetPath = new EasyTierEnetMtu(port);
                     managed.SourcePort = lease.EnetPath.Port;
+                }
+                if (lease.Diagnostic is { } attempt)
+                {
+                    EasyTierDiagnostics.Attach(attempt, ep);
+                    EasyTierDiagnostics.Note(attempt, "easy.ready");
+                    if (host) EasyTierDiagnostics.ObserveHostBootstrap(attempt);
                 }
             }
             return lease;
@@ -607,6 +616,7 @@ internal static class EasyTierSession
         var child = _process;
         if (child is not null) _lastHistory = child.Bond?.Histories().ToArray() ?? [];
         _process = null;
+        if (lease.Diagnostic is { } attempt) EasyTierDiagnostics.End(attempt, child?.Completion.IsFaulted == true ? 1 : 0);
         Lifecycle.Clear();
         lease.EnetPath?.Dispose();
         lease.EnetPath = null;

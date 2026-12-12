@@ -15,7 +15,7 @@ internal static class EasyTierDiagnostics
 {
     internal const string FileName = "sts2-lan-connect-debug.log";
     private static readonly Channel<LogEntry> LogQueue = Channel.CreateBounded<LogEntry>(
-        new BoundedChannelOptions(512) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+        new BoundedChannelOptions(512) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private static readonly Lazy<Task> LogWorker = new(() => Task.Run(WriteLogAsync));
     private sealed record LogEntry(string Path, string Line, TaskCompletionSource? Flush = null);
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
@@ -272,8 +272,7 @@ internal static class EasyTierDiagnostics
         Volatile.Read(ref _active) is { } attempt && ReferenceEquals(attempt.Endpoint, endpoint)
         && QueueSnapshot(attempt, duringRecovery: true);
 
-    // The lobby becomes available as soon as local RPC is up. Early snapshots
-    // often show zero relays even when the core joins them just after that.
+    // Additional relays can become ready after the first successful advertisement.
     internal static void ObserveHostBootstrap(Attempt? a)
     {
         if (_path is null || a is null) return;
@@ -307,7 +306,7 @@ internal static class EasyTierDiagnostics
                 var links = snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
                 var target = snapshot.Peers.FirstOrDefault(p => !p.Local && p.Ip == EasyTierRoom.HostIp);
                 if (!ReferenceEquals(Volatile.Read(ref _active), a)) return;
-                foreach (var p in snapshot.Peers.Where(p => !p.Local && !p.Public && p.Hops > 0 &&
+                foreach (var p in snapshot.Peers.Where(p => !p.Local && !p.Public && (p.Hops > 0 || p.ManagedFirstHop && p.NextHop != 0) &&
                     (p.Ip == EasyTierRoom.HostIp || p.Token is not null)))
                 {
                     var via = p.Hops == 1 ? p : links.FirstOrDefault(hop => hop.Id == p.NextHop);
@@ -325,7 +324,7 @@ internal static class EasyTierDiagnostics
                 Volatile.Write(ref a.LastHostHops, target?.Hops ?? -1);
                 string kinds = string.Join(",", links.Select(p => Protocol(p.Tunnel)).Distinct().Order());
                 int directPlayers = snapshot.Peers.Count(p => !p.Local && p.Token is not null && p.Hops == 1);
-                int relayedPlayers = snapshot.Peers.Count(p => !p.Local && p.Token is not null && p.Hops > 1);
+                int relayedPlayers = snapshot.Peers.Count(p => !p.Local && p.Token is not null && (p.Hops > 1 || p.ManagedFirstHop && p.NextHop != 0));
                 ulong rx = links.Aggregate(0UL, (sum, p) => sum + (p.RxPackets ?? 0));
                 ulong tx = links.Aggregate(0UL, (sum, p) => sum + (p.TxPackets ?? 0));
                 int rtt = target?.LinkMs is double ms && ms >= 0 && ms <= 60000 ? (int)Math.Round(ms) : -1;
@@ -347,6 +346,8 @@ internal static class EasyTierDiagnostics
 
     private static string Protocol(string? raw)
     {
+        if (raw == "P2P UDP") return "p2p-udp";
+        if (raw == "P2P UDP/IPv6") return "p2p-udp6";
         if (raw is null || raw.Length > 32) return "unknown";
         string[] parts = raw.Split('-');
         return parts.All(p => p is "tcp" or "udp" or "ws" or "wss" or "quic" or "wg" or "faketcp" or "txt" or "srv" or "https" or "ring")
@@ -368,8 +369,10 @@ internal static class EasyTierDiagnostics
         if (_path is not { } path) return;
         _ = LogWorker.Value;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        LogQueue.Writer.TryWrite(new(path, "", done));
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        // Ordinary notes remain non-blocking. A flush barrier must never be silently dropped.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await LogQueue.Writer.WriteAsync(new(path, "", done), timeout.Token).ConfigureAwait(false);
+        await done.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
     }
 
     private static async Task WriteLogAsync()

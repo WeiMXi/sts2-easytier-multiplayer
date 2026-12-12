@@ -293,3 +293,40 @@ foreach (bool cancel in new[] { true, false })
         await session.Completion.WaitAsync(TimeSpan.FromSeconds(3));
     }
 }
+
+TransportSession SilentSession() => new(sampleRoom, true, LoopbackTransport.HostIp, 33771,
+    [(0, sampleRoom.RelayKey!, endpoint)], true, false, RoutingMode.Automatic, _ => {});
+var stopped = SilentSession();
+stopped.Stop();
+try { await stopped.Start(default); throw new Exception("restarted stopped transport"); }
+catch (OperationCanceledException) { Check(stopped.HasExited, "stop before start is terminal"); }
+for (int i = 0; i < 20; i++)
+{
+    var pending = SilentSession();
+    var starting = Task.Run(() => pending.Start(default));
+    await Task.WhenAll(Task.Run(pending.Stop), Task.Run(pending.Stop));
+    try { await starting.WaitAsync(TimeSpan.FromSeconds(3)); throw new Exception("silent relay joined"); }
+    catch (OperationCanceledException) { }
+    await pending.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+}
+Check(true, "20 concurrent startup and repeated stop cycles complete cleanly");
+
+var logDirectory = Directory.CreateTempSubdirectory("managed-log-");
+try
+{
+    // A regular file cannot be a parent directory, even as an administrator.
+    string file = Path.Combine(logDirectory.FullName, "debug.log");
+    File.WriteAllText(file, "");
+    EasyTierDiagnostics.Initialize(Path.Combine(file,"unwritable.log"));
+    EasyTierDiagnostics.Note(null,"test.blocked");
+    await EasyTierDiagnostics.FlushAsync();
+    EasyTierDiagnostics.Initialize(file);
+    var attempt = EasyTierDiagnostics.Begin(true);
+    EasyTierDiagnostics.Attach(attempt, new EasyTierHudEndpoint(0,"","test","local",0));
+    EasyTierDiagnostics.End(attempt,0);
+    await EasyTierDiagnostics.FlushAsync();
+    string written = File.ReadAllText(file);
+    Check(written.Contains("easy.config") && written.Contains("easy.stop") && !written.Contains("test.blocked"),
+        "diagnostic writer recovers after a failed write and flushes session boundaries");
+}
+finally { logDirectory.Delete(true); }

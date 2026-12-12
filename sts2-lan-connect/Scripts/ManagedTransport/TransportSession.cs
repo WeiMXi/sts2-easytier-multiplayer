@@ -15,36 +15,23 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
     internal Peer? Peer => Bond?.Best ?? _solo;
     internal Uri Relay => links[0].Endpoint.Uri;
     internal string Token { get; } = EasyTierHudIdentity.NewToken();
-    private int _stop;
+    private readonly object _lifeGate = new();
+    private bool _stopped;
 
 
-    internal bool HasExited => _run?.IsCompleted ?? false;
+    internal bool HasExited { get { lock (_lifeGate) return _run?.IsCompleted ?? _stopped; } }
     internal int SourcePort { set => Volatile.Write(ref _allowed, value); }
-    internal Task Completion => _run ?? Task.CompletedTask;
+    internal Task Completion { get { lock (_lifeGate) return _run ?? Task.CompletedTask; } }
 
     internal async Task Start(CancellationToken token)
     {
-        _run = Task.Run(async () =>
+        token.ThrowIfCancellationRequested();
+        lock (_lifeGate)
         {
-            try
-            {
-                if(bond)
-                {
-                    Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,mode);
-                    var work=Bond.Run(redundant,_lifetime.Token);
-                    if(await Task.WhenAny(Bond.Ready,work)==work) {await work;return;}
-                    _ready.TrySetResult();
-                    await work;
-                    return;
-                }
-                await LoopbackTransport.RunAsync(room.Name, room.Secret, ip, port, Relay,
-                    linkEvent, peer => { _solo = peer; _ready.TrySetResult(); }, _lifetime.Token,
-                    host ? null : () => Volatile.Read(ref _allowed), verifyRoute: true, nodeToken: Token, discovered: links[0].Endpoint.Discovered);
-            }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-            catch (Exception e) { _ready.TrySetException(e); throw; }
-            finally { _ready.TrySetCanceled(); }
-        });
+            if (_stopped) throw new OperationCanceledException("远程联机已停止。");
+            if (_run is not null) throw new InvalidOperationException("远程联机已启动。");
+            _run = Task.Run(RunAsync);
+        }
         // Observe exceptional completion even after the game stops the lease.
         _ = _run.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted |
           TaskContinuationOptions.ExecuteSynchronously);
@@ -61,6 +48,28 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
                 : "中继已连接，但未能及时确认房主，请核对房间码和双方节点。";
             throw new TimeoutException(message, ex);
         }
+    }
+
+    private async Task RunAsync()
+    {
+        try
+        {
+            if(bond)
+            {
+                Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,mode);
+                var work=Bond.Run(redundant,_lifetime.Token);
+                if(await Task.WhenAny(Bond.Ready,work)==work) {await work;return;}
+                _ready.TrySetResult();
+                await work;
+                return;
+            }
+            await LoopbackTransport.RunAsync(room.Name, room.Secret, ip, port, Relay,
+                linkEvent, peer => { _solo = peer; _ready.TrySetResult(); }, _lifetime.Token,
+                host ? null : () => Volatile.Read(ref _allowed), verifyRoute: true, nodeToken: Token, discovered: links[0].Endpoint.Discovered);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception e) { _ready.TrySetException(e); throw; }
+        finally { _ready.TrySetCanceled(); }
     }
 
     internal EasyTierHudSnapshot Snapshot(EasyTierHudEndpoint endpoint)
@@ -110,14 +119,21 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
                 (ulong)paths.Sum(x=>x.Route.RxBytes),(ulong)paths.Sum(x=>x.Route.TxBytes))
                 {ManagedFirstHop=!directSelected,ManagedDetail=details,Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directSelected?Bond?.DirectFamily(route.Ip):null});
         }
-        return new(rows);
+        // Local identity wins a collision, followed by the verified relay.
+        return new(rows.DistinctBy(row => row.Id).ToArray());
     }
 
     internal void Stop()
     {
-        if (Interlocked.Exchange(ref _stop,1)!=0) return;
+        Task completion;
+        lock (_lifeGate)
+        {
+            if (_stopped) return;
+            _stopped = true;
+            completion = _run ?? Task.CompletedTask;
+        }
         var cancelled = _lifetime.CancelAsync();
-        _ = Task.WhenAll(cancelled,Completion).ContinueWith(t => { _ = t.Exception; _lifetime.Dispose(); },
+        _ = Task.WhenAll(cancelled, completion).ContinueWith(t => { _ = t.Exception; _lifetime.Dispose(); },
             TaskContinuationOptions.ExecuteSynchronously);
     }
 }
