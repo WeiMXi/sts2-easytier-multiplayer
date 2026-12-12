@@ -10,6 +10,7 @@ static void Check(bool ok, string name)
 }
 
 SessionChecks.Run(Check);
+DiscoveryChecks.Run(Check);
 var timeline = new PathSelection();
 PathQuality?[] routes215 = [new PathQuality(42, 1, 0, 4), null];
 timeline.Update(routes215, RoutingMode.Automatic, 0);

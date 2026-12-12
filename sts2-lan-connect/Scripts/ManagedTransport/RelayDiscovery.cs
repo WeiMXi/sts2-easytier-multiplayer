@@ -139,10 +139,26 @@ internal static class RelayDiscovery
             !(a[0]==203 && a[1]==0 && a[2]==113);
     }
 
+    internal static bool IsUsableDns(IPAddress address)
+    {
+        if (!address.IsIPv6SiteLocal) return true;
+        var bytes = address.GetAddressBytes();
+        return !(bytes[15] is >= 1 and <= 3 &&
+            bytes.AsSpan(0,15).SequenceEqual(new byte[] { 0xfe, 0xc0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0 }));
+    }
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
     internal static async Task<string[]> Query(string name,ushort type,CancellationToken ct)
     {
+        static IEnumerable<IPAddress> Servers(NetworkInterface adapter)
+        {
+            try { return adapter.GetIPProperties().DnsAddresses; }
+            catch (NetworkInformationException) { return []; }
+            catch (PlatformNotSupportedException) { return []; }
+        }
         var servers=NetworkInterface.GetAllNetworkInterfaces().Where(i=>i.OperationalStatus==OperationalStatus.Up)
-            .SelectMany(i=>i.GetIPProperties().DnsAddresses).Distinct().Take(3).ToArray();
+            .SelectMany(Servers).Where(IsUsableDns).Distinct().Take(3).ToArray();
         foreach(var server in servers)
         {
             using var timer=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -239,13 +255,15 @@ internal static class RelayDiscovery
             }
             else if (cls==1 && kind==type && kind==16)
             {
-                var txt=new StringBuilder();
+                using var txt = new MemoryStream(size);
                 while(p<end)
                 {
                     int n=b[p++]; if(p+n>end) throw new InvalidDataException("Short TXT segment");
-                    txt.Append(Encoding.ASCII.GetString(b,p,n));p+=n;
+                    txt.Write(b, p, n); p+=n;
                 }
-                answers.Add((owner,txt.ToString()));
+                // DNS character strings can split a multibyte codepoint.
+                try { answers.Add((owner, StrictUtf8.GetString(txt.GetBuffer(), 0, (int)txt.Length))); }
+                catch (DecoderFallbackException ex) { throw new InvalidDataException("Invalid UTF-8 TXT record", ex); }
             }
             else if(cls==1 && kind==type && kind==33 && size>=7)
             {
