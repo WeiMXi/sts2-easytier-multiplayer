@@ -16,7 +16,12 @@ namespace MegaCrit.Sts2.Core.Modding
         internal static ModStorage For(string id) => Instance;
         internal bool Exists(string name) => files.ContainsKey(name);
         internal string? ReadText(string name) => files.GetValueOrDefault(name);
-        internal void WriteText(string name, string text) => files[name] = text;
+        internal bool RejectWrite { get; set; }
+        internal void WriteText(string name, string text)
+        {
+            if (RejectWrite) throw new IOException("simulated write failure");
+            files[name] = text;
+        }
         internal void Delete(string name) => files.Remove(name);
     }
 }

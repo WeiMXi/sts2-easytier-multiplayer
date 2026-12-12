@@ -41,7 +41,7 @@ internal sealed class EasyTierRoomStore
                 return _memory = combined;
             }
             catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or
-                ArgumentException or IOException or JsonException or FormatException)
+                ArgumentException or IOException or JsonException or FormatException or InvalidOperationException or UnauthorizedAccessException)
             {
                 opened?.Dispose(); _vault = null; _lastWritten = null;
                 throw new InvalidOperationException("无法解锁房间码。请检查口令和存储权限。", ex);
@@ -137,6 +137,56 @@ internal static class EasyTierRememberedRooms
         _store ??= EasyTierRoomStore.Local();
         if(enabled) Current = _store.EnableOrUnlock(password, Current);
         else _store.Lock();
+    }
+
+    internal static void SaveSettings(EasyTierPeerSelection previous, EasyTierPeerSelection next,
+        string password, string confirmation, Action<EasyTierPeerSelection> save)
+    {
+        next = EasyTierPeerCatalog.Validate(next);
+        if (!next.StoreRoomCodes || !PersistenceLocked)
+        {
+            save(next);
+            if (!next.StoreRoomCodes) ChangePersistence(false);
+            return;
+        }
+
+        if (!EasyTierRoomStore.HasVault)
+        {
+            if (password.Length is < 12 or > 160)
+                throw new InvalidOperationException("创建保险箱需要 12–160 个字符的口令。");
+            if (confirmation != password) throw new InvalidOperationException("两次口令不一致。");
+            // Do not create a vault when preferences cannot be committed.
+            save(next);
+            try { ChangePersistence(true, password); }
+            catch
+            {
+                try { save(previous with { StoreRoomCodes = false }); }
+                catch (Exception rollback)
+                {
+                    throw new InvalidOperationException("创建保险箱和恢复设置均失败，请检查存储权限并重新打开设置。", rollback);
+                }
+                throw;
+            }
+            return;
+        }
+
+        if (password.Length == 0)
+        {
+            if (!previous.StoreRoomCodes)
+                throw new InvalidOperationException("重新启用保存需要输入原口令。");
+            save(next); // Editing unrelated settings leaves the existing vault locked.
+            return;
+        }
+        var beforeUnlock = Current;
+        ChangePersistence(true, password);
+        try { save(next); }
+        catch
+        {
+            ChangePersistence(false);
+            Current = beforeUnlock;
+            _store!.Write(beforeUnlock); // Locked: restore the memory cache only.
+            throw;
+        }
     }
 
     internal static void DeleteRecords()

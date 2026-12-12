@@ -68,6 +68,7 @@ internal static class LanConnectPopupUtil
 
         dialog.GetOkButton().Connect(Button.SignalName.Pressed, Callable.From(dialog.QueueFree));
         dialog.CloseRequested += dialog.QueueFree;
+        dialog.Canceled += dialog.QueueFree;
 
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(dialog);

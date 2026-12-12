@@ -538,6 +538,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private static string DescribeNodes(EasyTierHudSnapshot snapshot, EasyTierHudEndpoint? endpoint)
     {
+        if (snapshot.Peers.Count == 0 && snapshot.OverviewIssue == EasyTierHudIssue.RpcFailed)
+            return "暂时无法读取本机网络状态，正在重试…";
         int relays = snapshot.Peers.Count(peer => peer.Public && !peer.Local);
         string selected = endpoint is { RoomRelayCount: > 0 }
             ? $" · 房间选用 {endpoint.RoomRelayCount} 条"
@@ -650,7 +652,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         var layoutPeers = _tab == 2 ? shown.Peers.Where(p => !p.Public) : shown.Peers;
         string layout = string.Join("\n", layoutPeers.Select(p => _tab == 2
             ? $"{p.Id}|{Nickname(p)}"
-            : $"{p.Id}|{p.Local}|{p.Public}|{p.Hops}|{p.NextHop}|{p.Ip}|{p.Name}|{Nickname(p)}|{p.Version}|{p.Nat}|{p.Tunnel}|{Character(p)}|{p.TxBytes is not null || p.RxBytes is not null || p.TxPackets is not null || p.RxPackets is not null}"));
+            : $"{p.Id}|{p.Local}|{p.Public}|{p.Hops}|{p.ManagedFirstHop}|{p.NextHop}|{p.Ip}|{p.Name}|{Nickname(p)}|{p.Version}|{p.Nat}|{p.Tunnel}|{Character(p)}|{p.TxBytes is not null || p.RxBytes is not null || p.TxPackets is not null || p.RxPackets is not null}"));
         if (_layouts[_tab] == layout)
         {
             if (_tab == 0) _graph?.RefreshMetrics(byId);
@@ -1037,6 +1039,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 if (peer.Hops > 1 || peer.ManagedFirstHop && peer.NextHop != 0)
                 {
                     var hop = all.Peers.FirstOrDefault(p => p.Id == peer.NextHop);
+                    if (peer.ManagedFirstHop) path.AddChild(Text("首跳中继", 12, Violet));
                     path.AddChild(ConnectBadge(hop?.Name ?? "未知下一跳", Violet, new Color("#3e3553"), 72));
                     path.AddChild(Text(peer.Hops > 2 || peer.ManagedFirstHop ? "› … ›" : "›", 13, Muted));
                 }
