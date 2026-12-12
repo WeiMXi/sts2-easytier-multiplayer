@@ -26,9 +26,89 @@ internal static class EasyTierResumeLobby
     private static readonly FieldInfo? StandardLobby = typeof(NMultiplayerLoadGameScreen).GetField("_runLobby", Fields);
     private static readonly FieldInfo? CustomLobby = typeof(NCustomRunLoadScreen).GetField("_lobby", Fields);
     private static readonly FieldInfo? DailyLobby = typeof(NDailyRunLoadScreen).GetField("_lobby", Fields);
+    private static readonly FieldInfo? StandardReadyButton = typeof(NMultiplayerLoadGameScreen).GetField("_confirmButton", Fields);
+    private static readonly FieldInfo? CustomReadyButton = typeof(NCustomRunLoadScreen).GetField("_confirmButton", Fields);
+    private static readonly FieldInfo? DailyReadyButton = typeof(NDailyRunLoadScreen).GetField("_embarkButton", Fields);
+    private const long AutoReadyTimeoutMs = 90_000;
     private static readonly FieldInfo? StartTime = typeof(RunManager).GetField("_startTime", Fields);
     private static EasyTierRoom? _recordedActiveRoom;
     private static (NSubmenu Screen, NetHostGameService Host, long Expires)? _autoHost;
+    private static (NSubmenu Screen, LoadRunLobby Lobby, ReadyButtonVisibility Button, long Expires)? _autoReadyUi;
+
+    // Do not touch the native button's readiness, enabled state, signals or
+    // siblings. Hiding the Control removes it from both mouse and controller
+    // navigation, and disposal restores only the visibility we took over.
+    internal sealed class ReadyButtonVisibility(Control button) : IDisposable
+    {
+        private readonly bool _wasVisible = button.Visible;
+        internal void Hide()
+        {
+            if (GodotObject.IsInstanceValid(button) && button.Visible) button.Hide();
+        }
+        public void Dispose()
+        {
+            if (GodotObject.IsInstanceValid(button) && _wasVisible) button.Show();
+        }
+    }
+
+    internal static Control? FindReadyButton(NSubmenu screen)
+    {
+        var field = screen switch
+        {
+            NMultiplayerLoadGameScreen => StandardReadyButton,
+            NCustomRunLoadScreen => CustomReadyButton,
+            NDailyRunLoadScreen => DailyReadyButton,
+            _ => null
+        };
+        return field?.GetValue(screen) is Control button && GodotObject.IsInstanceValid(button) ? button : null;
+    }
+
+    private static void HideAutoReadyButton(NSubmenu screen, LoadRunLobby lobby, long expires)
+    {
+        ClearAutoReadyButton();
+        try
+        {
+            if (FindReadyButton(screen) is not { } button) return;
+            var visibility = new ReadyButtonVisibility(button);
+            _autoReadyUi = (screen, lobby, visibility, expires);
+            visibility.Hide();
+        }
+        catch (Exception ex)
+        {
+            // Cosmetic integration may fail after a native UI change; keep
+            // auto-ready and the normal manual controls working regardless.
+            ClearAutoReadyButton();
+            Log.Warn($"sts2_lan_connect quick reload ready UI unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    private static void ClearAutoReadyButton()
+    {
+        if (_autoReadyUi is not { } ui) return;
+        _autoReadyUi = null;
+        try { ui.Button.Dispose(); }
+        catch (Exception ex) { Log.Warn($"sts2_lan_connect quick reload ready UI restore failed: {ex.GetType().Name}"); }
+    }
+
+    private static void TickAutoReadyButton(RunManager manager, long now)
+    {
+        if (_autoReadyUi is not { } ui) return;
+        try
+        {
+            if (now >= ui.Expires || manager.IsInProgress ||
+                !ReferenceEquals(GetLobby(ui.Screen), ui.Lobby) || !ui.Lobby.NetService.IsConnected)
+            {
+                ClearAutoReadyButton();
+                return;
+            }
+            ui.Button.Hide();
+        }
+        catch (Exception ex)
+        {
+            ClearAutoReadyButton();
+            Log.Warn($"sts2_lan_connect quick reload ready UI unavailable: {ex.GetType().Name}");
+        }
+    }
 
     internal static LoadRunLobby? GetLobby(NSubmenu? screen)
     {
@@ -96,17 +176,31 @@ internal static class EasyTierResumeLobby
     internal static bool HasFullRoster(IEnumerable<ulong> expected, IEnumerable<ulong> actual) =>
         expected.Order().SequenceEqual(actual.Order());
 
-    internal static void ArmHost(NSubmenu screen, NetHostGameService host) =>
-        _autoHost = (screen, host, System.Environment.TickCount64 + 90_000);
+    internal static void ArmHost(NSubmenu screen, NetHostGameService host)
+    {
+        long expires = System.Environment.TickCount64 + AutoReadyTimeoutMs;
+        _autoHost = (screen, host, expires);
+        if (GetLobby(screen) is { } lobby && ReferenceEquals(lobby.NetService, host))
+            HideAutoReadyButton(screen, lobby, expires);
+    }
 
     internal static bool AutoReadyGuest(NSubmenu? screen, EasyTierRoom room)
     {
         if (GetLobby(screen) is not { NetService: NetClientGameService { IsConnected: true } guest } lobby
             || !ReferenceEquals(room, EasyTierSession.GetRoomForService(guest, host: false)))
             return false;
-        SetReady(lobby);
-        LanQuickReloadProgress.NoteGuestReady(room);
-        return true;
+        HideAutoReadyButton(screen!, lobby, System.Environment.TickCount64 + AutoReadyTimeoutMs);
+        try
+        {
+            SetReady(lobby);
+            LanQuickReloadProgress.NoteGuestReady(room);
+            return true;
+        }
+        catch
+        {
+            ClearAutoReadyButton();
+            throw;
+        }
     }
 
     internal static void Tick()
@@ -114,6 +208,8 @@ internal static class EasyTierResumeLobby
         try
         {
             var manager = RunManager.Instance;
+            long now = System.Environment.TickCount64;
+            TickAutoReadyButton(manager, now);
             if (manager.IsInProgress && manager.ShouldSave && !manager.IsCleaningUp
                 && manager.NetService is NetHostGameService { IsConnected: true } active
                 && EasyTierSession.GetRoomForService(active, host: true) is { } room
@@ -125,7 +221,7 @@ internal static class EasyTierResumeLobby
             }
 
             if (_autoHost is not { } pending) return;
-            if (System.Environment.TickCount64 >= pending.Expires || !pending.Host.IsConnected
+            if (now >= pending.Expires || !pending.Host.IsConnected
                 || RunManager.Instance.IsInProgress || !GodotObject.IsInstanceValid(pending.Screen)
                 || !pending.Screen.IsVisibleInTree())
             {
@@ -143,6 +239,7 @@ internal static class EasyTierResumeLobby
         catch (Exception ex)
         {
             _autoHost = null;
+            ClearAutoReadyButton();
             Log.Warn($"sts2_lan_connect resume automation failed: {ex.GetType().Name}");
         }
     }

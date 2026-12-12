@@ -20,7 +20,6 @@ internal sealed partial class LanChatPanel : PanelContainer
     private const float RunActionColumnWidth = 368f;
     private const float RunActionColumnHeight = 352f;
 
-    private static StyleBoxFlat? _expandedFrame, _compactFrame;
     private static int _visibleTranscriptCount;
     internal static bool IsAnyTranscriptVisible => _visibleTranscriptCount > 0;
 
@@ -171,14 +170,13 @@ internal sealed partial class LanChatPanel : PanelContainer
 
         _lastUnreadVersion = chatVersion;
         _lastUnreadSeenVersion = _seenChatVersion;
-        string text = unread > 0 ? $"联机聊天 ({Math.Min(unread, 99)}{(unread > 99 ? "+" : "")})" : "联机聊天";
+        string text = unread > 0 ? $"LAN 聊天 ({Math.Min(unread, 99)}{(unread > 99 ? "+" : "")})" : "LAN 聊天";
         if (_titleLabel.Text != text)
             _titleLabel.Text = text;
     }
 
     private void BuildUi()
     {
-        Theme = EasyTierOverlayStyle.Controls;
         VBoxContainer root = new()
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -196,7 +194,7 @@ internal sealed partial class LanChatPanel : PanelContainer
 
         _titleLabel = new Label
         {
-            Text = "联机聊天",
+            Text = "LAN 聊天",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center,
             ClipText = true,
@@ -310,13 +308,8 @@ internal sealed partial class LanChatPanel : PanelContainer
         titleBar.AddChild(_toggleButton);
         inputRow.AddChild(_input);
         inputRow.AddChild(sendButton);
-        _titleLabel.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
-        foreach (var transcript in new[] { _transcript, _combatLog })
-            transcript.AddThemeStyleboxOverride("normal",
-                EasyTierOverlayStyle.Box(EasyTierOverlayStyle.Recess, EasyTierOverlayStyle.Hairline, 3, 6));
         _chatPage.AddChild(_transcript);
         _chatPage.AddChild(inputRow);
-        _content.AddChild(EasyTierOverlayStyle.Divider());
         _content.AddChild(_chatPage);
         _content.AddChild(_combatLog);
         root.AddChild(titleBar);
@@ -393,9 +386,6 @@ internal sealed partial class LanChatPanel : PanelContainer
     private void ApplyCollapsedState(bool collapsed)
     {
         _collapsed = collapsed;
-        AddThemeStyleboxOverride("panel", collapsed
-            ? (_compactFrame ??= EasyTierOverlayStyle.Panel(4))
-            : (_expandedFrame ??= EasyTierOverlayStyle.Panel(9)));
         if (_content != null)
             _content.Visible = !collapsed;
         if (collapsed)

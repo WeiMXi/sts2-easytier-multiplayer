@@ -7,7 +7,7 @@ namespace Sts2LanConnect.Scripts;
 // tag and ciphertext are the only fields stored in ModStorage.
 internal sealed class RoomCodeEnvelope : IDisposable
 {
-    internal const int MaxText = 8192;
+    internal const int MaxText = 64 * 1024;
     private static readonly byte[] Context = "sts2-lan-connect/room-vault/v1"u8.ToArray();
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly byte[] salt;

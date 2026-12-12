@@ -102,7 +102,8 @@ internal static class EasyTierDiagnostics
     {
         a.Endpoint = endpoint;
         Volatile.Write(ref _active, a);
-        Note(a, $"easy.config peer_count={endpoint.ConfiguredPeerCount}");
+        Note(a, $"easy.config peer_count={endpoint.ConfiguredPeerCount} enabled_sources={endpoint.EnabledSourceCount}"
+            + $" resolved_relays={endpoint.ResolvedRelayCount} room_relays={endpoint.RoomRelayCount}");
     }
 
     internal static void End(Attempt a, int exitCode)

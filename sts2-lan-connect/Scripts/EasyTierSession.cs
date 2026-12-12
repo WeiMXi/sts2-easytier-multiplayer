@@ -50,10 +50,10 @@ internal sealed record EasyTierRoom(string Name, string Secret)
     internal string Encode() => RelayKey is null ? $"{Prefix}.{Name}.{Secret}"
         : BackupKey is null ? $"sts2et{(BondSingle?5:2)}.{Name}.{Secret}.{RelayKey}"
         : ExtraKeys is null ? $"sts2et3.{Name}.{Secret}.{RelayKey}.{BackupKey}"
-        : $"sts2et4.{Name}.{Secret}.{RelayKey}.{BackupKey}.{ExtraKeys}";
+        : $"sts2et{(RelayKeys.Length > 4 ? 6 : 4)}.{Name}.{Secret}.{RelayKey}.{BackupKey}.{ExtraKeys}";
 
-    internal const int MaxPastedCodeLength = 2048;
-    private const string CodePattern = @"(?:sts2et1\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})|sts2et2\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})|sts2et3\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})\.([a-f0-9]{16})|sts2et4\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16}(?:\.[a-f0-9]{16}){2,3})|sts2et5\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16}))";
+    internal const int MaxPastedCodeLength = EasyTierInviteWire.MaxRoomCodeChars;
+    private const string CodePattern = @"(?:sts2et1\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})|sts2et2\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})|sts2et3\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})\.([a-f0-9]{16})|sts2et4\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16}(?:\.[a-f0-9]{16}){2,3})|sts2et5\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16})|sts2et6\.sts2-([a-f0-9]{24})\.([a-f0-9]{48})\.([a-f0-9]{16}(?:\.[a-f0-9]{16}){4,}))";
     private static readonly Regex WholeCode = new(@"\A" + CodePattern + @"\z",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex EmbeddedCode = new(@"(?<![a-z0-9._-])" + CodePattern + @"(?![a-z0-9_-]|\.[a-z0-9._-])",
@@ -102,12 +102,17 @@ internal sealed record EasyTierRoom(string Name, string Secret)
         if(match.Groups[15].Success)
             return new EasyTierRoom("sts2-"+match.Groups[13].Value.ToLowerInvariant(),match.Groups[14].Value.ToLowerInvariant())
                 {RelayKey=match.Groups[15].Value.ToLowerInvariant(),BondSingle=true};
-        if(match.Groups[12].Success)
+        if (match.Groups[12].Success || match.Groups[18].Success)
         {
-            string[] keys=match.Groups[12].Value.ToLowerInvariant().Split('.');
-            if(keys.Distinct().Count()!=keys.Length)throw new InvalidOperationException("房间码的节点重复。");
-            return new EasyTierRoom("sts2-"+match.Groups[10].Value.ToLowerInvariant(),match.Groups[11].Value.ToLowerInvariant())
-                {RelayKey=keys[0],BackupKey=keys[1],ExtraKeys=string.Join(".",keys.Skip(2))};
+            int i = match.Groups[18].Success ? 16 : 10;
+            if (match.Groups[0].Length > MaxPastedCodeLength)
+                throw new InvalidOperationException("房间码太长。");
+            string[] keys = match.Groups[i + 2].Value.ToLowerInvariant().Split('.');
+            if (keys.Distinct().Count() != keys.Length)
+                throw new InvalidOperationException("房间码的节点重复。");
+            return new EasyTierRoom("sts2-" + match.Groups[i].Value.ToLowerInvariant(),
+                match.Groups[i + 1].Value.ToLowerInvariant())
+                { RelayKey = keys[0], BackupKey = keys[1], ExtraKeys = string.Join(".", keys.Skip(2)) };
         }
         if (match.Groups[9].Success)
         {
@@ -453,7 +458,7 @@ internal static class EasyTierSession
             return [matching];
         }
         if (relays.Length==0) throw new EasyTierNodesNotConfiguredException();
-        return relays.OrderByDescending(r=>RelayKey(r.Uri)==relayKey).Take(16).ToArray();
+        return relays.OrderByDescending(r=>RelayKey(r.Uri)==relayKey).ToArray();
     }
 
     internal static async Task<Lease> StartAsync(EasyTierRoom room, bool host, bool quickReload = false,
@@ -474,98 +479,78 @@ internal static class EasyTierSession
         }
         try
         {
-            var resolved = await ManagedProof.RelayDiscovery.Resolve(selection.Enabled,token);
+            var resolved = (await ManagedProof.RelayDiscovery.Resolve(selection.Enabled,token))
+                .DistinctBy(e => RelayKey(e.Uri)).ToArray();
             token.ThrowIfCancellationRequested();
-            ManagedProof.RelayDiscovery.Endpoint[][] options;
-            bool reuse=room.RelayKey is not null;
-            if(host && !reuse)
+            bool reuse = room.RelayKey is not null;
+            ManagedProof.RelayDiscovery.Endpoint[] candidates;
+            string[] keys;
+            if (host && !reuse)
             {
-                var ordered=resolved.DistinctBy(e=>RelayKey(e.Uri)).Take(16).ToArray();
-                if(ordered.Length==0) throw new EasyTierNodesNotConfiguredException();
-                var available=ordered.ToList();
-                var groups=new List<ManagedProof.RelayDiscovery.Endpoint[]>();
-                string RelayHost(ManagedProof.RelayDiscovery.Endpoint e)=>e.Uri.IsLoopback?e.Uri.Authority:e.Uri.IdnHost;
-                while(available.Count>0)
-                {
-                    var group=new List<ManagedProof.RelayDiscovery.Endpoint>{available[0]};
-                    available.RemoveAt(0);
-                    var names=new HashSet<string>([RelayHost(group[0])],StringComparer.OrdinalIgnoreCase);
-                    int limit=selection.ExpandedRelayPool?4:2;
-                    for(int i=0;i<available.Count && group.Count<limit;)
-                    {
-                        if(!names.Add(RelayHost(available[i]))) { i++; continue; }
-                        group.Add(available[i]); available.RemoveAt(i);
-                    }
-                    groups.Add(group.ToArray());
-                }
-                options=groups.ToArray();
+                if (resolved.Length == 0) throw new EasyTierNodesNotConfiguredException();
+                candidates = resolved;
+                keys = candidates.Select(r => RelayKey(r.Uri)).ToArray();
+                // Retain bounded input framing, not a truncated per-room relay list.
+                if (86 + 17 * keys.Length > EasyTierRoom.MaxPastedCodeLength)
+                    throw new InvalidOperationException("节点列表太大，无法生成完整房间码。");
             }
             else
             {
-                if(room.RelayKey is null) throw new InvalidOperationException("请向房主索取新版房间码。");
-                var keys=room.RelayKeys;
-                var match=resolved.Where(e=>keys.Contains(RelayKey(e.Uri)))
-                    .DistinctBy(e=>RelayKey(e.Uri)).OrderBy(e=>Array.IndexOf(keys,RelayKey(e.Uri))).ToArray();
-                if(match.Length==0) throw new InvalidOperationException(host
+                if (!reuse) throw new InvalidOperationException("请向房主索取新版房间码。");
+                keys = room.RelayKeys;
+                var laneByKey = keys.Select((key, i) => (key, i)).ToDictionary(x => x.key, x => x.i);
+                candidates = resolved.Where(e => laneByKey.ContainsKey(RelayKey(e.Uri)))
+                    .OrderBy(e => laneByKey[RelayKey(e.Uri)]).ToArray();
+                if (candidates.Length == 0) throw new InvalidOperationException(host
                     ? "旧房间码的中继不在本机当前节点列表。请恢复原节点，或选择更新房间码后重开续局；游戏存档不受影响。"
                     : "当前节点列表没有匹配这个房间码的中继。请核对双方节点设置，或向房主索取新房间码。");
-                options=[match];
             }
-            Exception? failure=null;
-            foreach(var candidates in options)
+            token.ThrowIfCancellationRequested();
+            bool useNewSingle = keys.Length == 1 && (room.BondSingle || host && !reuse);
+            bool bond = keys.Length > 1 || useNewSingle;
+            var links = candidates.Select(r => (Lane: Array.IndexOf(keys, RelayKey(r.Uri)),
+                Key: RelayKey(r.Uri), Endpoint: r)).ToArray();
+            var managed = new TransportSession(room,host,host?ManagedProof.LoopbackTransport.HostIp:0,port,
+                links,bond,selection.RedundantGamePackets,selection.LatencyFirst,message =>
             {
-                token.ThrowIfCancellationRequested();
-                string[] keys=reuse?room.RelayKeys:candidates.Select(r=>RelayKey(r.Uri)).ToArray();
-                bool useNewSingle=keys.Length==1 && (room.BondSingle || host && !reuse);
-                bool bond=keys.Length>1 || useNewSingle;
-                var links=candidates.Select(r=>(Array.IndexOf(keys,RelayKey(r.Uri))+":"+RelayKey(r.Uri),r)).ToArray();
-                var managed = new TransportSession(room,host,host?ManagedProof.LoopbackTransport.HostIp:0,port,
-                    links,bond,selection.RedundantGamePackets,selection.LatencyFirst,message =>
-                {
-                    if (message.StartsWith("relay link interrupted",StringComparison.Ordinal))
-                        EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
-                    else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))
-                        EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.reopened");
-                },selection.DirectEnabled);
-                lock (Gate)
-                {
-                    if (!ReferenceEquals(lease,_lease)) throw new OperationCanceledException();
-                    _process=managed;
-                }
-                using var attempt=CancellationTokenSource.CreateLinkedTokenSource(token);
-                attempt.CancelAfter(TimeSpan.FromSeconds(host?5:24));
-                try { await managed.Start(attempt.Token); }
-                catch(Exception ex) when(host&&!token.IsCancellationRequested &&
-                    ex is (SocketException or IOException or OperationCanceledException or TimeoutException or InvalidDataException or System.Net.WebSockets.WebSocketException))
-                {
-                    failure=ex;
-                    lock(Gate) if(ReferenceEquals(_process,managed)) _process=null;
-                    managed.Stop();
-                    try { await managed.Completion; } catch {}
-                    continue;
-                }
-                lock(Gate)
-                {
-                    EnsureCurrent(lease);
-                    if (host)
-                    {
-                        room.RelayKey=keys[0]; room.BackupKey=keys.ElementAtOrDefault(1); room.BondSingle=useNewSingle;
-                        room.ExtraKeys=keys.Length>2?string.Join(".",keys.Skip(2)):null;
-                    }
-                    var steamId=SteamInitializer.Initialized ? SteamUser.GetSteamID().m_SteamID : 0UL;
-                    EasyTierHudEndpoint ep = null!;
-                    ep = new EasyTierHudEndpoint(0,"",managed.Token,EasyTierHudIdentity.Clean(Environment.MachineName,55),steamId,candidates.Length,false,selection.RecoveryGrace)
-                        { ManagedSnapshot = () => managed.Snapshot(ep) };
-                    _hudEndpoint = ep;
-                    if (!host)
-                    {
-                        lease.EnetPath = new EasyTierEnetMtu(port);
-                        managed.SourcePort = lease.EnetPath.Port;
-                    }
-                }
-                return lease;
+                if (message.StartsWith("relay link interrupted",StringComparison.Ordinal))
+                    EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
+                else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))
+                    EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.reopened");
+            },selection.DirectEnabled);
+            lock (Gate)
+            {
+                if (!ReferenceEquals(lease,_lease)) throw new OperationCanceledException();
+                _process=managed;
             }
-            throw new IOException("没有连上任何已启用的 TCP/UDP/WSS 中继。",failure);
+            using var attempt=CancellationTokenSource.CreateLinkedTokenSource(token);
+            attempt.CancelAfter(TimeSpan.FromSeconds(host?5:24));
+            await managed.Start(attempt.Token);
+            lock(Gate)
+            {
+                EnsureCurrent(lease);
+                if (host)
+                {
+                    room.RelayKey=keys[0]; room.BackupKey=keys.ElementAtOrDefault(1); room.BondSingle=useNewSingle;
+                    room.ExtraKeys=keys.Length>2?string.Join(".",keys.Skip(2)):null;
+                }
+                var steamId=SteamInitializer.Initialized ? SteamUser.GetSteamID().m_SteamID : 0UL;
+                EasyTierHudEndpoint ep = null!;
+                ep = new EasyTierHudEndpoint(0,"",managed.Token,EasyTierHudIdentity.Clean(Environment.MachineName,55),steamId,candidates.Length,false,selection.RecoveryGrace)
+                    {
+                        EnabledSourceCount = selection.Enabled.Length,
+                        ResolvedRelayCount = resolved.Length,
+                        RoomRelayCount = keys.Length,
+                        ManagedSnapshot = () => managed.Snapshot(ep)
+                    };
+                _hudEndpoint = ep;
+                if (!host)
+                {
+                    lease.EnetPath = new EasyTierEnetMtu(port);
+                    managed.SourcePort = lease.EnetPath.Port;
+                }
+            }
+            return lease;
         }
         catch { Stop(lease); throw; }
     }

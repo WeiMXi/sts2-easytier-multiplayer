@@ -288,8 +288,22 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         uint ident=(uint)Get(peer,"Id")!, ip=(uint)Get(peer,"VirtualIp")!;
         string myself=isHost?"host":"guest", theirs=isHost?"guest":"host";
         int lane=Env("FIX_BOND")=="backup-only"?1:0;
-        bool one=lane!=0 || Env("FIX_BOND")=="primary-only";
-        await Wait(()=>(int)Get(bond,"ReadyPaths")! == (one?1:Env("FIX_BOND")=="four"?4:2),"expected verified bidirectional bonded paths");
+        string mode = Env("FIX_BOND")!;
+        bool one=lane!=0 || mode=="primary-only" || mode=="last-only";
+        if(mode=="last-only") lane=11;
+        int expected=one?1:mode=="all"?12:mode=="four"?4:2;
+        await Wait(()=>(int)Get(bond,"ReadyPaths")! == expected,"expected verified bidirectional bonded paths");
+        if(mode is "all" or "last-only")
+        {
+            var hud=Static("GetHudEndpoint")!;
+            int localCount=isHost || mode=="all" ? 12 : 1;
+            Check((int)Get(hud,"EnabledSourceCount")! ==localCount && (int)Get(hud,"ResolvedRelayCount")! ==localCount &&
+                (int)Get(hud,"RoomRelayCount")! ==12 && (int)Get(hud,"ConfiguredPeerCount")! ==localCount,
+                "all enabled nodes represented; full room list and guest subset distinguished");
+            string code=(string)_room!.GetType().GetMethod("Encode",F)!.Invoke(_room,null)!;
+            Check(code.StartsWith("sts2et6.") && code.Split('.').Length==15,
+                "room code retains all twelve lanes");
+        }
         if(Env("FIX_BOND")=="latency")
         {
             await Wait(()=>(int)Get(bond,"ActivePath")! ==1,"actual end-to-end slower primary avoided",12000);
@@ -330,10 +344,10 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             await Task.Delay(300);
             Check(Copies()==2,"two legitimate identical messages delivered separately");
         }
-        if(Env("FIX_BOND")=="primary-only") return;
+        if(mode is "primary-only" or "last-only") return;
         Signal(myself+"-bond-precut");
         await Wait(()=>Seen("bond-cut"),"relay injection complete");
-        await Wait(()=>(int)Get(bond,"ActivePath")! ==(Env("FIX_BOND")=="four"?2:1),"backup is active");
+        await Wait(()=>(int)Get(bond,"ActivePath")! ==(mode=="all"?11:mode=="four"?2:1),"backup is active");
         Check(ReferenceEquals(CurrentTransport(),transport)&&service.IsConnected &&
             (uint)Get(Get(transport,"Peer")!,"VirtualIp")! ==ip &&
             (uint)Get(Get(transport,"Peer")!,"Id")! ==ident,
@@ -602,6 +616,72 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Signal("guest-done");
     }
 
+    private void CheckQuickReadyVisibility()
+    {
+        // Use the actual native screen/Control types and field names without
+        // inserting incomplete synthetic scenes into the running game tree.
+        var variants=new (string Group,string Name,string Field)[]
+        {
+            ("CharacterSelect","NMultiplayerLoadGameScreen","_confirmButton"),
+            ("CustomRun","NCustomRunLoadScreen","_confirmButton"),
+            ("DailyRun","NDailyRunLoadScreen","_embarkButton")
+        };
+        var assembly=typeof(NetHostGameService).Assembly;
+        var confirmType=assembly.GetType("MegaCrit.Sts2.Core.Nodes.CommonUi.NConfirmButton",throwOnError:true)!;
+        var find=Resume.GetMethod("FindReadyButton",F)!;
+        var hide=Resume.GetMethod("HideAutoReadyButton",F)!;
+        var tick=Resume.GetMethod("TickAutoReadyButton",F)!;
+        // The real daily screen reads its date format during type init.
+        // Seed only that localization value if this headless scene lacks LocManager.
+        var lmType=typeof(MegaCrit.Sts2.Core.Localization.LocManager);
+        var instance=lmType.GetField("<Instance>k__BackingField",F)!;
+        object? previous=instance.GetValue(null);
+        if(previous is null)
+        {
+            var manager=System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(lmType);
+            lmType.GetField("_tables",F)!.SetValue(manager,new Dictionary<string,MegaCrit.Sts2.Core.Localization.LocTable>
+            {
+                ["main_menu_ui"]=new("main_menu_ui",new() { ["DAILY_RUN_MENU.DATE_FORMAT"]="yyyy-MM-dd" },null)
+            });
+            instance.SetValue(null,manager);
+        }
+        try
+        {
+            foreach(var variant in variants) CheckVariant(variant);
+        }
+        finally { if(previous is null) instance.SetValue(null,null); }
+
+        void CheckVariant((string Group,string Name,string Field) variant)
+        {
+            var type=assembly.GetType($"MegaCrit.Sts2.Core.Nodes.Screens.{variant.Group}.{variant.Name}",throwOnError:true)!;
+            var screen=(Control)Activator.CreateInstance(type)!;
+            var button=(Control)Activator.CreateInstance(confirmType)!;
+            try
+            {
+                type.GetField(variant.Field,F)!.SetValue(screen,button);
+                button.Show();
+                Check(ReferenceEquals(find.Invoke(null,[screen]),button) && button.Visible,
+                    variant.Name+": ordinary lobby keeps native Ready visible");
+                // Exercise the real suppression/expiration path. Expiry
+                // short-circuits before reading the intentionally absent lobby.
+                hide.Invoke(null,[screen,null,0L]);
+                Check(!button.Visible,variant.Name+": Quick SL hides native Ready");
+                tick.Invoke(null,[null,0L]);
+                Check(button.Visible,variant.Name+": timeout restores manual Ready");
+                button.Hide();
+                hide.Invoke(null,[screen,null,0L]);
+                tick.Invoke(null,[null,0L]);
+                Check(!button.Visible,variant.Name+": intentionally hidden control stays hidden on fallback");
+            }
+            finally
+            {
+                screen.Free();
+                button.Free();
+            }
+        }
+    }
+
+
     public override void _Process(double delta) { if (_host?.IsConnected==true) _host.Update(); if (!_joining && _client?.IsConnected==true) _client.Update(); }
     public override async void _Ready()
     {
@@ -651,13 +731,14 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                         new System.Net.IPEndPoint(System.Net.IPAddress.IPv6Loopback,v6Port));
             }
             _session=T("EasyTierSession");
+            if(Env("FIX_QUICK_READY_UI")=="1") CheckQuickReadyVisibility();
             var catalog=T("EasyTierPeerCatalog");
             string settingsPath=(string)catalog.GetMethod("PreferencesPath",F)!.Invoke(null,null)!;
             if (!Path.GetFullPath(settingsPath).StartsWith(Path.GetFullPath(_sync)+Path.DirectorySeparatorChar,StringComparison.Ordinal))
                 throw new InvalidOperationException("Refusing to use node settings outside fixture profile");
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
             File.WriteAllText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
-                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,ExpandedRelayPool=Env("FIX_BOND")=="four",LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",StoreRoomCodes=Env("FIX_COLD")=="1"
+                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,ExpandedRelayPool=false,LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",StoreRoomCodes=Env("FIX_COLD")=="1"
             }));
             if (Env("FIX_CONSENT")=="guest" && Env("FIX_ROLE")=="host")
             {

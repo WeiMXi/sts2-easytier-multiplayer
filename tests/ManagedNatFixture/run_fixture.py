@@ -18,8 +18,9 @@ if bond:
   s.bind(("127.0.0.1",0)); backup_port=s.getsockname()[1]
  backup=f"tcp://127.0.0.1:{backup_port}"
 extras=[]
-if bond=="four":
- for i in range(2):
+wide_count=12 if bond in ("all", "last-only") else 4 if bond=="four" else 2
+if bond in ("four", "all", "last-only"):
+ for i in range(wide_count-2):
   with socket.socket() as s:
    s.bind(("127.0.0.1",0)); port_extra=s.getsockname()[1]
   extras.append(f"tcp://127.0.0.1:{port_extra}")
@@ -180,6 +181,7 @@ def start(role,cmd,index=0):
  relays=(f"{relay} {backup}" if bond!="backup-only" or role=="host" else backup) if backup else relay
  if bond=="primary-only" and role=="guest" or os.environ.get("FIX_ONE_NODE")=="1": relays=relay
  if extras: relays+=" "+" ".join(extras)
+ if bond=="last-only" and role!="host": relays=extras[-1]
  if cold: relays=extras[-1] if extras else backup or relay
  env1=dict(env,FIX_INDEX=str(index),FIX_PHASE="cold" if cold else "initial",FIX_RELAYS=relays,FIX_ROLE="guest" if role.startswith("guest") else profile,XDG_DATA_HOME=str(home),XDG_CONFIG_HOME=str(home),XDG_CACHE_HOME=str(home))
  with (d/(role+".log")).open("w") as log:
@@ -195,11 +197,12 @@ try:
    backup_args=relay_args.copy(); backup_args[backup_args.index("--listeners")+1]=backup
    backup_args[backup_args.index("--network-name")+1]="second-isolated-relay"
    rb=start("relay-backup",backup_args)
+  extra_processes=[]
   for index,endpoint in enumerate(extras):
    extra_args=relay_args.copy()
    extra_args[extra_args.index("--listeners")+1]=endpoint
    extra_args[extra_args.index("--network-name")+1]="extra-isolated-relay-"+str(index)
-   start("relay-extra-"+str(index),extra_args)
+   extra_processes.append(start("relay-extra-"+str(index),extra_args))
   time.sleep(.4)
   if r.poll() is not None: raise RuntimeError("relay failed")
  cmd=[godot,"--headless","--path",str(base/"probe")]
@@ -227,9 +230,13 @@ try:
    else:
     print("FAULT primary relay removed permanently",flush=True)
     r.terminate(); r.wait(3)
-    if bond=="four":
+    if bond in ("four", "all"):
      rb.terminate();rb.wait(3)
      print("FAULT second relay removed permanently too",flush=True)
+    if bond=="all":
+     for old in extra_processes[:-1]: old.terminate()
+     for old in extra_processes[:-1]: old.wait(3)
+     print("FAULT all but relay lane 11 removed",flush=True)
    (d/"bond-cut").touch()
   if bond=="managed-direct" and not injected and (d/"auto-host-ready").exists() and (d/"auto-guest-ready").exists():
    injected=True; direct_drop.set(); (d/"auto-cut").touch()

@@ -6,7 +6,7 @@ namespace Sts2LanConnect.Scripts;
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
 // The optional constructor default also applies when older JSON lacks RecoveryGrace.
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool ExpandedRelayPool = false, bool DirectEnabled = true);
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool DirectEnabled = true);
 
 internal sealed class EasyTierNodesNotConfiguredException() : InvalidOperationException("未启用 EasyTier 节点。请先选择信任的节点并保存，然后重试。");
 
@@ -185,7 +185,7 @@ internal static class EasyTierPeerCatalog
         string[] custom = UnknownNodes(ValidEndpoints(selection.Custom).Concat(enabled));
         if (custom.Length > MaxCustom)
             throw new InvalidOperationException($"最多可保存 {MaxCustom} 个自定义节点。");
-        return new(enabled, custom, selection.LatencyFirst, selection.RecoveryGrace, selection.RedundantGamePackets, selection.StoreRoomCodes, selection.ExpandedRelayPool, selection.DirectEnabled);
+        return new(enabled, custom, selection.LatencyFirst, selection.RecoveryGrace, selection.RedundantGamePackets, selection.StoreRoomCodes, selection.DirectEnabled);
     }
 
     private static string[] UnknownNodes(IEnumerable<string> input)

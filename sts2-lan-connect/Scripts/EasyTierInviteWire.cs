@@ -13,7 +13,8 @@ internal static class EasyTierInviteWire
     internal const string LaunchFlag = "+sts2et_join";
     internal const string DelegatedLaunchFlag = "+sts2et_guest";
     internal const int Channel = 13271;
-    internal const int MaxPacket = 240;
+    internal const int MaxRoomCodeChars = 4096;
+    internal const int MaxPacket = MaxRoomCodeChars + 64;
     internal const string RequestPrefix = "STS2ET1? ";
     internal const string ReplyPrefix = "STS2ET1! ";
 
@@ -73,7 +74,7 @@ internal static class EasyTierInviteWire
 
     internal static bool ValidRoomCode(ReadOnlySpan<char> code)
     {
-        if(code.Length is <86 or >154 || !code.StartsWith("sts2et",StringComparison.Ordinal) ||
+        if(code.Length is <86 or >MaxRoomCodeChars || !code.StartsWith("sts2et",StringComparison.Ordinal) ||
             !code[7..].StartsWith(".sts2-",StringComparison.Ordinal) || code[37]!='.') return false;
         static bool Hex(ReadOnlySpan<char> chars)
         {
@@ -83,13 +84,14 @@ internal static class EasyTierInviteWire
         if(!Hex(code.Slice(13,24))||!Hex(code.Slice(38,48)))return false;
         int lanes=(code.Length-86)/17;
         if(code.Length!=86+17*lanes || !(code[6] switch
-          {'1'=>lanes==0,'2' or '5'=>lanes==1,'3'=>lanes==2,'4'=>lanes is 3 or 4,_=>false}))return false;
+          {'1'=>lanes==0,'2' or '5'=>lanes==1,'3'=>lanes==2,'4'=>lanes is 3 or 4,'6'=>lanes>=5,_=>false}))return false;
+        var keys = new HashSet<ulong>();
         for(int i=0;i<lanes;i++)
         {
             int start=86+17*i;
             if(code[start]!='.' || !Hex(code.Slice(start+1,16)))return false;
-            for(int j=0;j<i;j++)
-                if(code.Slice(start+1,16).SequenceEqual(code.Slice(87+17*j,16)))return false;
+            if (!ulong.TryParse(code.Slice(start + 1, 16), NumberStyles.AllowHexSpecifier,
+                CultureInfo.InvariantCulture, out ulong key) || !keys.Add(key)) return false;
         }
         return true;
     }

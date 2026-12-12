@@ -159,6 +159,19 @@ Assert(!EasyTierResumeDiscovery.TryReadReply(seatReply, wrong, out _, out _)
     && !EasyTierResumeDiscovery.TryReadReply(EasyTierResumeDiscovery.Reply(resumeNonce, 1, fixtureCode), resumeNonce, out _, out _)
     && !EasyTierResumeDiscovery.TryReadReply(seatReply + "x", resumeNonce, out _, out _),
     "wrong nonce, host seat, and oversized credentials cannot select a native seat");
+foreach (int n in new[] { 5, 12, 192 })
+{
+    string longCode = "sts2et6" + fixtureCode[7..] + "." +
+        string.Join(".", Enumerable.Range(1, n).Select(i => i.ToString("x16")));
+    string hostReply = EasyTierInviteWire.ReplyPrefix + resumeNonce + " " + longCode;
+    Assert(hostReply.Length <= EasyTierInviteWire.MaxPacket &&
+        EasyTierInviteWire.TryReadHostRoom(hostReply, resumeNonce, out string invitedRoom) && invitedRoom == longCode,
+        $"invites round trip {n} relays");
+    Assert(EasyTierResumeDiscovery.TryReadReply(EasyTierResumeDiscovery.Reply(resumeNonce, ulong.MaxValue, longCode),
+        resumeNonce, out _, out string resumedRoom) && resumedRoom == longCode, $"resume reply round trips {n} relays");
+    Assert(!EasyTierInviteWire.ValidRoomCode(longCode + ".0000000000000001"), "duplicate relay keys rejected");
+}
+Assert(!EasyTierInviteWire.ValidRoomCode("sts2et6" + fixtureCode[7..] + ".0000000000000001"), "short malformed v6 code rejected");
 string storePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sts2-seat-test-" + Guid.NewGuid().ToString("N"));
 try
 {

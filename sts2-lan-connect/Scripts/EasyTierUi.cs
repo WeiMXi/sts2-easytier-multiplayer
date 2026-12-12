@@ -9,50 +9,80 @@ internal static class EasyTierUi
     internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false, bool dread = false, bool renewed = false)
     {
         if (Engine.GetMainLoop() is not SceneTree tree) return;
-        AcceptDialog dialog = new()
+        string title = continuing ? "远程续局大厅已启动" : dread ? "远程恐惧房间已启动" : "远程房间已启动";
+        string description = continuing
+            ? (sameCode ? "原队友可在「多人 → 加入」选择标记为「续局」的好友房间，或点「重进上次远程房间」。" : "请把本次房间码私下发给原队友一次。")
+              + (renewed ? "\n已更换远程网络，继续的仍是同一份存档。旧码不能加入这次大厅。" : "")
+              + $"\n房间核对号：{room.CheckTag()}（仅用于诊断，不要复制这个号码来加入）。"
+              + "\n请保持续局大厅打开，等待所有原队友加入并就绪。可见的 Steam 好友能从加入页请求续局；首次可由房主绑定原席位，之后同一 Steam 账号可直接续局。"
+            : "Steam 好友可接受邀请自动加入，也可以私下分享房间码。\n远程房间开放期间请保持游戏运行。";
+        var dialog = new Window
         {
-            Title = continuing ? "远程续局大厅已启动" : dread ? "远程恐惧房间已启动" : "远程房间已启动",
-            DialogText = continuing
-                ? (sameCode ? "原队友可在「多人 → 加入」选择标记为「续局」的好友房间，或点「重进上次远程房间」。" : "请把本次房间码私下发给原队友一次。")
-                  + (renewed ? "\n已更换远程网络，继续的仍是同一份存档。旧码不能加入这次大厅。" : "")
-                  + $"\n房间核对号：{room.CheckTag()}（仅用于诊断，不要复制这个号码来加入）。"
-                  + "\n请保持续局大厅打开，等待所有原队友加入并就绪。可见的 Steam 好友能从加入页请求续局；首次可由房主绑定原席位，之后同一 Steam 账号可直接续局。"
-                : "Steam 好友可接受邀请自动加入。也可以私下分享房间码。\n远程房间开放期间请保持游戏运行。",
-            DialogAutowrap = true,
-            OkButtonText = "关闭"
+            Title = title, Borderless = true, TransparentBg = true, Unresizable = true,
+            Transient = true, Exclusive = true, WrapControls = false, Theme = EasyTierOverlayStyle.Controls
         };
+        var stone = new PanelContainer();
+        stone.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.StonePanel(24));
+        dialog.AddChild(stone);
+        stone.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        var body = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        body.AddThemeConstantOverride("separation", 13);
+        stone.AddChild(body);
+        var heading = new Label { Text = title, HorizontalAlignment = HorizontalAlignment.Center };
+        heading.AddThemeFontSizeOverride("font_size", 25);
+        heading.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
+        heading.AddThemeColorOverride("font_outline_color", new Color("#4a3419"));
+        heading.AddThemeConstantOverride("outline_size", 4);
+        body.AddChild(heading);
+        body.AddChild(new Label { Text = description, AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            HorizontalAlignment = HorizontalAlignment.Center });
         string fullCode = room.Encode();
-        var fallback = new LineEdit { Editable = false, Visible = false, Text = fullCode };
-        dialog.AddChild(fallback);
-        Button copy = dialog.AddButton("复制完整房间码", false, "copy_room");
-        Button reveal = dialog.AddButton("显示完整码", false, "reveal_room");
+        var fallback = new LineEdit { Editable = false, Visible = false, Text = fullCode,
+            ExpandToTextLength = false, CustomMinimumSize = new Vector2(0, 30) };
+        body.AddChild(fallback);
+        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        buttons.AddThemeConstantOverride("separation", 8);
+        body.AddChild(buttons);
+        Button Add(string label, Action run)
+        {
+            var button = new Button { Text = label, CustomMinimumSize = new Vector2(70, 37) };
+            button.Pressed += run;
+            buttons.AddChild(button);
+            return button;
+        }
+
+        Button? reveal = null;
         void ShowFullCode()
         {
             fallback.Show();
             fallback.GrabFocus();
             fallback.SelectAll();
-            reveal.Disabled = true;
-            dialog.ResetSize();
+            if (reveal is not null) reveal.Disabled = true;
         }
-        copy.Pressed += () =>
+        reveal = Add("显示完整码", ShowFullCode);
+        Button? copy = null;
+        copy = Add("复制房间码", () =>
         {
             DisplayServer.ClipboardSet(fullCode);
             if (DisplayServer.ClipboardGet() == fullCode)
-                copy.Text = "已复制完整码";
+                copy!.Text = "已复制";
             else
                 ShowFullCode();
-        };
-        reveal.Pressed += ShowFullCode;
+        });
         if (!continuing && EasyTierSteamInvites.CanInvite)
-        {
-            Button invite = dialog.AddButton("邀请 Steam 好友", true, "invite_friend");
-            invite.Pressed += ShowSteamFriends;
-        }
-        dialog.Confirmed += dialog.QueueFree;
+            Add("邀请 Steam 好友", () => { dialog.Hide(); dialog.QueueFree(); Callable.From(ShowSteamFriends).CallDeferred(); });
+        Button close = Add("关闭", dialog.QueueFree);
         dialog.CloseRequested += dialog.QueueFree;
+        dialog.WindowInput += input =>
+        {
+            if (input is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
+                dialog.QueueFree();
+        };
+        dialog.Hide();
         tree.Root.AddChild(dialog);
-        EasyTierOverlayFont.Apply(dialog);
-        dialog.PopupCentered(new Vector2I(460, 0));
+        EasyTierOverlayFont.Apply(stone);
+        dialog.PopupCentered(new Vector2I(550, continuing ? 355 : 245));
+        close.GrabFocus();
     }
 
     internal static void ShowSteamFriends()

@@ -22,6 +22,10 @@ internal sealed class EasyTierHudEndpoint(int port, string cliPath, string token
     internal string Token { get; } = token;
     internal string Hostname { get; } = hostname;
     internal ulong SteamId { get; } = steamId;
+    // The source catalog, room code and this client's selected links are different sets.
+    internal int EnabledSourceCount { get; init; }
+    internal int ResolvedRelayCount { get; init; }
+    internal int RoomRelayCount { get; init; }
     internal int ConfiguredPeerCount { get; } = configuredPeerCount;
     internal bool LatencyFirst { get; } = latencyFirst;
     internal bool RecoveryGrace { get; } = recoveryGrace;

@@ -10,8 +10,9 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private Font _font = null!;
     private Panel _frame = null!;
     private Control _grid = null!;
-    private static readonly Color GridInk = new("#4b35272e");
+    private static readonly Color GridInk = new("#657f9524");
     private Label _zoom = null!;
+    private readonly Label[] _legend = new Label[3];
     private EasyTierTopologyView? _graph;
     private MouseButton _drag;
     private Vector2 _previous;
@@ -41,6 +42,14 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         toolbar.AddChild(ControlButton("100%", () => ZoomAtCenter(1f / Math.Max(_camera.Zoom, 0.01f))));
         toolbar.AddChild(ControlButton("适应", () => { _camera.Reset(); Present(); }));
         AddChild(toolbar);
+        // Keep labels in their own untransformed row above the camera viewport.
+        var legend = new HBoxContainer { Name = "EasyTierTopologyLegend", MouseFilter = MouseFilterEnum.Ignore };
+        legend.AddThemeConstantOverride("separation", 18);
+        _legend[0] = LegendLabel(EasyTierOverlayStyle.Blue);
+        _legend[1] = LegendLabel(EasyTierOverlayStyle.Violet);
+        _legend[2] = LegendLabel(EasyTierOverlayStyle.Leaf);
+        foreach (var entry in _legend) legend.AddChild(entry);
+        AddChild(legend);
         _frame = new Panel
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -70,6 +79,13 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         _grid.Resized += _grid.QueueRedraw;
     }
 
+    private Label LegendLabel(Color color)
+    {
+        var label = EasyTierNetworkHud.MakeLabel(_font, "", 15, color);
+        label.MouseFilter = MouseFilterEnum.Ignore;
+        return label;
+    }
+
     private void DrawGrid()
     {
         Vector2 size = _grid.Size;
@@ -82,7 +98,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     internal void SetHeight(float height)
     {
         if (_frame is null) return;
-        _frame.CustomMinimumSize = new Vector2(0, Math.Max(64, height - 43));
+        _frame.CustomMinimumSize = new Vector2(0, Math.Max(64, height - 69));
     }
 
     internal void SetGraph(EasyTierTopologyView next)
@@ -94,6 +110,10 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             _graph.QueueFree();
         }
         _graph = next;
+        var counts = next.LegendCounts;
+        _legend[0].Text = $"● 本机 {counts.Local}";
+        _legend[1].Text = $"● 中继 {counts.Relay}";
+        _legend[2].Text = $"● 玩家 {counts.Player}";
         _frame.AddChild(next);
         next.Size = next.CustomMinimumSize;
         UpdateLayout();

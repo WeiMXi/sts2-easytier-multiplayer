@@ -6,10 +6,10 @@ using System.Threading.Channels;
 
 namespace ManagedProof;
 
-// Two standard EasyTier foreign networks, one game UDP socket. On-wire
+// Standard EasyTier foreign networks, one game UDP socket. On-wire
 // sequence and path-health payloads are room-private (protected by EasyTier).
 internal sealed class BondTransport(bool host,int port,string name,string secret,string token,
-    (string Key,RelayDiscovery.Endpoint Endpoint)[] endpoints, Func<int> allowed,Action<string> report,bool latencyFirst)
+    (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] endpoints, Func<int> allowed,Action<string> report,bool latencyFirst)
 {
     private const ushort Game=LoopbackTransport.GamePort, ProbePort=33772, GuestPort=44001;
     private const uint HostIp=LoopbackTransport.HostIp;
@@ -149,7 +149,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     private Path? Select(uint dest,Guest? g)
     {
         if(!latencyFirst || paths.Length<2)return paths.FirstOrDefault(p=>Viable(p,dest,g));
-        Span<long> usable=stackalloc long[4]; usable.Fill(-2);
+        Span<long> usable = paths.Length <= 256 ? stackalloc long[paths.Length] : new long[paths.Length];
+        usable.Fill(-2);
         foreach(var p in paths)
             if(Viable(p,dest,g))usable[p.Index]=(g?.Samples[p.Index]??p.Sample).Rtt;
         int which=(g?.Choice??_guestChoice).Pick(usable,Environment.TickCount64);
@@ -204,18 +205,24 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         internal long LastConfirm=-100000;
         internal bool Valid=>Environment.TickCount64-Interlocked.Read(ref LastConfirm)<=FreshMs;
     }
-    private sealed class Guest(UdpClient socket, bool redundantSend) : IDisposable
+    private sealed class Guest(UdpClient socket, bool redundantSend, int pathCount) : IDisposable
     {
         internal readonly UdpClient Socket=socket;
         internal readonly object Gate=new();
         internal readonly bool Redundant=redundantSend;
-        internal readonly long[] Challenges=new long[4], Previous=new long[4];
-        internal readonly long[] Confirm=[-100000,-100000,-100000,-100000], Issue=[-100000,-100000,-100000,-100000], LastEcho=new long[4];
+        internal readonly long[] Challenges=new long[pathCount], Previous=new long[pathCount];
+        internal readonly long[] Confirm=Unconfirmed(pathCount), Issue=Unconfirmed(pathCount), LastEcho=new long[pathCount];
+        private static long[] Unconfirmed(int count)
+        {
+            var values = new long[count];
+            Array.Fill(values, -100000L);
+            return values;
+        }
         internal readonly SequenceWindow Seen=new();
         internal long TxSequence;
         internal readonly LaneChoice Choice=new();
-        internal readonly PathSample[] Samples=[new(),new(),new(),new()];
-        internal readonly long[] RttAck=new long[4];
+        internal readonly PathSample[] Samples=Enumerable.Range(0,pathCount).Select(_=>new PathSample()).ToArray();
+        internal readonly long[] RttAck=new long[pathCount];
         internal bool Valid(int index)=>Environment.TickCount64-Interlocked.Read(ref Confirm[index])<=FreshMs;
         public void Dispose()=>Socket.Dispose();
     }
@@ -272,8 +279,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         _labGuestSocket=udp;
 #endif
         var identity=new Peer.PeerIdentity(host?HostIp:0);
-        paths=endpoints.Select((e,i)=>new Path(i,e.Key[0]-'0' ,e.Endpoint,
-            new Peer(name+"-b"+e.Key[2..],secret,identity,token,report))).ToArray();
+        paths=endpoints.Select((e,i)=>new Path(i,e.Lane,e.Endpoint,
+            new Peer(name+"-b"+e.Key,secret,identity,token,report))).ToArray();
         var loops=new ConcurrentBag<Task>();
         void Start(Task t)=>loops.Add(t);
         foreach(var path in paths)
@@ -428,7 +435,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                     if(guests.Count>=184) return;
                     var outgoing=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
                     outgoing.Connect(IPAddress.Loopback,port);
-                    guests[source]=g=new Guest(outgoing,data[0]==2);
+                    guests[source]=g=new Guest(outgoing,data[0]==2,paths.Length);
                     start(ReceiveHost(g,source,ct));
                 }
             }

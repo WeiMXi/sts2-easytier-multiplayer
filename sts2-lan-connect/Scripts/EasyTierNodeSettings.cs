@@ -59,7 +59,7 @@ internal static class EasyTierNodeSettings
             Name = "NodeSettingsPanel",
             Theme = EasyTierOverlayStyle.Controls
         };
-        panel.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Panel(12));
+        panel.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.StonePanel(12));
         overlay.AddChild(panel);
         var shell = new VBoxContainer();
         shell.AddThemeConstantOverride("separation", 8);
@@ -81,7 +81,8 @@ internal static class EasyTierNodeSettings
         root.AddChild(new Label
         {
             Text = (forRemotePlay ? "远程联机尚未启用节点。请选择并保存后，再重试创建或加入。\n" : "")
-                + $"跨网联机默认使用 {EasyTierPeerCatalog.Defaults.Length} 个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
+                + $"跨网联机默认启用 {EasyTierPeerCatalog.Defaults.Length} 个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
+                + "新房会尝试连接启用项解析出的各个中继，已连数量以网络面板为准。\n"
                 + "可手动勾选或添加信任的节点。自建时请确保全队至少启用一个共同可达的节点。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
@@ -93,12 +94,6 @@ internal static class EasyTierNodeSettings
             TooltipText = "默认用主路，备路可接替。开启后比较认证的玩家到房主往返时间，不保证降低丢包。\n仅在下次新开或加入 EasyTier 房间生效，当前对局和复用原连接的快速 SL 不换路由策略。"
         };
         root.AddChild(latencyFirst);
-        var widerPool=new CheckBox {
-            Text="最多四条中继（房主设置，默认关闭）",
-            TooltipText="默认最多两条。开启后可以从最多四个已启用节点中选路；客机仍只需能用其中一条。双发最多使用两路。",
-            ButtonPressed=selection.ExpandedRelayPool
-        };
-        root.AddChild(widerPool);
         var recoveryGrace = new CheckBox
         {
             Text = "对局短时断流时多等一会（默认开启）",
@@ -567,7 +562,7 @@ internal static class EasyTierNodeSettings
                 }
                 vaultPassword.Text = "";
                 confirmPassword.Text = "";
-                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed, recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, widerPool.ButtonPressed, direct.ButtonPressed));
+                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), latencyFirst.ButtonPressed, recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, direct.ButtonPressed));
                 if (!rememberRooms.ButtonPressed) EasyTierRememberedRooms.ChangePersistence(false);
                 layer.QueueFree();
             }
