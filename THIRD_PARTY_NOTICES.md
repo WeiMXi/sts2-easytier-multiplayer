@@ -6,3 +6,11 @@
   - Windows x64 core: no-TUN build of v2.6.4. The Release asset `EasyTier-2.6.4-sts2-no-tun-source.tar.gz` is the actual modified source tree, with its patch, Rust lockfile, MinGW/protoc build recipe and the modified vendored pnet_datalink crate’s dual MIT/Apache notices. The release ZIP contains the EasyTier notice; its unchanged Windows core uses this [corresponding source archive](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/download/v0.1.34/EasyTier-2.6.4-sts2-no-tun-source.tar.gz). Users may replace the independent EasyTier executable with a compatible build without rebuilding the Mod.
 
 - **EasyTier app icon:** unchanged [128×128 PNG from the EasyTier v2.6.4 GUI source](https://github.com/EasyTier/EasyTier/blob/v2.6.4/easytier-gui/src-tauri/icons/128x128.png), in the upstream LGPL-3.0 distribution linked above. Used only to identify the EasyTier transport, not to imply affiliation or endorsement.
+
+
+## EasyTier remote-room card illustration
+
+`easytier-spire-art.webp` is a new generated illustration for this mod's
+remote host/resume tile. The visual motif references the upstream EasyTier
+app icon described above. The illustration is not an official game or EasyTier
+asset, and no game texture or screenshot is redistributed with it.

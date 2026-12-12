@@ -35,7 +35,7 @@ internal static class EasyTierOverlayStyle
 
     private const string GameArt = "res://images/packed/common_ui/";
     private const string GameSprites = "res://images/atlases/ui_atlas.sprites/";
-    private static Texture2D? _stone, _banner;
+    private static Texture2D? _stone, _banner, _cancelBanner;
     private static bool _triedArt;
     private static void LoadArt()
     {
@@ -120,6 +120,18 @@ internal static class EasyTierOverlayStyle
         LoadArt();
         return _banner is null ? Box(fallback, border, 4, 6)
             : Slice(_banner, 15, 8, 9, 7, tint);
+    }
+
+    internal static void StylePopupCancel(Button button)
+    {
+        // Lazily use the original red cancel art only for this picker, without
+        // changing the normal button visuals shared by the HUD and settings.
+        _cancelBanner ??= Rasterize("popup_cancel_button", 0.50f, stone: false);
+        if (_cancelBanner is null) return;
+        button.AddThemeStyleboxOverride("normal", Slice(_cancelBanner, 15, 8, 9, 7, new Color("#b8adad")));
+        button.AddThemeStyleboxOverride("hover", Slice(_cancelBanner, 15, 8, 9, 7, Colors.White));
+        button.AddThemeStyleboxOverride("pressed", Slice(_cancelBanner, 15, 8, 9, 7, new Color("#d3bbac")));
+        button.AddThemeStyleboxOverride("hover_pressed", button.GetThemeStylebox("pressed"));
     }
 
     internal static HSeparator Divider()

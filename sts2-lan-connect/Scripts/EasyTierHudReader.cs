@@ -44,9 +44,9 @@ internal sealed record EasyTierHudPeer(
     internal string Received => Traffic(RxPackets, RxBytes);
     internal string Sent => Traffic(TxPackets, TxBytes);
     private static string Traffic(ulong? packets, ulong? bytes) =>
-        $"{(packets.HasValue ? packets.Value.ToString("N0", CultureInfo.InvariantCulture) : "—")} 包 / {Size(bytes)}";
+        $"{(packets.HasValue ? packets.Value.ToString("N0", CultureInfo.InvariantCulture) : "—")} 包 / {FormatBytes(bytes)}";
     private static readonly string[] SizeUnits = ["B", "KiB", "MiB", "GiB", "TiB"];
-    private static string Size(ulong? bytes)
+    internal static string FormatBytes(ulong? bytes)
     {
         if (!bytes.HasValue) return "—";
         double value = bytes.Value;

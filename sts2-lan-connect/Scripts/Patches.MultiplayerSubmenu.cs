@@ -20,6 +20,9 @@ internal static class MultiplayerSubmenuPatches
 {
     private const int DuplicateWithoutSignals = 14;
     private const string HookedMetaKey = "sts2_lan_connect_multiplayer_hooks";
+    private const string RemoteArtworkPath = "res://assets/sts2_lan_connect/easytier-spire-art.webp";
+    private static Texture2D? _remoteArtwork;
+    private static bool _checkedRemoteArtwork;
     private static readonly FieldInfo? LoadingOverlayField = typeof(NMultiplayerSubmenu).GetField("_loadingOverlay", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? HostButtonField = typeof(NMultiplayerSubmenu).GetField("_hostButton", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? LoadButtonField = typeof(NMultiplayerSubmenu).GetField("_loadButton", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -229,6 +232,33 @@ internal static class MultiplayerSubmenuPatches
         }
         remote.Visible = active || hostButton.Visible || continuing;
         remote.SetEnabled(CanUseRemoteSlot(active, continuing, hostButton.IsEnabled));
+        ApplyRemoteArtwork(remote);
+    }
+
+    internal static void ApplyRemoteArtwork(NSubmenuButton remote)
+    {
+        // Leave native frame, tint, animation, lock icon and layout untouched.
+        if (remote.GetNodeOrNull<TextureRect>("SubmenuPortrait") is not { } portrait) return;
+        if (!_checkedRemoteArtwork)
+        {
+            _checkedRemoteArtwork = true;
+            try
+            {
+                // build_pck packs raw assets, so decode directly from the mounted Mod PCK.
+                if (Godot.FileAccess.FileExists(RemoteArtworkPath))
+                {
+                    using var pixels = new Image();
+                    if (pixels.LoadWebpFromBuffer(Godot.FileAccess.GetFileAsBytes(RemoteArtworkPath)) == Error.Ok)
+                        _remoteArtwork = ImageTexture.CreateFromImage(pixels);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"sts2_lan_connect remote menu artwork unavailable: {ex.GetType().Name}");
+            }
+        }
+        if (_remoteArtwork is not null && !ReferenceEquals(portrait.Texture, _remoteArtwork))
+            portrait.Texture = _remoteArtwork;
     }
 
     private static void ChooseRemoteResume(NMultiplayerSubmenu submenu)
@@ -264,30 +294,11 @@ internal static class MultiplayerSubmenuPatches
 
     private static void ChooseRemoteMode(NMultiplayerSubmenu submenu)
     {
-        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(submenu)) return;
-        bool unlocked = LanConnectHostFlow.DreadUnlocked();
-        var dialog = new AcceptDialog
+        EasyTierRoomModePicker.Open(submenu, LanConnectHostFlow.DreadUnlocked(), mode =>
         {
-            Title = "创建远程房间",
-            DialogText = unlocked ? "选择 EasyTier 房间的游戏模式。" : "恐惧模式尚未在当前存档解锁。",
-            DialogAutowrap = true,
-            OkButtonText = "取消"
-        };
-        void Create(GameMode mode)
-        {
-            dialog.QueueFree();
             if (GodotObject.IsInstanceValid(submenu) && submenu.IsVisibleInTree() && !EasyTierSession.IsRunning)
                 OnLanCreatePressed(submenu, remote: true, mode: mode);
-        }
-        dialog.AddButton("标准房间", true, "normal").Pressed += () => Create(GameMode.Standard);
-        var dread = dialog.AddButton("恐惧房间", false, "dread");
-        dread.Disabled = !unlocked;
-        dread.Pressed += () => Create(GameMode.Dread);
-        dialog.Confirmed += dialog.QueueFree;
-        dialog.CloseRequested += dialog.QueueFree;
-        tree.Root.AddChild(dialog);
-        EasyTierOverlayFont.Apply(dialog);
-        dialog.PopupCentered(new Vector2I(430, 0));
+        });
     }
 
     private static void OnLanCreatePressed(NMultiplayerSubmenu submenu, bool remote = false,

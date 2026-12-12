@@ -439,6 +439,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         await Wait(()=>lobby.Players.Count==2 && Seen("joined"),"native guest lobby join",26000);
         Check(h.ConnectedPeers.Any(x=>x.peerId==GuestId),"host roster includes original 64-bit guest ID");
         await CheckHud();
+        if (Env("FIX_CHARACTER_ASSIGNMENT")=="1") await CheckCharacterHost(lobby);
         if (Env("FIX_OBSERVER")=="1")
             await Wait(()=>Seen("observer-ready")&&lobby.Players.Count==3,"third native seat monitoring messages");
         if (Env("FIX_BOND")=="managed-direct") await CheckManagedDirect(h,true,GuestId);
@@ -551,6 +552,60 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Signal("guest-done-"+GuestIndex);
     }
 
+    private IDisposable CharacterAssignment(StartRunLobby lobby, Func<byte> options, Func<byte,bool> apply)
+    {
+        var t=_session.Assembly.GetType("Sts2LanConnect.Scripts.LanLobbyCharacterAssignmentSession",true)!;
+        return (IDisposable)Activator.CreateInstance(t,F,null,[lobby,(Func<bool>)(()=>true),options,apply],null)!;
+    }
+
+    private async Task CheckCharacterHost(StartRunLobby lobby)
+    {
+        using var assignment=CharacterAssignment(lobby,()=>0,_=>throw new Exception("host accepted guest assignment"));
+        byte Options(ulong player)=>(byte)assignment.GetType().GetMethod("GetOptions",F)!.Invoke(assignment,[player,System.Environment.TickCount64])!;
+        bool Request(ulong player,byte choice)=>(bool)assignment.GetType().GetMethod("Request",F)!.Invoke(assignment,[player,choice,System.Environment.TickCount64])!;
+        string Status()=>(string)Get(assignment,"Status")!;
+        await Wait(()=>Options(GuestId)==3,"host receives guest's two valid native character choices");
+        Check(Options(1)==0 && !Request(1,2) && !Request(GuestId,4) && !Request(GuestId,3),
+            "host cannot target self, a locked class or a multi-class request");
+        Signal("assignment-host-ready");
+        Check(Request(GuestId,2),"host sent one authentic targeted assignment");
+        await Wait(()=>Status()=="已分配角色。" && lobby.Players.Single(p=>p.id==GuestId).character is Silent,
+            "native character broadcast updated the authenticated guest seat on host");
+        Check(lobby.Players.Single(p=>p.id==1).character is not Silent &&
+            !lobby.Players.Single(p=>p.id==GuestId).isReady,"host character and guest readiness untouched");
+        await Wait(()=>Seen("assignment-guest-ready-race"),"guest entered ready locally before host learned");
+        Check(Request(GuestId,1),"host could not yet see guest's in-flight ready change");
+        await Wait(()=>Status()=="队友不可更换角色。","guest rejects assignment once locally ready");
+        Check(lobby.Players.Single(p=>p.id==GuestId).character is Silent,"rejected assignment did not replace character");
+        Signal("assignment-host-done");
+    }
+
+    private async Task CheckCharacterGuest(Assembly mod,JoinResult result)
+    {
+        var message=Find<MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby.ClientLobbyJoinResponseMessage>(result);
+        Check(message.HasValue,"assignment guest received ordinary native lobby response");
+        var lobby=new StartRunLobby(GameMode.Standard,false,_client!,this,6);
+        lobby.InitializeFromMessage(message!.Value);
+        int applyCount=0;
+        using var assignment=CharacterAssignment(lobby,()=>3,choice=>{
+            applyCount++;
+            lobby.SetLocalCharacter(choice==2?ModelDb.Character<Silent>():ModelDb.Character<Ironclad>());
+            return true;
+        });
+        assignment.GetType().GetMethod("Tick",F)!.Invoke(assignment,[System.Environment.TickCount64]);
+        await Wait(()=>Seen("assignment-host-ready") && lobby.LocalPlayer.character is Silent,
+            "guest received host-only request and selected through native owning seat");
+        await Task.Delay(800);
+        int index=lobby.Players.FindIndex(p=>p.id==_client!.NetId);
+        var seat=lobby.Players[index];
+        seat.isReady=true;
+        lobby.Players[index]=seat; // network delivery race: host has not seen this ready state yet.
+        Signal("assignment-guest-ready-race");
+        await Wait(()=>Seen("assignment-host-done"),"host observed guest's ready-race rejection");
+        Check(applyCount==1 && lobby.LocalPlayer.character is Silent && lobby.LocalPlayer.isReady,
+            "assignment invoked native own-seat selection only once and never cleared readiness");
+    }
+
     private T? Find<T>(object x) where T:struct
     {
         foreach(var field in x.GetType().GetFields(F)) if (field.GetValue(x) is T value)return value;
@@ -575,6 +630,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         GD.Print("JOIN_RESULT ", result);
         await CheckHud();
         Signal("joined");
+        if (Env("FIX_CHARACTER_ASSIGNMENT")=="1") await CheckCharacterGuest(mod, result);
         if (Env("FIX_BOND")=="managed-direct") await CheckManagedDirect(_client,false,1);
         else if (Env("FIX_BOND")=="direct") await CheckDirect(_client,false,1);
         else if (Env("FIX_BOND") is not null) await CheckBond(_client,false,1);
