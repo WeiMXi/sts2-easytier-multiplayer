@@ -488,7 +488,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         }
 #endif
         var choice = g?.Choice ?? _guestChoice;
-        var (primary, backup) = choice.Routes;
+        var (primary, backup, reserve) = choice.Plan;
         var policy = g?.Policy ?? localPolicy;
         int used = FirstAvailable(dest, from, to, frame, g, primary, backup);
         if (used < 0) return;
@@ -518,16 +518,21 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         bool doubled = alternate >= 0 && alternate != used && Extra(item,alternate);
         if (!doubled && policy != PacketPolicy.DualPath && !early.Writer.TryWrite(item))
             Interlocked.Increment(ref suppressed);
+        // Never count a fallback copy on the same lane as a third path.
+        int third = reserve >= 0 && reserve != used && reserve != alternate &&
+            (reserve==paths.Length ? IsDirectReady(dest) : Viable(paths[reserve],dest,g))
+            && !Busy(reserve,dest) ? reserve : -1;
         if (policy == PacketPolicy.Extreme &&
             (pacing.Encoder ??= new PacketRepair.Encoder()).Push(frame,now) is { } parity)
         {
             // A full-size direct frame leaves no space for two length bytes.
             // Keep the MTU and use a verified relay for parity when available.
-            int lane = used == paths.Length && parity.Length > 1212 ? alternate : used;
+            int lane = third>=0 && (third!=paths.Length || parity.Length<=1212) ? third :
+                used == paths.Length && parity.Length > 1212 ? alternate : used;
             if (lane < 0 || !late.Writer.TryWrite(item with { Frame=parity, Lane=lane }))
                 Interlocked.Increment(ref suppressed);
         }
-        if (copies >= 3 && !late.Writer.TryWrite(item)) Interlocked.Increment(ref suppressed);
+        if (copies >= 3 && !late.Writer.TryWrite(third>=0 ? item with { Lane=third } : item)) Interlocked.Increment(ref suppressed);
     }
 
     private int FirstAvailable(uint dest, ushort from, ushort to, byte[] frame, Guest? g, int primary, int backup)

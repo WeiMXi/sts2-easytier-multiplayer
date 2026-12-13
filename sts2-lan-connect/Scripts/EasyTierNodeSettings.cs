@@ -141,7 +141,7 @@ internal static partial class EasyTierNodeSettings
         packets.AddItem("节省流量 · 单发", (int)PacketPolicy.Single);
         packets.AddItem("仅主备双发 · 旧版", (int)PacketPolicy.DualPath);
         packets.AddItem("智能加速 · 1 至 3 份", (int)PacketPolicy.Smart);
-        packets.AddItem("稳定优先 · 最多两份", (int)PacketPolicy.Stable);
+        packets.AddItem("高可用 · 主备双发", (int)PacketPolicy.Stable);
         packets.AddItem("极端弱网 · 双发 + 实验性纠错", (int)PacketPolicy.Extreme);
         packets.Select(packets.GetItemIndex((int)selection.EffectivePackets));
         PacketPolicy Policy() => (PacketPolicy)packets.GetSelectedId();
