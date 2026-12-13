@@ -223,7 +223,7 @@ try:
  if os.environ.get("FIX_OBSERVER")=="1":
   assert bond=="direct" and not many
   peers.append(start("observer",cmd,index=1))
- end=time.monotonic()+(200 if many else 100)
+ end=time.monotonic()+(200 + int(os.environ.get("FIX_SOAK","0"))*1.3 if many else 100)
  injected=False
  while time.monotonic()<end:
   if any(p.poll() not in (None,0) for p in [h,*peers]): break

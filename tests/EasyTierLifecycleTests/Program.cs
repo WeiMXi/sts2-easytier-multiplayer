@@ -418,9 +418,11 @@ Check(Level(0,0)==1 && Level(.08,1000)==2 && Level(.21,2000)==3 &&
     Level(0,3000)==3 && Level(0,5100)==1, "smart packet recovery holds then backs off");
 Check(Level(.25,6000,true)==1 && Level(.25,7000,false,900)==1 && Level(.6,8000)==1,
     "busy or severely degraded paths suppress extra copies");
-var budget24 = new ExtraBudget(4096);
-Check(budget24.Spend(1024,0) && !budget24.Spend(1,0) && budget24.Spend(512,125)
-    && !budget24.Spend(513,250), "extra traffic obeys byte budget and burst cap");
+var limit26 = new ExtraLimiter();
+var share26 = new ExtraLimiter.Share();
+Check(limit26.Reserve(share26,1400,true,0) && !limit26.Reserve(share26,500,true,0) &&
+    limit26.Reserve(share26,500,true,100), "count encapsulation when limiting relay extras");
+Check(limit26.Reserve(share26,1400,false,100), "relay byte cap does not consume direct budget");
 
 var encoder25 = new PacketRepair.Encoder();
 byte[] odd25 = BondTransport.Frame([1, 0, 255], 1);

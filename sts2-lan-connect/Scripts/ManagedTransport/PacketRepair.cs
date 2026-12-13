@@ -22,7 +22,15 @@ internal static class PacketRepair
     {
         private byte[]? first;
         private long started;
+        internal void Expire(long now)
+        {
+            lock(this) if (now-started>250) first=null;
+        }
         internal byte[]? Push(byte[] frame,long now)
+        {
+            lock(this) return Encode(frame,now);
+        }
+        private byte[]? Encode(byte[] frame,long now)
         {
             ulong n = Number(frame);
             if ((n & 1) != 0)
@@ -44,7 +52,14 @@ internal static class PacketRepair
 
     internal sealed class Decoder
     {
-        private readonly (ulong End,long At,byte[]? Data)[] pairs = new (ulong,long,byte[]?)[32];
+        private readonly (ulong End,long At,byte[]? Data)[] pairs = new (ulong,long,byte[]?)[65];
+        // The 128-sequence replay window can straddle 65 pairs. A 32-pair
+        // ring let newer traffic evict a still recoverable reordered frame.
+        internal void Expire(long now)
+        {
+            foreach (ref var slot in pairs.AsSpan())
+                if (slot.Data!=null && now-slot.At>1200) slot.Data=null;
+        }
         // Called under the same lock as sequence admission. A completed pair has
         // a tombstone so delayed parity cannot start another reconstruction.
         internal byte[]? Push(byte[] frame,long now)
@@ -54,7 +69,7 @@ internal static class PacketRepair
             if (n==0 || n==ulong.MaxValue || parity && ((n & 1)!=0 || frame.Length is <15 or >1414))
                 return null;
             ulong end = n+(n&1);
-            ref var slot = ref pairs[(int)((end>>1)&31)];
+            ref var slot = ref pairs[(int)((end>>1)%(ulong)pairs.Length)];
             if (end < slot.End) return null;
             if (end != slot.End)
             {
@@ -80,6 +95,10 @@ internal static class PacketRepair
     {
         private readonly BondTransport.SequenceWindow seen = new();
         private Decoder? decoder;
+        internal void Expire(long now)
+        {
+            lock(this) decoder?.Expire(now);
+        }
         internal (byte[]? Original,byte[]? Repaired,bool Duplicate) Admit(byte[] frame,bool fec,long now)
         {
             if (frame.Length is <13 or >1414) return default;
