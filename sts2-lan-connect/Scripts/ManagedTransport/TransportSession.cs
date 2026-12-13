@@ -3,7 +3,7 @@ using ManagedProof;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, ushort port, (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] links,bool bond,bool redundant,RoutingMode mode,Action<string> linkEvent,bool directEnabled = true)
+internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, ushort port, (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] links,bool bond,bool redundant,RoutingMode mode,Action<string> linkEvent,bool directEnabled = true, PacketPolicy? packets = null)
 {
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -57,7 +57,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             if(bond)
             {
                 Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,mode);
-                var work=Bond.Run(redundant,_lifetime.Token);
+                var work=Bond.Run(redundant,_lifetime.Token,packets);
                 if(await Task.WhenAny(Bond.Ready,work)==work) {await work;return;}
                 _ready.TrySetResult();
                 await work;

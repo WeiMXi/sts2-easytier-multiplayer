@@ -488,10 +488,11 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             ControlButton("ToggleAdvanced").ButtonPressed = true;
             Check(advanced.Visible, "advanced network options expand");
             ControlButton("direct").ButtonPressed = false;
-            ControlButton("redundant").ButtonPressed = true;
+            var packets=(OptionButton)ControlButton("PacketPolicy");
+            packets.Select(packets.GetItemIndex(5));
             ControlButton("recoveryGrace").ButtonPressed = false;
             ControlButton("RestoreDefaults").EmitSignal(Button.SignalName.Pressed);
-            Check(!ControlButton("direct").ButtonPressed && !ControlButton("redundant").ButtonPressed &&
+            Check(!ControlButton("direct").ButtonPressed && packets.GetSelectedId()==1 &&
                 ControlButton("recoveryGrace").ButtonPressed, "reset preserves P2P opt-out and restores recovery");
             ControlButton("CancelNodes").EmitSignal(Button.SignalName.Pressed);
             await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
@@ -1136,7 +1137,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             File.WriteAllText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
                 Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,DirectEnabled=Env("FIX_ADDRESS")!="1",
                 Mode=Env("FIX_BOND")=="managed-direct" && Env("FIX_ONE_NODE")!="1" && Env("FIX_MAPPING")!="slow-direct" ? "PreferDirect" : (string?)null,
-                LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",StoreRoomCodes=Env("FIX_COLD")=="1"
+                LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",Packets=string.IsNullOrEmpty(Env("FIX_PACKETS")) ? null : Env("FIX_PACKETS"),StoreRoomCodes=Env("FIX_COLD")=="1"
             }));
             if (Env("FIX_CONSENT")=="guest" && Env("FIX_ROLE")=="host")
             {

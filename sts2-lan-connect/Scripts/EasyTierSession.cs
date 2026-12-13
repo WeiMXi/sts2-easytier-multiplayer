@@ -500,7 +500,7 @@ internal static class EasyTierSession
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
                 else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.reopened");
-            },selection.DirectEnabled);
+            },selection.DirectEnabled,selection.EffectivePackets);
             Task starting;
             lock (Gate)
             {
