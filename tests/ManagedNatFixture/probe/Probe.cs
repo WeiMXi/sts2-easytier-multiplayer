@@ -620,9 +620,14 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         }
         var loaded=new LoadRunLobby(h,this,run);
         loaded.AddLocalHostPlayer();
+        var report = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierSteamInvites")!.GetMethod("SeatReport",F)!;
+        string Seats(Func<ulong,bool>? bound) => (string)report.Invoke(null,[loaded,bound])!;
+        Check(Seats(_=>false).Contains("可申请接手") && Seats(_=>true).Contains("等待原好友")
+            && Seats(null).Contains("状态未知"), "seat report distinguishes available, reserved and unknown");
         Signal("resume");
         await Wait(()=>Seen("resumed") && loaded.PlayerCount==2,"load-lobby roster received");
         Check(loaded.PlayerIds.Order().SequenceEqual(new ulong[]{1,GuestId}),"loaded native lobby preserves checkpoint IDs");
+        Check(!Seats(_=>false).Contains("可申请接手"), "returning seat is no longer offered");
         Signal("done");
         await Wait(()=>Seen("guest-done"),"guest teardown");
         Static("DisconnectAndStop",new object?[]{fresh});

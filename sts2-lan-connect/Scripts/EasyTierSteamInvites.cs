@@ -22,7 +22,7 @@ using Steamworks;
 
 namespace Sts2LanConnect.Scripts;
 
-internal static class EasyTierSteamInvites
+internal static partial class EasyTierSteamInvites
 {
     private const long InviteTtl = 10 * 60_000;
     private const long HandshakeTtl = 30_000;
@@ -153,6 +153,8 @@ internal static class EasyTierSteamInvites
     {
         ClearHost();
         _resumeHost = (room, screen, host);
+        try { AttachSeatPanel(screen, host); }
+        catch (Exception ex) { Log.Warn($"Resume panel unavailable: {ex.GetType().Name}"); }
     }
 
     private static void UpdateResumePresence(long now)
@@ -249,8 +251,17 @@ internal static class EasyTierSteamInvites
             if (ResumeReplies.TryGetValue(sender, out var prior) && now < prior.Request.Expires)
             {
                 if (prior.Request.Nonce == nonce && prior.Request.NetId == netId)
+                {
                     ReplyResume(prior.Request, prior.Seat, now);
-                return;
+                    return;
+                }
+                // A new request is never granted from an old reply.
+                if (prior.Seat == 0)
+                {
+                    Send(sender, EasyTierResumeDiscovery.Deny + nonce + " no");
+                    return;
+                }
+                ResumeReplies.Remove(sender);
             }
             available = lobby.Run.Players.Select(p => p.NetId).Where(id => HasOpenSeat(lobby, id) &&
                 !seats.IsAssigned(scope, id)).ToArray();
@@ -266,7 +277,12 @@ internal static class EasyTierSteamInvites
             Send(sender, EasyTierResumeDiscovery.Deny + nonce + " seat");
             return;
         }
-        if (_pendingResume is not null || ResumeReplies.Count >= 32 || Engine.GetMainLoop() is not SceneTree tree)
+        if ((_pendingResume is { } pending && (pending.Sender != sender || pending.Nonce != nonce)) || ResumeReplies.Count >= 32)
+        {
+            Send(sender, EasyTierResumeDiscovery.Deny + nonce + " busy");
+            return;
+        }
+        if (_pendingResume is not null || Engine.GetMainLoop() is not SceneTree tree)
             return;
 
         _pendingResume = request;
@@ -274,28 +290,28 @@ internal static class EasyTierSteamInvites
         var dialog = new ConfirmationDialog
         {
             Title = "绑定原存档席位",
-            DialogText = $"Steam 好友「{(name.Length == 0 ? "未知昵称" : name)}」请求续局。请与原队友核对，选择他原来使用的席位。绑定后，同一 Steam 账号换电脑也能使用此席位。",
+            DialogText = $"Steam 好友「{(name.Length == 0 ? "未知昵称" : name)}」请求续局。请核对好友身份。可认回原角色，也可接手尚未绑定的空位，保留该角色与进度。绑定后只认此 Steam 账号，换电脑仍可认回。",
             DialogAutowrap = true, OkButtonText = "确认绑定并允许", CancelButtonText = "拒绝"
         };
         var selection = new OptionButton { CustomMinimumSize = new Vector2(400, 38) };
-        selection.AddItem("请选择这位队友原来的席位");
+        selection.AddItem("请选择允许认回或接手的空位");
         for (int i = 0; i < available.Length; i++)
         {
             ulong id = available[i];
             var player = lobby.Run.Players.First(p => p.NetId == id);
             int originalOrder = lobby.Run.Players.FindIndex(p => p.NetId == id) + 1;
-            string character = player.CharacterId?.Entry switch
-            {
-                "IRONCLAD" => "铁甲战士", "SILENT" => "静默猎手", "REGENT" => "储君",
-                "NECROBINDER" => "亡灵契约师", "DEFECT" => "故障机器人", "FOOL" => "愚者", var other => other ?? "角色未知"
-            };
+            string character = CharacterName(player.CharacterId?.Entry);
             selection.AddItem($"原存档第 {originalOrder} 位 · {character} · HP {player.CurrentHp}/{player.MaxHp}"
                 + (id == netId ? "（与对方原配置吻合）" : ""));
         }
         selection.Select(0);
         var ok = dialog.GetOkButton();
         ok.Disabled = true;
-        selection.ItemSelected += index => ok.Disabled = index <= 0;
+        selection.ItemSelected += index =>
+        {
+            ok.Disabled = index <= 0;
+            ok.Text = index <= 0 ? "确认绑定并允许" : "确认绑定 · " + selection.GetItemText((int)index).Split(" · ")[0];
+        };
         dialog.AddChild(selection);
         _resumeDialog = dialog;
         void Finish(bool approve)
@@ -952,10 +968,12 @@ internal static class EasyTierSteamInvites
                 || SteamFriends.GetFriendRichPresence(friend, EasyTierResumeLobby.PresenceKey) != guest.DiscoveryMarker)
                 return;
             string deny = EasyTierResumeDiscovery.Deny + guest.Ticket + " ";
-            if (message == deny + "no" || message == deny + "seat" || message == deny + "store")
+            if (message == deny + "busy" || message == deny + "no" || message == deny + "seat" || message == deny + "store")
             {
                 _guest = null;
-                LanConnectPopupUtil.ShowInfo(message.EndsWith(" seat", StringComparison.Ordinal)
+                LanConnectPopupUtil.ShowInfo(message == deny + "busy"
+                    ? "房主正在核对另一份席位请求，请稍后从好友列表重试。"
+                    : message.EndsWith(" seat", StringComparison.Ordinal)
                     ? "此存档没有空出的可用席位，或你的原席位仍在线。"
                     : message.EndsWith(" store", StringComparison.Ordinal) ? "房主无法读取或保存本机的席位绑定，原存档未修改。"
                     : "房主未允许这个续局请求。");

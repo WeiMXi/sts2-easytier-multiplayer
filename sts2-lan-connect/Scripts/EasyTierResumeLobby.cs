@@ -244,6 +244,17 @@ internal static class EasyTierResumeLobby
         }
     }
 
+    internal static string ReadyProgress(long now)
+    {
+        if (_autoHost is not { } pending || !GodotObject.IsInstanceValid(pending.Screen)
+            || GetLobby(pending.Screen) is not { } lobby || !ReferenceEquals(lobby.NetService, pending.Host))
+            return "等待队友准备，超时后可手动准备。";
+        int total = lobby.Run.Players.Count;
+        int joined = lobby.Players.Count;
+        int ready = lobby.Players.Count(p => lobby.IsPlayerReady(p.id));
+        return $"归队 {joined}/{total} · 准备 {ready}/{total} · 自动等待 {Math.Max(0, (pending.Expires-now+999)/1000)} 秒";
+    }
+
     private static void SetReady(LoadRunLobby lobby)
     {
         if (!lobby.IsPlayerReady(lobby.NetService.NetId)) lobby.SetReady(true);
