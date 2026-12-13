@@ -177,11 +177,14 @@ static void Run(Assembly mod, string[] paths)
             .GetMethod("StartLoad", BindingFlags.Instance | BindingFlags.NonPublic) is not null,
         "native load guard has the actual v0.114.0 load target and save-manager field");
 
-    typeof(ModelDb).GetMethod("Init", s, new[] { typeof(Type[]) })!.Invoke(null, new object[] { new[] { typeof(Ironclad) } });
+    typeof(ModelDb).GetMethod("Init", s, new[] { typeof(Type[]) })!.Invoke(null, new object[] { new[] { typeof(Ironclad), typeof(Fool) } });
     var id = ModelDb.GetId<Ironclad>();
+    var fool = ModelDb.GetId<Fool>();
     var cache = typeof(ModelIdSerializationCache);
     Seed("_categoryNameToNetIdMap", "_netIdToCategoryNameMap", "CategoryIdBitSize", id.Category);
     Seed("_entryNameToNetIdMap", "_netIdToEntryNameMap", "EntryIdBitSize", id.Entry);
+    ((Dictionary<string, int>)cache.GetField("_entryNameToNetIdMap", s)!.GetValue(null)!).Add(fool.Entry, 2);
+    ((List<string>)cache.GetField("_netIdToEntryNameMap", s)!.GetValue(null)!).Add(fool.Entry);
     cache.GetField("_initialized", s)!.SetValue(null, true);
     typeof(ModelDb).GetMethod("InitIds", s)!.Invoke(null, null);
 
@@ -200,7 +203,7 @@ static void Run(Assembly mod, string[] paths)
             ExtraFields = new(), EventsSeen = [],
             Players = ids.Select(peer => new SerializablePlayer
             {
-                NetId = peer, CharacterId = id, CurrentHp = 21, MaxHp = 40,
+                NetId = peer, CharacterId = peer == 1 ? fool : id, CurrentHp = 21, MaxHp = 40,
                 Rng = new() { Rngs = [] }, Odds = new(), RelicGrabBag = new() { RelicIdLists = [] },
                 ExtraFields = new(), UnlockState = new SerializableUnlockState { UnlockedEpochs = [], EncountersSeen = [] }
             }).ToList()
@@ -250,6 +253,7 @@ static void Run(Assembly mod, string[] paths)
         received.Deserialize(reader);
         Check(reader.BitPosition == writer.BitPosition && received.serializableRun?.StartTime == 117 &&
             received.serializableRun.SerializableRng.Seed == "ABC123" &&
+            received.serializableRun.Players[0].CharacterId == fool &&
             received.serializableRun.Players.Select(p => (p.NetId, p.CurrentHp)).SequenceEqual(ids.Select(i => (i, 21))) &&
             received.playersAlreadyConnected!.Select(p => (p.id, p.isReady)).SequenceEqual(ids.Select(i => (i, i == 1))),
             $"{n} players: native resume packet preserves full checkpoint roster, readiness and HP ({writer.BytePosition} bytes)");

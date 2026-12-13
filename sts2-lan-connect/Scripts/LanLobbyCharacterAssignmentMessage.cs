@@ -13,7 +13,7 @@ internal enum LobbyCharacterAssignmentKind : byte
 // native ENet sender and connection, not any payload player identifier.
 internal sealed class LanLobbyCharacterAssignmentMessage : INetMessage
 {
-    internal const byte AllCharacters = 0b00011111;
+    internal const byte AllCharacters = 0b00111111;
     internal LobbyCharacterAssignmentKind Kind;
     internal ulong Recipient;
     internal ulong Nonce;

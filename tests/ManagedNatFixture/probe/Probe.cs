@@ -1,4 +1,5 @@
 using Godot;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
@@ -404,32 +405,69 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Check((long)Get(history,"Up")! > 0 && (long)Get(history,"Down")! > 0 &&
                 ((string[])Get(history,"Events")!).Length >= 2, "per-player payloads and failover recorded with HUD closed");
             var hud = GetTree().Root.GetNode<Node>("Sts2LanConnectRuntimeMonitor/Sts2EasyTierNetworkHud");
-            void Hud(string method, params object[] args) => hud.GetType().GetMethod(method,F)!.Invoke(hud,args);
-            Hud("Toggle");
-            Hud("SetView",1);
-            await Wait(()=>hud.FindChild("PeerHistory",true,false) != null,"player history in real list");
-            var historyPanel = (Control)hud.FindChild("PeerHistory",true,false);
-            historyPanel.GetParent().GetParent().FindChild("EasyTierConnectionDetailsToggle",true,false).EmitSignal(Button.SignalName.Pressed);
-            await Wait(()=>historyPanel.GetChildren().OfType<Label>().Any(x=>x.Text.Contains("累计")),"list renders history");
-            Check(historyPanel.IsVisibleInTree(),"F9 expanded list shows per-player data");
-            Hud("SetView",0);
-            await Wait(()=>hud.GetType().GetField("_graph",F)!.GetValue(hud)!=null,"topology view ready");
-            var graph = (Control)hud.GetType().GetField("_graph",F)!.GetValue(hud)!;
-            var nodes = (Dictionary<uint,Rect2>)graph.GetType().GetField("_nodes",F)!.GetValue(graph)!;
-            var pos = nodes.Values.Select(b=>b.GetCenter()).First(p=>graph.GetType().GetMethod("PlayerAt",F)!.Invoke(graph,[p])!=null);
-            var viewport = graph.GetParent().GetParent();
-            void Click(bool down)
+            var manager = RunManager.Instance;
+            var state = typeof(RunManager).GetProperty("State", F)!;
+            var net = typeof(RunManager).GetProperty("NetService", F)!;
+            var previousState = state.GetValue(manager);
+            var previousService = net.GetValue(manager);
+            var unlocks = new UnlockState([], [], 0, 0);
+            var fool = Player.CreateForNewRun(ModelDb.Character<Fool>(), unlocks, 1UL);
+            var ironclad = Player.CreateForNewRun(ModelDb.Character<Ironclad>(), unlocks, GuestId);
+            var run = RunState.CreateForTest([fool, ironclad]);
+            var portrait = ResourceLoader.Load<Texture2D>("res://images/ui/top_panel/character_icon_fool.png");
+            void F9() => GetViewport().PushInput(new InputEventKey { Keycode = Key.F9, Pressed = true });
+            void Tab(int index) => ((Button[])hud.GetType().GetField("_tabs",F)!.GetValue(hud)!)[index]
+                .EmitSignal(Button.SignalName.Pressed);
+            async Task Portrait(Node view, string label)
             {
-                using var click = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = graph.Position + pos * graph.Scale };
-                viewport.GetType().GetMethod("CanvasInput",F)!.Invoke(viewport,[click]);
+                bool Visible() => view.FindChildren("*", "TextureRect", true, false).OfType<TextureRect>()
+                    .Any(icon => icon.IsVisibleInTree() && icon.Texture == portrait);
+                await Wait(Visible, label + " missing Fool portrait", 4000);
+                Check(Visible(), label + " displays native FOOL texture");
             }
-            Click(true);
-            Click(false);
-            Check(hud.FindChild("PlayerDiagnostics",true,false)!=null,"topology click opens shared diagnostics");
-            Hud("SetView",2);
-            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
-            Check(hud.FindChild("PlayerDiagnostics",true,false)==null,"compact mode removes diagnostics popup");
-            Hud("Toggle");
+            try
+            {
+                state.SetValue(manager, run);
+                net.SetValue(manager, service);
+                var icons = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierHudCharacterIcons")!;
+                var roster = (Dictionary<ulong,string>)icons.GetMethod("Read", F)!.Invoke(null,[service])!;
+                Check(roster[1] == "FOOL" && roster[GuestId] == "IRONCLAD", "real run binds FOOL and IRONCLAD to native player IDs");
+                F9();
+                Tab(1);
+                await Portrait(hud, "F9 list");
+                await Wait(()=>hud.FindChild("PeerHistory",true,false) != null,"player history in real list");
+                var historyPanel = (Control)hud.FindChild("PeerHistory",true,false);
+                historyPanel.GetParent().GetParent().FindChild("EasyTierConnectionDetailsToggle",true,false).EmitSignal(Button.SignalName.Pressed);
+                await Wait(()=>historyPanel.GetChildren().OfType<Label>().Any(x=>x.Text.Contains("累计")),"list renders history");
+                Check(historyPanel.IsVisibleInTree(),"F9 expanded list shows per-player data");
+                Tab(0);
+                await Wait(()=>hud.GetType().GetField("_graph",F)!.GetValue(hud)!=null,"topology view ready");
+                var graph = (Control)hud.GetType().GetField("_graph",F)!.GetValue(hud)!;
+                await Portrait(graph, "F9 topology");
+                var nodes = (Dictionary<uint,Rect2>)graph.GetType().GetField("_nodes",F)!.GetValue(graph)!;
+                var pos = nodes.Values.Select(b=>b.GetCenter()).First(p=>graph.GetType().GetMethod("PlayerAt",F)!.Invoke(graph,[p])!=null);
+                var viewport = graph.GetParent().GetParent();
+                void Click(bool down)
+                {
+                    using var click = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = graph.Position + pos * graph.Scale };
+                    viewport.GetType().GetMethod("CanvasInput",F)!.Invoke(viewport,[click]);
+                }
+                Click(true);
+                Click(false);
+                Check(hud.FindChild("PlayerDiagnostics",true,false)!=null,"topology click opens shared diagnostics");
+                Tab(2);
+                await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+                Check(hud.FindChild("PlayerDiagnostics",true,false)==null,"compact mode removes diagnostics popup");
+                await Portrait(hud.FindChild("EasyTierCompactPlayerCards",true,false), "F9 compact cards");
+                F9();
+                Tab(1);
+                F9();
+            }
+            finally
+            {
+                net.SetValue(manager, previousService);
+                state.SetValue(manager, previousState);
+            }
             var settings = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierNodeSettings")!;
             var panel = new PanelContainer { Size = new Vector2(680, 520) };
             AddChild(panel);
@@ -661,19 +699,19 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         byte Options(ulong player)=>(byte)assignment.GetType().GetMethod("GetOptions",F)!.Invoke(assignment,[player,System.Environment.TickCount64])!;
         bool Request(ulong player,byte choice)=>(bool)assignment.GetType().GetMethod("Request",F)!.Invoke(assignment,[player,choice,System.Environment.TickCount64])!;
         string Status()=>(string)Get(assignment,"Status")!;
-        await Wait(()=>Options(GuestId)==3,"host receives guest's two valid native character choices");
+        await Wait(()=>Options(GuestId)==33,"host receives guest's two valid native character choices");
         Check(Options(1)==0 && !Request(1,2) && !Request(GuestId,4) && !Request(GuestId,3),
             "host cannot target self, a locked class or a multi-class request");
         Signal("assignment-host-ready");
-        Check(Request(GuestId,2),"host sent one authentic targeted assignment");
-        await Wait(()=>Status()=="已分配角色。" && lobby.Players.Single(p=>p.id==GuestId).character is Silent,
+        Check(Request(GuestId,32),"host sent one authentic targeted assignment");
+        await Wait(()=>Status()=="已分配角色。" && lobby.Players.Single(p=>p.id==GuestId).character is Fool,
             "native character broadcast updated the authenticated guest seat on host");
-        Check(lobby.Players.Single(p=>p.id==1).character is not Silent &&
+        Check(lobby.Players.Single(p=>p.id==1).character is not Fool &&
             !lobby.Players.Single(p=>p.id==GuestId).isReady,"host character and guest readiness untouched");
         await Wait(()=>Seen("assignment-guest-ready-race"),"guest entered ready locally before host learned");
         Check(Request(GuestId,1),"host could not yet see guest's in-flight ready change");
         await Wait(()=>Status()=="队友不可更换角色。","guest rejects assignment once locally ready");
-        Check(lobby.Players.Single(p=>p.id==GuestId).character is Silent,"rejected assignment did not replace character");
+        Check(lobby.Players.Single(p=>p.id==GuestId).character is Fool,"rejected assignment did not replace character");
         Signal("assignment-host-done");
     }
 
@@ -684,13 +722,13 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         var lobby=new StartRunLobby(GameMode.Standard,false,_client!,this,6);
         lobby.InitializeFromMessage(message!.Value);
         int applyCount=0;
-        using var assignment=CharacterAssignment(lobby,()=>3,choice=>{
+        using var assignment=CharacterAssignment(lobby,()=>33,choice=>{
             applyCount++;
-            lobby.SetLocalCharacter(choice==2?ModelDb.Character<Silent>():ModelDb.Character<Ironclad>());
+            lobby.SetLocalCharacter(choice==32?ModelDb.Character<Fool>():ModelDb.Character<Ironclad>());
             return true;
         });
         assignment.GetType().GetMethod("Tick",F)!.Invoke(assignment,[System.Environment.TickCount64]);
-        await Wait(()=>Seen("assignment-host-ready") && lobby.LocalPlayer.character is Silent,
+        await Wait(()=>Seen("assignment-host-ready") && lobby.LocalPlayer.character is Fool,
             "guest received host-only request and selected through native owning seat");
         await Task.Delay(800);
         int index=lobby.Players.FindIndex(p=>p.id==_client!.NetId);
@@ -699,7 +737,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         lobby.Players[index]=seat; // network delivery race: host has not seen this ready state yet.
         Signal("assignment-guest-ready-race");
         await Wait(()=>Seen("assignment-host-done"),"host observed guest's ready-race rejection");
-        Check(applyCount==1 && lobby.LocalPlayer.character is Silent && lobby.LocalPlayer.isReady,
+        Check(applyCount==1 && lobby.LocalPlayer.character is Fool && lobby.LocalPlayer.isReady,
             "assignment invoked native own-seat selection only once and never cleared readiness");
     }
 
@@ -872,6 +910,28 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             ModelIdSerializationCache.Init();
             ModelDb.InitIds();
             MessageTypes.Initialize();
+            if (Env("FIX_HEALTH") == "1")
+            {
+                var icons = T("EasyTierHudCharacterIcons").GetMethod("Get", F)!;
+                Texture2D? Icon(string? key) => (Texture2D?)icons.Invoke(null, [key]);
+                Check(ModelDb.Character<Fool>().Id.Entry == "FOOL", "real ModelDb Fool key is FOOL");
+                foreach (CharacterModel model in new CharacterModel[] { ModelDb.Character<Ironclad>(),
+                    ModelDb.Character<Silent>(), ModelDb.Character<Regent>(), ModelDb.Character<Necrobinder>(),
+                    ModelDb.Character<Defect>(), ModelDb.Character<Fool>() })
+                {
+                    var key = model.Id.Entry;
+                    var path = $"res://images/ui/top_panel/character_icon_{key.ToLowerInvariant()}.png";
+                    var native = ResourceLoader.Load<Texture2D>(path);
+                    Check(native is not null && native.GetWidth() > 0 && Icon(key) == native,
+                        $"HUD resolves native portrait for {key}");
+                }
+                var bit = T("LanLobbyCharacterAssignmentSession").GetMethod("CharacterBit", F)!;
+                string[] entries = ["IRONCLAD","SILENT","REGENT","NECROBINDER","DEFECT","FOOL"];
+                Check(entries.Select((key,i) => (byte)bit.Invoke(null,[key])! == 1 << i).All(ok=>ok)
+                    && (byte)bit.Invoke(null,["UNKNOWN_CHARACTER"])! == 0, "six stable assignment bits and unknown fallback");
+                Check(Icon("../FOOL") is null && Icon(null) is null && Icon("UNKNOWN_CHARACTER") is null,
+                    "missing and unknown characters have no borrowed portrait");
+            }
             if(Env("FIX_BOND")=="managed-direct")
             {
                 var stun=mod.GetType("ManagedProof.ManagedStun",true)!;
