@@ -739,10 +739,22 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             await Wait(AllReplied, "all guests reply after rejoin",20000);
             Check(AllReplied(),"bidirectional chat confirmed for every player after rejoin");
         }
-        for (int i=0;i<Capacity-1;i++)
+        if (Env("FIX_BURST")=="1")
+        {
+            Signal("burst");
+            await Wait(()=>h.ConnectedPeers.Count==1 && lobby.Players.Count==2 &&
+                Enumerable.Range(1,Capacity-2).All(i=>Seen("guest-done-"+i)), "simultaneous departure", 45000);
+            SendChat("still-here");
+            await Wait(()=>HasChat("still-playing",GuestId), "remaining player replies");
+            Check(h.ConnectedPeers.Count==1,"only survivor remains and reliable chat works");
+            var guard=_session.Assembly.GetType("Sts2LanConnect.Scripts.LanHostSendGuard");
+            Check(guard!=null && (bool)guard.GetField("Installed",F)!.GetValue(null)!,"send guard installed");
+            Check(true,"inactive sends avoided="+guard!.GetField("Skipped",F)!.GetValue(null));
+        }
+        for (int i=0;i<(Env("FIX_BURST")=="1" ? 1 : Capacity-1);i++)
         {
             Signal("leave-"+i);
-            await Wait(()=>Seen("guest-done-"+i) && h.ConnectedPeers.Count==Capacity-2-i, "release each seat");
+            await Wait(()=>Seen("guest-done-"+i) && h.ConnectedPeers.Count==(Env("FIX_BURST")=="1" ? 0 : Capacity-2-i), "release each seat");
         }
         Static("DisconnectAndStop",lease);
     }
@@ -799,7 +811,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             await Wait(()=>HasChat("roster-check",1), "host sends after rejoin",60000);
             SendChat("present-"+GuestIndex);
         }
-        await Wait(()=>Seen("leave-"+GuestIndex), "host releases seat", 90000);
+        if (Env("FIX_BURST")=="1" && GuestIndex==0)
+        {
+            await Wait(()=>HasChat("still-here",1),"remaining guest receives host chat",90000);
+            SendChat("still-playing");
+        }
+        await Wait(()=>Seen("leave-"+GuestIndex) || (GuestIndex>0 && Seen("burst")), "host releases seat", 90000);
         _client.Disconnect(NetError.Quit,true);
         await Wait(()=>!(bool)_session.GetProperty("IsRunning",F)!.GetValue(null)!, "guest drain completes");
         Signal("guest-done-"+GuestIndex);

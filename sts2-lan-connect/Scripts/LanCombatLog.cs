@@ -98,6 +98,8 @@ internal static class LanCombatLog
         {
             Entries.Clear();
             Version++;
+            _snapshot = [];
+            _snapshotVersion = Version;
         }
     }
 

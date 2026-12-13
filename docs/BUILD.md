@@ -42,3 +42,9 @@ dotnet run --project tests/PackageChecks -c Release -- "$mod"
 Linux 本地使用 `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/game`。需要 Python 3、Git、GNU coreutils、tar、.NET 9 和 Godot 4.5。检查共用代码差异、清单、程序集、PCK 和回归用例。仅全部通过后从输出目录的 packages 获取两个 ZIP。不要分发 source 或测试目录。两个包 ID 相同，不能同时安装。静态检查不代表工坊批准。
 
 大房间探针在隔离的测试网络运行，设置 FIX_MANY=1 和 FIX_PLAYERS=8、12 或 16，FIX_REJOIN=1 追加两名玩家同时重进。记录房主中继累计流量及开房后经过的时间，不能直接当作公网带宽。
+
+### 0.2.22 ENet 离场回归
+
+在两个本地修复分支上构建时明确指定 `MANAGED_REF=managed/0.2.22-enet WORKSHOP_REF=workshop/0.2.22-enet bash scripts/build-pair.sh /path/to/game`。默认引用仍指向原版。
+
+在隔离网络运行 ManagedNatFixture 时设置 `FIX_MANY=1 FIX_PLAYERS=12 FIX_REJOIN=1 FIX_BURST=1`。两名玩家重进后，房主逐人核对回复，再让除一名队友外的所有客人同时退出。检查房主和留下的队友仍能双向聊天、原生名单和连接数一致、发送保护已加载。跳过次数受事件调度影响，可能为零。脚本会检查所有进程日志，出现 ENet 通道发送错误即失败。
