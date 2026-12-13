@@ -25,6 +25,7 @@
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedStun.cs" Link="ManagedStun.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ProbeWindow.cs" Link="ProbeWindow.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/BondTransport.cs" Link="BondTransport.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/PacketPacing.cs" Link="PacketPacing.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/LoopbackTransport.cs" Link="LoopbackTransport.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/TransportSession.cs" Link="TransportSession.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/Peer.cs" Link="Peer.cs"/>

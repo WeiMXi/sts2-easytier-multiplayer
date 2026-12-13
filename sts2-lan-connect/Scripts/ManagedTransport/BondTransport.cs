@@ -241,6 +241,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             return values;
         }
         internal readonly SequenceWindow Seen=new();
+        internal readonly PacketPacing Pacing = new();
         internal long TxSequence;
         internal readonly PathSelection Choice=new();
         internal bool Valid(int index)=>Environment.TickCount64-Interlocked.Read(ref Confirm[index])<=FreshMs;
@@ -312,6 +313,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             Start(Writer(path,stop));
         }
         Start(RepeatAfter(early,20,stop));
+        Start(RepeatAfter(late,40,stop));
         if (!host) Start(ReceiveLocal(udp!,stop));
         var critical=loops.ToArray();
         var watchdog=Watch(identity,stop);
@@ -445,13 +447,31 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if (used < 0) return;
         choice.History.Sent(bytes.Length);
         if (policy == PacketPolicy.Single) return;
-        int copies = 2;
+        var pacing = g?.Pacing ?? localPacing;
+        long now = Environment.TickCount64;
+        var quality = used < paths.Length ? Quality(paths[used],g,now) :
+            _direct.TryGetValue(dest,out var direct) ? direct.Quality(now) : default;
+        int copies = pacing.Copies(policy,quality,now,Busy(used,dest));
+        if (copies < 2) return;
+        // A second proof may arrive between watchdog updates. Refresh on demand
+        // instead of falling back to one copy until the next 500 ms tick.
         int alternate = used == primary ? backup : primary;
+        if (paths.Length > 1 || _direct.ContainsKey(dest))
+        {
+            if (alternate < 0 || alternate == used ||
+                (alternate < paths.Length ? !Viable(paths[alternate],dest,g) : !IsDirectReady(dest)))
+            {
+                Span<PathQuality?> live = stackalloc PathQuality?[paths.Length + 1];
+                Select(dest,g,live);
+                live[used] = null;
+                alternate = PathSelection.TakeBest(live,mode);
+            }
+        }
         var item = new Repeat(Environment.TickCount64, dest, from, to, frame, g, used);
-        if (alternate >= 0 && alternate != used && Enqueue(alternate, dest, from, to, frame, g))
-            Interlocked.Increment(ref redundant);
-        else if (policy != PacketPolicy.DualPath && copies >= 2)
-            early.Writer.TryWrite(item);
+        bool doubled = alternate >= 0 && alternate != used && Extra(item,alternate);
+        if (!doubled && policy != PacketPolicy.DualPath && !early.Writer.TryWrite(item))
+            Interlocked.Increment(ref suppressed);
+        if (copies >= 3 && !late.Writer.TryWrite(item)) Interlocked.Increment(ref suppressed);
     }
 
     private int FirstAvailable(uint dest, ushort from, ushort to, byte[] frame, Guest? g, int primary, int backup)
@@ -474,6 +494,32 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         new BoundedChannelOptions(128) { SingleReader=true, FullMode=BoundedChannelFullMode.Wait });
     private readonly Channel<Repeat> early = RepeatQueue();
 
+    private readonly Channel<Repeat> late = RepeatQueue();
+    private readonly PacketPacing localPacing = new();
+    private readonly ExtraBudget sessionBudget = new(128 * 1024);
+    private long extraBytes, suppressed;
+    internal long ExtraBytes => Interlocked.Read(ref extraBytes);
+    internal long Suppressed => Interlocked.Read(ref suppressed);
+    private bool Busy(int index,uint dest) => index == paths.Length
+        ? !_direct.TryGetValue(dest,out var lane) || lane.Busy
+        : paths[index].Queue.Reader.Count >= 32;
+
+    private bool Extra(Repeat item,int index)
+    {
+        long now = Environment.TickCount64;
+        int bytes = item.Frame.Length;
+        if (Busy(index,item.Dest) || !(item.Guest?.Pacing ?? localPacing).Budget.Spend(bytes,now)
+            || !sessionBudget.Spend(bytes,now) ||
+            !Enqueue(index,item.Dest,item.From,item.To,item.Frame,item.Guest))
+        {
+            Interlocked.Increment(ref suppressed);
+            return false;
+        }
+        Interlocked.Add(ref extraBytes,bytes);
+        Interlocked.Increment(ref redundant);
+        return true;
+    }
+
     private async Task RepeatAfter(Channel<Repeat> queue,int delay,CancellationToken ct)
     {
         await foreach (var item in queue.Reader.ReadAllAsync(ct))
@@ -483,8 +529,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             if (ct.IsCancellationRequested) return;
             if (Environment.TickCount64 - item.At > delay + 60 ||
                 host && (!guests.TryGetValue(item.Dest,out var current) || current != item.Guest)) continue;
-            if (Enqueue(item.Lane,item.Dest,item.From,item.To,item.Frame,item.Guest))
-                Interlocked.Increment(ref redundant);
+            Extra(item,item.Lane);
         }
     }
 
