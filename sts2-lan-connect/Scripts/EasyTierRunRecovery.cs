@@ -11,7 +11,7 @@ using MegaCrit.Sts2.Core.Runs;
 
 namespace Sts2LanConnect.Scripts;
 
-// Transport timeout policy and a passive monitor for the currently playing EasyTier run.
+// Transport timeout policy and a passive monitor for the connected EasyTier lobby or run.
 internal static class EasyTierRunRecovery
 {
     private static readonly Dictionary<ulong, EasyTierRunRecoveryState> Peers = new();
@@ -134,16 +134,20 @@ internal static class EasyTierRunRecovery
         }
     }
 
-    private static INetGameService? ActiveRunService()
+    private static INetGameService? RecoveryService()
     {
         var run = RunManager.Instance;
-        return run is { IsInProgress: true, HasRunEnded: false, IsCleaningUp: false } ? run.NetService : null;
+        if (run is { IsCleaningUp: true }) return null;
+        if (run is { IsInProgress: true }) return run.HasRunEnded ? null : run.NetService;
+        // A lobby can lose the native client before the relay is back. Only observe
+        // an attached, version-negotiated EasyTier service, never a raw ENet handshake.
+        return EasyTierSession.GetHudGameService() is { IsConnected: true } lobby ? lobby : null;
     }
 
     internal static void CancelGuestRecovery(EasyTierHudEndpoint? endpoint)
     {
         if (endpoint is null || !ReferenceEquals(endpoint, _endpoint) || !ShowCancel ||
-            _active is not NetClientGameService client || !ReferenceEquals(client, ActiveRunService()) ||
+            _active is not NetClientGameService client || !ReferenceEquals(client, RecoveryService()) ||
             !client.IsConnected || client.HostNetId == 0) return;
 
         // Equipping the button doesn't lock the player into leaving; check the newest
@@ -155,7 +159,7 @@ internal static class EasyTierRunRecovery
 
     private static void TickCore()
     {
-        var service = ActiveRunService();
+        var service = RecoveryService();
         // A Quick SL hold belongs to intentional teardown, not a transient lost route.
         var endpoint = service is { IsConnected: true } ? EasyTierSession.GetRecoveryEndpointForService(service) : null;
         if (endpoint is null || service is not (NetClientGameService or NetHostGameService))
@@ -235,6 +239,7 @@ internal static class EasyTierRunRecovery
             if (change != EasyTierRunRecoveryState.Change.None)
             {
                 recovered |= change == EasyTierRunRecoveryState.Change.Recovered;
+                EasyTierSession.HeartbeatChange(state.Waiting, silence);
                 EasyTierDiagnostics.RecoveryEvent(endpoint,
                     $"{(state.Waiting ? "waiting" : "recovered")} heartbeat_gap_ms={silence} last_game_packet_age_ms={state.GamePacketAge(now)}");
             }
