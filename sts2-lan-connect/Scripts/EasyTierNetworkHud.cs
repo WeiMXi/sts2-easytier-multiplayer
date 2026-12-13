@@ -115,7 +115,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         var frame = new VBoxContainer();
         frame.AddThemeConstantOverride("separation", 8);
         _panel.AddChild(frame);
-        _dragHandle = Text("联机网络", 22, EasyTierOverlayStyle.Gold);
+        _dragHandle = Text("SpireLink · 网络状态", 22, EasyTierOverlayStyle.Gold);
         _dragHandle.HorizontalAlignment = HorizontalAlignment.Center;
         _dragHandle.VerticalAlignment = VerticalAlignment.Center;
         _dragHandle.CustomMinimumSize = new Vector2(0, 28);

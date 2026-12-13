@@ -14,7 +14,7 @@ internal static class EasyTierSettingsEntrypoints
         var button = new Button
         {
             Name = ButtonName,
-            Text = "EasyTier 节点设置",
+            Text = "四海联机设置",
             TooltipText = "调整启用的引导地址。下一次创建或加入远程房间时生效。"
         };
         button.AddThemeFontOverride("font", EasyTierNetworkHud.CreateHudFont());
