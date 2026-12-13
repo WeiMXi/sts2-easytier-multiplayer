@@ -13,8 +13,8 @@ internal sealed class LanLobbyCharacterAssignmentSession : IDisposable
 {
     private static readonly FieldInfo? Beginning = typeof(StartRunLobby).GetField("_isBeginningRun",
         BindingFlags.Instance | BindingFlags.NonPublic);
-    private static readonly string[] Entries = ["IRONCLAD", "SILENT", "REGENT", "NECROBINDER", "DEFECT"];
-    internal static readonly string[] CharacterLabels = ["铁甲战士", "静默猎手", "储君", "死灵契约师", "故障机器人"];
+    private static readonly string[] Entries = ["IRONCLAD", "SILENT", "REGENT", "NECROBINDER", "DEFECT", "FOOL"];
+    internal static readonly string[] CharacterLabels = ["铁甲战士", "静默猎手", "储君", "死灵契约师", "故障机器人", "愚者"];
     internal static byte CharacterBit(string? entry)
     {
         int index = Array.IndexOf(Entries, entry);

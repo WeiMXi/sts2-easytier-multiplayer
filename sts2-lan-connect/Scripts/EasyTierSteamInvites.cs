@@ -287,7 +287,7 @@ internal static class EasyTierSteamInvites
             string character = player.CharacterId?.Entry switch
             {
                 "IRONCLAD" => "铁甲战士", "SILENT" => "静默猎手", "REGENT" => "储君",
-                "NECROBINDER" => "亡灵契约师", "DEFECT" => "故障机器人", var other => other ?? "角色未知"
+                "NECROBINDER" => "亡灵契约师", "DEFECT" => "故障机器人", "FOOL" => "愚者", var other => other ?? "角色未知"
             };
             selection.AddItem($"原存档第 {originalOrder} 位 · {character} · HP {player.CurrentHp}/{player.MaxHp}"
                 + (id == netId ? "（与对方原配置吻合）" : ""));

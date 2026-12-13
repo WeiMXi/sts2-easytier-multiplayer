@@ -54,9 +54,12 @@ internal static class EasyTierHudCharacterIcons
 
     internal static Texture2D? Get(string? key)
     {
-        if (key is not ("IRONCLAD" or "SILENT" or "REGENT" or "NECROBINDER" or "DEFECT")) return null;
+        // Only accept a single model entry. New native portraits need no whitelist update.
+        if (key is not { Length: > 0 and <= 64 } || key.Any(c => c != '_' && !char.IsAsciiLetterUpper(c) && !char.IsAsciiDigit(c)))
+            return null;
         if (Icons.TryGetValue(key, out var icon)) return icon;
         string path = $"res://images/ui/top_panel/character_icon_{key.ToLowerInvariant()}.png";
-        return Icons[key] = ResourceLoader.Exists(path) ? ResourceLoader.Load<Texture2D>(path) : null;
+        if (!ResourceLoader.Exists(path)) return null;
+        return Icons[key] = ResourceLoader.Load<Texture2D>(path);
     }
 }
