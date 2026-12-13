@@ -48,3 +48,11 @@ Linux 本地使用 `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/gam
 在两个本地修复分支上构建时明确指定 `MANAGED_REF=managed/0.2.22-enet WORKSHOP_REF=workshop/0.2.22-enet bash scripts/build-pair.sh /path/to/game`。默认引用仍指向原版。
 
 在隔离网络运行 ManagedNatFixture 时设置 `FIX_MANY=1 FIX_PLAYERS=12 FIX_REJOIN=1 FIX_BURST=1`。两名玩家重进后，房主逐人核对回复，再让除一名队友外的所有客人同时退出。检查房主和留下的队友仍能双向聊天、原生名单和连接数一致、发送保护已加载。跳过次数受事件调度影响，可能为零。脚本会检查所有进程日志，出现 ENet 通道发送错误即失败。
+
+### 0.2.22 角色分配与诊断回归
+
+本地修复分支为 managed/0.2.22-enet-review 和 workshop/0.2.22-enet-review。运行 build-pair.sh 时用 MANAGED_REF 与 WORKSHOP_REF 显式传入双分支的构建提交。测试提交只修正探针及本说明，构建提交见候选目录 commits.txt。
+
+在已有隔离环境中运行 ManagedNatFixture 时加上 `FIX_MANY=1 FIX_PLAYERS=8 FIX_REJOIN=1 FIX_BURST=1 FIX_TARGET=1`。该场景通过原生大厅收取选角消息，使用实际 Godot 控件。探针没有主菜单，选角期间由探针手动驱动面板刷新，原生 ENet 大厅持续运行。断开目标和另一人后试发过时点击，再明确重选。双路径回归参数为 `FIX_DUP=1 FIX_BOND=both`，单路径对照为 `FIX_DUP=1 FIX_BOND=primary-only`。
+
+普通诊断入队不等待。队列满时统计未入队的条目，消费端汇总为 `diagnostic.queue_overflow dropped=N`。这是整个进程自上次汇报后的诊断记录数，与网络丢包无关。计数不包含存储介质写入失败的普通日志。退出前来不及写出时不会跨进程保留。

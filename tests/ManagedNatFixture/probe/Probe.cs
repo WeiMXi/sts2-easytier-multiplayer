@@ -733,6 +733,9 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Control? surface=null;
             if (Env("FIX_TARGET")=="1")
             {
+                // This isolated scene has no NGame menu. Drive Refresh manually while
+                // the native lobby and ENet continue to tick in Probe._Process.
+                GetTree().Root.GetNode<Node>("Sts2LanConnectRuntimeMonitor").SetProcess(false);
                 var assignment=CharacterAssignment(lobby,()=>0,_=>false);
                 ui.GetField("_lobby",F)!.SetValue(null,lobby);
                 ui.GetField("_session",F)!.SetValue(null,assignment);
@@ -766,6 +769,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 options.EmitSignal(OptionButton.SignalName.ItemSelected,1L);
                 Check(!send.Disabled,"explicit reselection restores assignment");
                 ui.GetMethod("Clear",F)!.Invoke(null,null);
+                GetTree().Root.GetNode<Node>("Sts2LanConnectRuntimeMonitor").SetProcess(true);
             }
             surface?.Free();
             Signal("return");
