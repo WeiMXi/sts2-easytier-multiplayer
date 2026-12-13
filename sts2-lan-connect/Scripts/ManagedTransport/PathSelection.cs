@@ -6,7 +6,7 @@ namespace ManagedProof;
 internal enum RoutingMode { Automatic, Stable, PreferDirect, LowLatency }
 
 [JsonConverter(typeof(JsonStringEnumConverter<PacketPolicy>))]
-internal enum PacketPolicy { Single = 1, DualPath = 2, Stable = 5, Smart = 6 }
+internal enum PacketPolicy { Single = 1, DualPath = 2, Stable = 5, Smart = 6, Extreme = 7 }
 
 // Timings are in ms. Loss is the fraction of completed probes that expired,
 // not ENet game packet loss. A verified route without timing is still a fallback.

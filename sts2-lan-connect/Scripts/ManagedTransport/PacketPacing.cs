@@ -3,6 +3,7 @@ namespace ManagedProof;
 // One sender per remote player. The delayed workers share the token buckets.
 internal sealed class PacketPacing
 {
+    internal PacketRepair.Encoder? Encoder;
     private int level = 1;
     private long holdUntil;
     internal readonly ExtraBudget Budget = new(24 * 1024);
