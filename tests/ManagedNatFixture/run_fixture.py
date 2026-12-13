@@ -214,7 +214,7 @@ try:
     extra_processes.append(start("relay-extra-"+str(index),extra_args))
    return rb,extra_processes
   # Establish lane zero before adding the relays that should survive the cut.
-  rb,extra_processes=(None,[]) if not backup or bond in ("both","all") else start_backups()
+  rb,extra_processes=(None,[]) if not backup or bond in ("both","all","four") and not many else start_backups()
   time.sleep(.4)
   if r.poll() is not None: raise RuntimeError("relay failed")
  cmd=[godot,"--headless","--path",str(base/"probe")]
@@ -240,7 +240,7 @@ try:
    step+=1
   if any(p.poll() not in (None,0) for p in [h,*peers]): break
   if all(p.poll()==0 for p in [h,*peers]): break
-  if bond in ("both","all") and rb is None and (d/"joined").exists():
+  if bond in ("both","all","four") and not many and rb is None and (d/"joined").exists():
    rb,extra_processes=start_backups()
   if bond=="direct" and not injected and (d/"host-direct-msg").exists() and (d/"guest-direct-msg").exists():
    injected=True

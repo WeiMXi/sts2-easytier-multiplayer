@@ -342,6 +342,13 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         if(mode=="last-only") lane=11;
         int expected=one?1:mode=="all"?12:mode=="four"?4:2;
         await Wait(()=>(int)Get(bond,"ReadyPaths")! == expected,"expected verified bidirectional bonded paths");
+        if (mode=="four")
+        {
+            var live=((Delegate)Get(Static("GetHudEndpoint")!,"ManagedSnapshot")!).DynamicInvoke()!;
+            var relays=((System.Collections.IEnumerable)Get(live,"Peers")!).Cast<object>().Where(x=>(bool)Get(x,"Public")!).ToArray();
+            Check(relays.Length==4 && relays.All(x=>((string)Get(x,"Name")!).StartsWith("自定义中继 ") &&
+                ((string)Get(x,"ManagedDetail")!).Contains("127.0.0.1")), "F9 relay labels separate display title from address");
+        }
         if(mode is "all" or "last-only")
         {
             var hud=Static("GetHudEndpoint")!;
@@ -400,7 +407,25 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         if(mode is "primary-only" or "last-only") return;
         Signal(myself+"-bond-precut");
         await Wait(()=>Seen("bond-cut"),"relay injection complete");
-        await Wait(()=>(int)Get(bond,"ActivePath")! ==(mode=="all"?11:mode=="four"?2:1),"backup is active");
+        bool SurvivingLane()
+        {
+            int active=(int)Get(bond,"ActivePath")!;
+            return mode=="four" ? active is 2 or 3 : active==(mode=="all"?11:1);
+        }
+        await Wait(SurvivingLane,"a surviving backup is active");
+        if(mode=="four")
+        {
+            uint target=isHost?0x0a000040u:0x0a000001u;
+            bool Verified()
+            {
+                var observations=((Array)bond.GetType().GetMethod("Observe",F)!.Invoke(bond,[target])!).Cast<object>();
+                var ready=observations.Where(row=>(bool)Get(row,"Ready")!).ToArray();
+                return ready.Length==2 && ready.All(x=>(int)Get(x,"Lane")! is 2 or 3) &&
+                    ready.Any(x=>(bool)Get(x,"Selected")! && (int)Get(x,"Lane")! == (int)Get(bond,"ActivePath")!);
+            }
+            await Wait(Verified,"both surviving lanes verified after the cut");
+            GD.Print("PASS primary and secondary down; verified lanes 2 and 3; selected ",Get(bond,"ActivePath"));
+        }
         Check(ReferenceEquals(CurrentTransport(),transport)&&service.IsConnected &&
             (uint)Get(Get(transport,"Peer")!,"VirtualIp")! ==ip &&
             (uint)Get(Get(transport,"Peer")!,"Id")! ==ident,
