@@ -66,7 +66,7 @@ internal static partial class EasyTierNodeSettings
     }
 
     private static void ShowHealth(PanelContainer panel, VBoxContainer shell, string[] selected,
-        string strategy, bool direct, bool redundant)
+        string strategy, bool direct)
     {
         shell.Hide();
         var box = new VBoxContainer { Name = "HealthPanel" };
@@ -159,7 +159,9 @@ internal static partial class EasyTierNodeSettings
                 string path = Path.Combine(dir, $"lan-health-{DateTime.Now:yyyyMMdd-HHmmss-fff}.txt");
                 using var file = new StreamWriter(path);
                 file.WriteLine($"Mod {typeof(EasyTierNodeSettings).Assembly.GetName().Version} · 游戏程序集 {typeof(MegaCrit.Sts2.Core.Nodes.NGame).Assembly.GetName().Version} · {System.Environment.OSVersion.Platform}");
-                file.WriteLine($"当前勾选 {strategy} · P2P {direct} · 双发 {redundant}");
+                file.WriteLine($"当前勾选 {strategy} · P2P {direct}");
+                if (EasyTierSession.DiagnosticsBond is { } bond)
+                    file.WriteLine($"当前会话 · 副本 {bond.RedundantPackets} · 校验 {bond.ParitySent} · 额外入队 {bond.ExtraBytes} B · 恢复 {bond.Recovered} · 去重 {bond.DuplicatesBeforeEnet} · 受限 {bond.Suppressed}");
                 file.WriteLine(EasyTierSession.LocalStatistics());
                 file.WriteLine(finished!.Summary);
                 file.WriteLine(finished.Details);

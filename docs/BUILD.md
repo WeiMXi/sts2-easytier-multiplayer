@@ -18,7 +18,7 @@ Both scripts stage only the Mod's DLL, manifest and generated PCK into `dist/sts
 
 Standalone source tests (no game process): `./scripts/test.sh`. To include supported game-assembly serialization tests, pass the installed `data_sts2_…` directory as the first argument, and optionally the staged Mod DLL as the second argument for the combat log, expanded lobby, and Quick SL tests. The lifecycle tests use in-memory storage and a silent TCP listener on loopback. Allow about 12 seconds for the host timeout check. Live Steam, gameplay and overlay checks require separate game sessions.
 
-## 0.2.25 自动检查与打包
+## 0.2.26 自动检查与打包
 
 GitHub Actions 的 portable 作业使用只读仓库权限，在推送、拉取请求和手动触发时运行 `bash scripts/test.sh`。覆盖清单版本、许可证文件、HUD、传输和会话状态、邀请、节点设置、玩家资料、心跳恢复。公共运行器无需游戏文件。完整构建、游戏集成测试和安装包检查在装有游戏的本机执行。
 
@@ -56,3 +56,9 @@ Linux 本地使用 `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/gam
 在已有隔离环境中运行 ManagedNatFixture 时加上 `FIX_MANY=1 FIX_PLAYERS=8 FIX_REJOIN=1 FIX_BURST=1 FIX_TARGET=1`。该场景通过原生大厅收取选角消息，使用实际 Godot 控件。探针没有主菜单，选角期间由探针手动驱动面板刷新，原生 ENet 大厅持续运行。断开目标和另一人后试发过时点击，再明确重选。双路径回归参数为 `FIX_DUP=1 FIX_BOND=both`，单路径对照为 `FIX_DUP=1 FIX_BOND=primary-only`。
 
 普通诊断入队不等待。队列满时统计未入队的条目，消费端汇总为 `diagnostic.queue_overflow dropped=N`。这是整个进程自上次汇报后的诊断记录数，与网络丢包无关。计数不包含存储介质写入失败的普通日志。退出前来不及写出时不会跨进程保留。
+
+## 0.2.26 弱网回归
+
+使用 bash scripts/test.sh 运行 WeakLinkChecks。每种场景 2000 个确定性帧，间隔 60 毫秒，时延 30 至 150 毫秒。比较干净链路、10% 和 25% 独立丢失、每秒中断 100 毫秒。各组原始帧、丢失和抖动序列一致。智能模式输入为给定的探测丢失率。仅测覆盖层交付，不模拟 ENet 重传或 TCP 拥塞。
+
+本地 ManagedNatFixture 在独立回环网络和临时目录内运行，FIX_PACKETS 支持 Single、Smart、Stable、DualPath 和 Extreme。单路径对照用 FIX_BOND=primary-only，双路径验证用 FIX_BOND=both。额外流量为送入覆盖层队列的副本和校验字节，未计入网络封装。完整构建使用 bash scripts/build-pair.sh /path/to/game。

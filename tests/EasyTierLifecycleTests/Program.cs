@@ -444,3 +444,5 @@ Check(stale25.Admit(parity25,true,1300).Repaired==null && stale25.Admit(parity25
     "expired or disabled parity cannot become game data");
 encoder25.Push(odd25,1);
 Check(encoder25.Push(even25,400)==null,"sparse game traffic never waits for a parity group");
+
+WeakLinkChecks.Run();

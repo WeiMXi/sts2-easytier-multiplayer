@@ -149,3 +149,14 @@ static void Throws(Action test, string text)
     try { test(); throw new Exception(text); }
     catch (InvalidOperationException) { Console.WriteLine("PASS " + text); }
 }
+
+Check(new EasyTierPeerSelection([],[]).EffectivePackets == ManagedProof.PacketPolicy.Single &&
+    new EasyTierPeerSelection([],[],RedundantGamePackets:true).EffectivePackets == ManagedProof.PacketPolicy.DualPath,
+    "legacy packet defaults are preserved");
+foreach (var policy26 in Enum.GetValues<ManagedProof.PacketPolicy>())
+{
+    var selection26 = new EasyTierPeerSelection([],[],Packets:policy26);
+    string json26=System.Text.Json.JsonSerializer.Serialize(selection26);
+    Check(System.Text.Json.JsonSerializer.Deserialize<EasyTierPeerSelection>(json26)?.EffectivePackets==policy26,
+        $"settings round trip for {policy26}");
+}
