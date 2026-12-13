@@ -9,6 +9,8 @@ internal sealed class PacketPacing
     internal readonly ExtraLimiter.Share Budget = new();
     internal int Copies(PacketPolicy policy, PathQuality q, long now, bool congested)
     {
+        // Permit recovery bursts only on measured loss, not on a user's setting alone.
+        Budget.Update(policy,q,now,congested);
         if (congested) { level = 1; holdUntil = 0; return 1; }
         if (policy == PacketPolicy.Single) return 1;
         if (policy != PacketPolicy.Smart) return 2;
@@ -34,6 +36,14 @@ internal sealed class ExtraLimiter
         internal readonly ExtraBudget All = new(24*1024);
         internal readonly ExtraBudget Relay = new(8*1024);
         internal readonly ExtraBudget Packets = new(20);
+        private long recoveryUntil;
+        internal void Update(PacketPolicy policy,PathQuality q,long now,bool congested)
+        {
+            bool loss = !congested && (policy is PacketPolicy.Smart or PacketPolicy.Extreme) &&
+                q.Samples >= 4 && q.Loss is >= .05 and < .5 && q.Rtt < 800 && q.Jitter < 250;
+            Interlocked.Exchange(ref recoveryUntil,loss ? now+500 : 0);
+        }
+        internal bool Recovering(long now) => now < Interlocked.Read(ref recoveryUntil);
     }
 
     private readonly ExtraBudget all = new(128*1024);
@@ -48,8 +58,9 @@ internal sealed class ExtraLimiter
             if (!peer.All.CanSpend(size,now) || !all.CanSpend(size,now)) return false;
             if (relayed)
             {
-                if (!peer.Packets.CanSpend(1,now) || !packets.CanSpend(1,now) ||
-                    !peer.Relay.CanSpend(cost,now) || !relay.CanSpend(cost,now)) return false;
+                bool recovery = peer.Recovering(now);
+                if (!peer.Packets.CanSpend(1,now,recovery ? 36 : 20) || !packets.CanSpend(1,now) ||
+                    !peer.Relay.CanSpend(cost,now,recovery ? 14*1024 : 8*1024) || !relay.CanSpend(cost,now)) return false;
                 peer.Packets.Charge(1);
                 packets.Charge(1);
                 peer.Relay.Charge(cost);
@@ -67,10 +78,14 @@ internal sealed class ExtraBudget(int perSecond)
 {
     private double credit = perSecond / 4d;
     private long last = -1;
-    internal bool CanSpend(int amount,long now)
+    private int previousRate = perSecond;
+    internal bool CanSpend(int amount,long now,int? rate = null)
     {
+        int current = rate ?? perSecond;
         if (last >= 0 && now > last)
-            credit = Math.Min(perSecond / 4d, credit + (now-last) * (perSecond / 1000d));
+            credit += (now-last) * (Math.Min(previousRate,current) / 1000d);
+        credit = Math.Min(current/4d,credit);
+        previousRate = current;
         last = Math.Max(last,now);
         return credit >= amount;
     }
