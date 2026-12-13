@@ -418,6 +418,27 @@ Check(Level(0,0)==1 && Level(.08,1000)==2 && Level(.21,2000)==3 &&
     Level(0,3000)==3 && Level(0,5100)==1, "smart packet recovery holds then backs off");
 Check(Level(.25,6000,true)==1 && Level(.25,7000,false,900)==1 && Level(.6,8000)==1,
     "busy or severely degraded paths suppress extra copies");
+var tri = new PathSelection();
+var q32 = new PathQuality(60,3,0,9);
+tri.Update([q32,q32,q32,null],RoutingMode.Automatic,0);
+Check(tri.Plan==(0,1,2),"third verified standby published in one snapshot");
+tri.Update([null,null,q32,null],RoutingMode.Automatic,500);
+Check(tri.Plan==(2,-1,-1),"two failed paths retain last live relay");
+tri.Update([q32 with {Rtt=10},null,q32,null],RoutingMode.Automatic,2500);
+Check(tri.Current==2,"flapping relay held during recovery");
+tri.Update([q32,null,null,null],RoutingMode.Automatic,2600);
+Check(tri.Current==0,"last working relay bypasses cooldown");
+var adapt=new PacketPacing();
+var medium=q32 with {Loss=.1};
+Check(!adapt.UseParity(PacketPolicy.Smart,q32,0) && adapt.UseParity(PacketPolicy.Smart,medium,100)
+    && !adapt.UseParity(PacketPolicy.Smart,medium,8300),"smart FEC stops unproductive trials");
+adapt.Repaired();
+Check(adapt.FeedbackDue(9000) && !adapt.FeedbackDue(9001),"one bounded recovery report");
+adapt.Benefit(9001);
+Check(adapt.UseParity(PacketPolicy.Smart,medium,9500) && adapt.UseParity(PacketPolicy.Smart,medium,40000) && !adapt.UseParity(PacketPolicy.Smart,medium,49000)
+    && !adapt.UseParity(PacketPolicy.Smart,q32,9500),"smart FEC renews after real benefit and backs off");
+Check(TransportSession.RelayTitle(new Uri("tcp://et1.fuis.top:11010"),0)=="上海中继 · 火山云" &&
+    TransportSession.RelayTitle(new Uri("tcp://127.0.0.1:10101"),2)=="自定义中继 3","relay title from catalog, never invent custom location");
 var limit26 = new ExtraLimiter();
 var share26 = new ExtraLimiter.Share();
 Check(limit26.Reserve(share26,1400,true,0) && !limit26.Reserve(share26,500,true,0) &&

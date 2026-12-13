@@ -446,6 +446,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 var icons = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierHudCharacterIcons")!;
                 var roster = (Dictionary<ulong,string>)icons.GetMethod("Read", F)!.Invoke(null,[service])!;
                 Check(roster[1] == "FOOL" && roster[GuestId] == "IRONCLAD", "real run binds FOOL and IRONCLAD to native player IDs");
+                var registry=_session.Assembly.GetType("Sts2LanConnect.Scripts.LanPlayerProfileRegistry")!;
+                var set=registry.GetMethod("Set",F)!;
+                set.Invoke(null,[1UL,"房主云"]);
+                set.Invoke(null,[GuestId,"队友海"]);
+                Check(fool.Creature.Name=="房主云" && ironclad.Creature.Name=="队友海",
+                    "live Creature.Name resolves host and guest names in the actual run");
                 F9();
                 Tab(1);
                 await Portrait(hud, "F9 list");
@@ -473,6 +479,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
                 Check(hud.FindChild("PlayerDiagnostics",true,false)==null,"compact mode removes diagnostics popup");
                 await Portrait(hud.FindChild("EasyTierCompactPlayerCards",true,false), "F9 compact cards");
+                var registry=_session.Assembly.GetType("Sts2LanConnect.Scripts.LanPlayerProfileRegistry")!;
+                var set=registry.GetMethod("Set",F)!;
+                set.Invoke(null,[1UL,"房主云"]);
+                set.Invoke(null,[GuestId,"队友海"]);
+                Check(fool.Creature.Name=="房主云" && ironclad.Creature.Name=="队友海",
+                    "live Creature.Name resolves host and guest names in the actual run");
                 F9();
                 Tab(1);
                 F9();
