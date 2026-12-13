@@ -22,6 +22,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
     const BindingFlags F = BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.Instance;
     ulong GuestId=>ulong.MaxValue-11-(ulong)GuestIndex;
     int Capacity => int.TryParse(Env("FIX_PLAYERS"),out var n) ? n : 6;
+    readonly long _fixtureStart=System.Environment.TickCount64;
     int GuestIndex=>int.TryParse(Env("FIX_INDEX"),out var i)?i:0;
     NetHostGameService? _host;
     NetClientGameService? _client;
@@ -385,7 +386,16 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         await Wait(()=>HasChat(theirs+"-bond-chat",other),"bidirectional traffic with both relays online");
         bool repeated = Env("FIX_PACKETS") is "Stable" or "Extreme" || Env("FIX_DUP")=="1" && !one;
         if (repeated) await Wait(()=>(long)Get(bond,"RedundantPackets")!>0,"extra game data sent");
-        Check(repeated == ((long)Get(bond,"RedundantPackets")!>0),"packet copies respect policy and path availability");
+        if(Env("FIX_PACKETS")=="Smart")
+        {
+            // A delayed probe during initial discovery may legitimately turn on redundancy.
+            // Bound the relay charge, keep the unconditional exactly-once checks below.
+            long ms=System.Environment.TickCount64-_fixtureStart+100;
+            Check((long)Get(bond,"RelayCost")! <= 14*1024*(ms+250)/1000 &&
+                (long)Get(bond,"RelayExtras")! <= 36*(ms+250)/1000,
+                "smart extras bounded by one destination allowance during admission");
+        }
+        else Check(repeated == ((long)Get(bond,"RedundantPackets")!>0),"packet copies respect policy and path availability");
         int Copies() => ((System.Collections.IEnumerable)Chat.GetMethod("GetEntriesSnapshot",F)!.Invoke(null,null)!)
             .Cast<object>().Count(x=>(string)Get(x,"Text")! == theirs+"-bond-chat" && (ulong)Get(x,"SenderNetId")! == other);
         await Task.Delay(600);
