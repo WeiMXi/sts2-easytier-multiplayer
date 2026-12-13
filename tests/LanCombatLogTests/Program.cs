@@ -150,9 +150,15 @@ static void Run(Assembly mod)
     Check(events.Length == 300 && events[0].Contains("11 点格挡") && events[^1].Contains("310 点格挡"), "Log retention/order incorrect.");
     Console.WriteLine("PASS: native history clearing and 300-entry FIFO retention.");
 
+    var visible = log.GetMethod("VisibleSnapshot", StaticAny)!;
+    var cached = visible.Invoke(null, null);
+    Check(ReferenceEquals(cached, visible.Invoke(null, null)), "Repeated reads must reuse the visible snapshot.");
     SetField(transport, "_isConnected", false);
     Tick();
     Check(Snapshot().Length == 0, "Log survived a disconnect.");
+    Check(!ReferenceEquals(cached, log.GetField("_snapshot", StaticAny)!.GetValue(null)) &&
+        ((IReadOnlyList<string>)visible.Invoke(null, null)!).Count == 0, "Stale UI snapshot retained after disconnect.");
+    Console.WriteLine("PASS: disconnect releases cached combat snapshot immediately.");
     history.BlockGained(combat, first, 10, default, null);
     SetProperty(first, "CurrentHp", 35);
     Check(Snapshot().Length == 0, "Subscriptions survived a disconnect.");

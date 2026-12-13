@@ -295,8 +295,16 @@ finally:
   if p.poll() is None: p.send_signal(signal.SIGTERM)
   try:p.wait(2)
   except subprocess.TimeoutExpired:p.kill();p.wait()
+ send_errors=0
  for role,p in procs:
   path=d/(role+".log")
   for line in path.read_text(errors="replace").splitlines():
+   if line.startswith("ERROR: Unable to send packet on channel"):
+    send_errors+=1
    if line.startswith(("PASS","ERROR","JOIN_RESULT","   at:","  at ")) or "Exception" in line or role=="relay" and "error:" in line:
     print(role, line.replace(room,"[room]").replace(secret,"[secret]"),flush=True)
+
+# An ENet error need not change the Godot process exit code.
+if send_errors:
+ raise RuntimeError(f"ENet host send errors: {send_errors}")
+print("PASS no ENet send errors",flush=True)

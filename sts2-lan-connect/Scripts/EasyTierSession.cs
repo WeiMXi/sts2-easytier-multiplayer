@@ -175,6 +175,7 @@ internal static class EasyTierSession
                     service.IsConnected ? SessionPhase.Active : SessionPhase.Handshake))
                 throw new InvalidOperationException("此远程房间已绑定游戏连接。");
             _hudService = service;
+            if (service is NetHostGameService hosted) LanHostSendGuard.Track(hosted);
             // Register before either peer starts probing. Early hellos are retried by the
             // sender. Only a locally verified pair can process a control message.
             _directHandler = (message, sender) =>

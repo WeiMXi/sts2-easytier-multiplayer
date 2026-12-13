@@ -227,6 +227,7 @@ internal static class LanConnectHostFlow
         if (!error.HasValue)
         {
             LanExpandedLobby.RegisterHost(netService);
+            LanHostSendGuard.Track(netService);
             return netService;
         }
 
