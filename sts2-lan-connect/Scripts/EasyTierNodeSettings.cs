@@ -136,14 +136,15 @@ internal static partial class EasyTierNodeSettings
         };
         direct.Name = "direct";
         advanced.AddChild(direct);
-        var redundant = new CheckBox
-        {
-            Text = "主备线路同时发送游戏包（默认关闭）",
-            ButtonPressed = selection.RedundantGamePackets,
-            TooltipText = "在两条已验证路径上发送同一份游戏包，可包含直连和中继。接收端去重，可能增加中继流量。"
-        };
-        redundant.Name = "redundant";
-        advanced.AddChild(redundant);
+        var packets = new OptionButton { Name = "PacketPolicy",
+            TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。可能增加流量。" };
+        packets.AddItem("节省流量 · 单发", (int)PacketPolicy.Single);
+        packets.AddItem("仅主备双发 · 旧版", (int)PacketPolicy.DualPath);
+        packets.AddItem("稳定优先 · 最多两份", (int)PacketPolicy.Stable);
+        packets.Select(packets.GetItemIndex((int)selection.EffectivePackets));
+        PacketPolicy Policy() => (PacketPolicy)packets.GetSelectedId();
+        advanced.AddChild(packets);
+
         var rememberRooms = new CheckBox
         {
             Text = "用口令加密保存房间码（默认关闭）",
@@ -216,7 +217,7 @@ internal static partial class EasyTierNodeSettings
             TooltipText = "仅测试已勾选节点：tcp/ws 仅测 TCP 端口连通，wss/https 额外验证 TLS 握手（不含 EasyTier 协议；udp/txt/srv 跳过）"
         };
         var reset = new Button { Name = "RestoreDefaults", Text = "恢复推荐设置",
-            TooltipText = "恢复默认节点、自动选路和断流等待，关闭双发。保留 P2P 选择、自定义节点和房间码设置。保存后生效。" };
+            TooltipText = "恢复默认节点、自动选路和断流等待，恢复单发。保留 P2P 选择、自定义节点和房间码设置。保存后生效。" };
         var clear = new Button { Text = "取消全部勾选" };
         var exportBtn = new Button { Text = "复制已选", TooltipText = "把当前勾选的节点地址复制到剪贴板，方便发给队友保持一致" };
         var importBtn = new Button { Text = "粘贴导入", TooltipText = "从剪贴板批量导入并勾选节点地址（每行一个）" };
@@ -239,12 +240,12 @@ internal static partial class EasyTierNodeSettings
         root.AddChild(rows);
         direct.Toggled += _ => UpdateSummary();
         recoveryGrace.Toggled += _ => UpdateSummary();
-        redundant.Toggled += _ => UpdateSummary();
+        packets.ItemSelected += _ => UpdateSummary();
         advancedToggle.Toggled += _ => UpdateSummary();
         void UpdateSummary()
         {
             if (!advanced.Visible)
-                advancedToggle.Text = $"高级网络设置  ·  P2P {(direct.ButtonPressed ? "开" : "关")}  ·  断流等待 {(recoveryGrace.ButtonPressed ? "开" : "关")}  ·  双发 {(redundant.ButtonPressed ? "开" : "关")}  ▾";
+                advancedToggle.Text = $"高级网络设置  ·  P2P {(direct.ButtonPressed ? "开" : "关")}  ·  断流等待 {(recoveryGrace.ButtonPressed ? "开" : "关")}  ·  {packets.GetItemText(packets.Selected).Split(" · ")[0]}  ▾";
         }
         UpdateSummary();
 
@@ -554,13 +555,13 @@ internal static partial class EasyTierNodeSettings
         health.Pressed += () =>
         {
             InvalidateProbeResults(); Status();
-            ShowHealth(panel, shell, SelectedEndpoints(), strategy.GetItemText(strategy.Selected),
-                direct.ButtonPressed, redundant.ButtonPressed);
+            ShowHealth(panel, shell, SelectedEndpoints(), strategy.GetItemText(strategy.Selected) + " · " + packets.GetItemText(packets.Selected),
+                direct.ButtonPressed, Policy() == PacketPolicy.DualPath);
         };
         reset.Pressed += () =>
         {
             strategy.Select(strategy.GetItemIndex((int)RoutingMode.Automatic));
-            redundant.ButtonPressed = false;
+            packets.Select(0);
             recoveryGrace.ButtonPressed = true;
             enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
             InvalidateProbeResults();
@@ -629,7 +630,7 @@ internal static partial class EasyTierNodeSettings
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
                 var mode = (RoutingMode)strategy.GetSelectedId();
                 EasyTierRememberedRooms.SaveSettings(selection, new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
-                    recoveryGrace.ButtonPressed, redundant.ButtonPressed, rememberRooms.ButtonPressed, direct.ButtonPressed, mode),
+                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.DualPath, rememberRooms.ButtonPressed, direct.ButtonPressed, mode, Policy()),
                     vaultPassword.Text, confirmPassword.Text, EasyTierPeerCatalog.SaveCurrent);
                 vaultPassword.Text = confirmPassword.Text = "";
                 if (!rememberRooms.ButtonPressed && deleteRecords.ButtonPressed)

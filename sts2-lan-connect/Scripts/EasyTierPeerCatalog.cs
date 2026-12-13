@@ -7,8 +7,10 @@ namespace Sts2LanConnect.Scripts;
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
 // The optional constructor default also applies when older JSON lacks RecoveryGrace.
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool DirectEnabled = true, RoutingMode? Mode = null)
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal PacketPolicy EffectivePackets => Packets ?? (RedundantGamePackets ? PacketPolicy.DualPath : PacketPolicy.Single);
     [System.Text.Json.Serialization.JsonIgnore]
     internal RoutingMode EffectiveMode => Mode ?? (LatencyFirst ? RoutingMode.LowLatency : RoutingMode.Automatic);
 }
@@ -200,6 +202,7 @@ internal static class EasyTierPeerCatalog
         string[] custom = UnknownNodes(ValidEndpoints(selection.Custom).Concat(enabled));
         if (custom.Length > MaxCustom)
             throw new InvalidOperationException($"最多可保存 {MaxCustom} 个自定义节点。");
+        if (!Enum.IsDefined(selection.EffectivePackets)) throw new InvalidOperationException("发包策略无效。");
         if (!Enum.IsDefined(selection.EffectiveMode)) throw new InvalidOperationException("路径策略无效。");
         return selection with { Enabled = enabled, Custom = custom };
     }

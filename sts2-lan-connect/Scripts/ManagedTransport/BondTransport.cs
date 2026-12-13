@@ -225,12 +225,12 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         internal long LastConfirm=-100000;
         internal bool Valid=>Environment.TickCount64-Interlocked.Read(ref LastConfirm)<=FreshMs;
     }
-    private sealed class Guest(UdpClient socket, bool redundantSend, int pathCount, uint owner) : IDisposable
+    private sealed class Guest(UdpClient socket, PacketPolicy policy, int pathCount, uint owner) : IDisposable
     {
         internal readonly uint Owner = owner;
         internal Task Pump = Task.CompletedTask;
         internal readonly UdpClient Socket=socket;
-        internal readonly bool Redundant=redundantSend;
+        internal readonly PacketPolicy Policy=policy;
         // Each path has a single relay reader. Only allocate windows for common paths.
         internal readonly ProbeWindow<long>?[] Probes = new ProbeWindow<long>?[pathCount];
         internal readonly long[] Confirm=Unconfirmed(pathCount);
@@ -250,7 +250,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     // Exact duplicate rejection, allowing ordinary cross-link reordering.
     internal sealed class SequenceWindow
     {
-        private ulong most, window;
+        private ulong most;
+        private UInt128 window;
         internal bool Accept(ulong value)
         {
             if(value==0) return false;
@@ -259,16 +260,16 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 if(value>most)
                 {
                     ulong gap=value-most;
-                    window=gap>=64?1:(window<<(int)gap)|1;
+                    window=gap>=128?1:(window<<(int)gap)|1;
                     most=value; return true;
                 }
                 ulong behind=most-value;
-                if(behind>=64 || (window & (1UL<<(int)behind))!=0) return false;
-                window|=1UL<<(int)behind;return true;
+                if(behind>=128 || (window & ((UInt128)1<<(int)behind))!=0) return false;
+                window|=(UInt128)1<<(int)behind;return true;
             }
         }
     }
-    private bool duplicating;
+    private PacketPolicy localPolicy;
     private readonly SequenceWindow hostSeen=new();
     private static byte[] Frame(byte[] payload, ulong number)
     {
@@ -287,9 +288,9 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         return false;
     }
 
-    internal async Task Run(bool sendRedundant,CancellationToken ct)
+    internal async Task Run(bool sendRedundant,CancellationToken ct,PacketPolicy? policy=null)
     {
-        duplicating=sendRedundant;
+        localPolicy=policy ?? (sendRedundant ? PacketPolicy.DualPath : PacketPolicy.Single);
         using var life=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var stop=life.Token;
         using var udp=host?null:new UdpClient(new IPEndPoint(IPAddress.Loopback,port));
@@ -310,6 +311,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 () => OtherRelayAvailable(path)));
             Start(Writer(path,stop));
         }
+        Start(RepeatAfter(early,20,stop));
         if (!host) Start(ReceiveLocal(udp!,stop));
         var critical=loops.ToArray();
         var watchdog=Watch(identity,stop);
@@ -379,7 +381,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 {
                     if (!ShouldProbe(paths.Length, p.Index, tick, p.Valid, primary, backup)) continue;
                     byte[] probe=new byte[17];
-                    probe[0]=duplicating?(byte)2:(byte)1;
+                    probe[0]=(byte)localPolicy;
                     long challenge=Wire.Random64Signed();
                     // Initial route discovery is not a loss sample. The host may still
                     // be waiting for the guest advertisement on this particular relay.
@@ -438,18 +440,24 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 #endif
         var choice = g?.Choice ?? _guestChoice;
         var (primary, backup) = choice.Routes;
-        bool duplicate = g?.Redundant ?? duplicating;
-        bool sent = Enqueue(primary, dest, from, to, frame, g);
-        if (sent) choice.History.Sent(bytes.Length);
-        if (sent && !duplicate) return;
-        if (Enqueue(backup, dest, from, to, frame, g))
-        {
-            if (sent) { Interlocked.Increment(ref redundant); return; }
-            choice.History.Sent(bytes.Length);
-            if (!duplicate) return;
-            sent = true;
-        }
-        // Startup, saturated queues or simultaneous failures: re-evaluate the remaining links.
+        var policy = g?.Policy ?? localPolicy;
+        int used = FirstAvailable(dest, from, to, frame, g, primary, backup);
+        if (used < 0) return;
+        choice.History.Sent(bytes.Length);
+        if (policy == PacketPolicy.Single) return;
+        int copies = 2;
+        int alternate = used == primary ? backup : primary;
+        var item = new Repeat(Environment.TickCount64, dest, from, to, frame, g, used);
+        if (alternate >= 0 && alternate != used && Enqueue(alternate, dest, from, to, frame, g))
+            Interlocked.Increment(ref redundant);
+        else if (policy != PacketPolicy.DualPath && copies >= 2)
+            early.Writer.TryWrite(item);
+    }
+
+    private int FirstAvailable(uint dest, ushort from, ushort to, byte[] frame, Guest? g, int primary, int backup)
+    {
+        if (Enqueue(primary,dest,from,to,frame,g)) return primary;
+        if (Enqueue(backup,dest,from,to,frame,g)) return backup;
         Span<PathQuality?> candidates = stackalloc PathQuality?[paths.Length + 1];
         Select(dest, g, candidates);
         if (primary >= 0) candidates[primary] = null;
@@ -457,12 +465,26 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         while (true)
         {
             int index = PathSelection.TakeBest(candidates, mode);
-            if (index < 0) return;
-            if (!Enqueue(index, dest, from, to, frame, g)) continue;
-            if (sent) { Interlocked.Increment(ref redundant); return; }
-            choice.History.Sent(bytes.Length);
-            if (!duplicate) return;
-            sent = true;
+            if (index < 0 || Enqueue(index,dest,from,to,frame,g)) return index;
+        }
+    }
+
+    private readonly record struct Repeat(long At,uint Dest,ushort From,ushort To,byte[] Frame,Guest? Guest,int Lane);
+    private static Channel<Repeat> RepeatQueue() => Channel.CreateBounded<Repeat>(
+        new BoundedChannelOptions(128) { SingleReader=true, FullMode=BoundedChannelFullMode.Wait });
+    private readonly Channel<Repeat> early = RepeatQueue();
+
+    private async Task RepeatAfter(Channel<Repeat> queue,int delay,CancellationToken ct)
+    {
+        await foreach (var item in queue.Reader.ReadAllAsync(ct))
+        {
+            long left = item.At + delay - Environment.TickCount64;
+            if (left > 0) await Task.Delay((int)left,ct);
+            if (ct.IsCancellationRequested) return;
+            if (Environment.TickCount64 - item.At > delay + 60 ||
+                host && (!guests.TryGetValue(item.Dest,out var current) || current != item.Guest)) continue;
+            if (Enqueue(item.Lane,item.Dest,item.From,item.To,item.Frame,item.Guest))
+                Interlocked.Increment(ref redundant);
         }
     }
 
@@ -515,7 +537,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 Interlocked.Exchange(ref acked.Confirm[ix], now);
             }
         }
-        else if(dp==ProbePort && data.Length==17 && data[0] is 1 or 2)
+        else if(dp==ProbePort && data.Length==17 && Enum.IsDefined((PacketPolicy)data[0]))
         {
             Guest g;
             lock(guests)
@@ -526,7 +548,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                     var outgoing=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
                     outgoing.Connect(IPAddress.Loopback,port);
                     if (!path.Peer.Route(source, out var owner)) { outgoing.Dispose(); return; }
-                    guests[source]=g=new Guest(outgoing,data[0]==2,paths.Length,owner);
+                    guests[source]=g=new Guest(outgoing,(PacketPolicy)data[0],paths.Length,owner);
                     g.Pump = ReceiveHost(g,source,ct);
                 }
             }

@@ -405,3 +405,8 @@ for (int i = 0; i < 512; i++)
 await barrier.AsTask().WaitAsync(TimeSpan.FromSeconds(3));
 Check(pressure.Reader.TryRead(out int last) && last == 512 && pressure.TakeDropped() == 0,
     "backlog drains in order and flush is not lost");
+
+var replayWindow = new BondTransport.SequenceWindow();
+Check(replayWindow.Accept(150) && replayWindow.Accept(23) && !replayWindow.Accept(23) &&
+    !replayWindow.Accept(22) && !replayWindow.Accept(0) && replayWindow.Accept(500) &&
+    !replayWindow.Accept(150), "128-slot receive window handles reordering, duplicates and stale data");
