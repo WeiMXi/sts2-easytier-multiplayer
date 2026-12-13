@@ -132,6 +132,7 @@ internal static class LanQuickReloadProgress
             string status = step.Length == 0 ? TextFor(state.Current) : step + "  ·  " + TextFor(state.Current);
             if (state.Current is not (Stage.HostWait or Stage.HostFailed or Stage.GuestReady or Stage.GuestFailed))
                 status += $"  ·  {seconds} 秒";
+            if (state.Current == Stage.HostWait) status = "3/3  ·  " + EasyTierResumeLobby.ReadyProgress(now);
             if (_display != status) _message!.Text = _display = status;
             float width = Math.Clamp(_panel!.GetViewportRect().Size.X - 30, 200, 500);
             _panel.OffsetLeft = -width * .5f;
