@@ -500,9 +500,9 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if(bytes.Length>1400 || paths.Length==0) return;
         var frame=Frame(bytes,(ulong)(g is null?Interlocked.Increment(ref seq):Interlocked.Increment(ref g.TxSequence)));
 #if STS2_DIRECT_LAB
-        if(dest==_labRemote && Volatile.Read(ref _lab) is {} lane)
+        if(dest==_labRemote && Volatile.Read(ref _lab) is {} labLane)
         {
-            if(lane.TrySend(frame))return;
+            if(labLane.TrySend(frame))return;
             Interlocked.Increment(ref _labRelayFallback);
         }
 #endif
