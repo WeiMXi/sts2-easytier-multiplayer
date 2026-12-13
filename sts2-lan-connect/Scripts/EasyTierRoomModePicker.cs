@@ -87,7 +87,7 @@ internal sealed partial class EasyTierRoomModePicker : Control, IScreenContext
         var description = new Label
         {
             Name = "RoomModeDescription",
-            Text = "选择本局的游戏模式。",
+            Text = "选择模式建房，再邀请 Steam 好友或分享房间码。",
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore
         };

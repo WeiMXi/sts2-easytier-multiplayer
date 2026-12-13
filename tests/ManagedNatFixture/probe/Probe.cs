@@ -478,6 +478,22 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 state.SetValue(manager, previousState);
             }
             var settings = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierNodeSettings")!;
+            settings.GetMethod("Show",F)!.Invoke(null,[false]);
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            var settingsPanel = GetTree().Root.FindChild("NodeSettingsPanel", true, false);
+            Button ControlButton(string n) => (Button)settingsPanel.FindChild(n,true,false);
+            var advanced = (Control)settingsPanel.FindChild("AdvancedOptions", true, false);
+            Check(!advanced.Visible && settingsPanel.FindChild("LanQuickGuide",true,false)!=null, "onboarding and collapsed advanced settings");
+            ControlButton("ToggleAdvanced").ButtonPressed = true;
+            Check(advanced.Visible, "advanced network options expand");
+            ControlButton("direct").ButtonPressed = false;
+            ControlButton("redundant").ButtonPressed = true;
+            ControlButton("recoveryGrace").ButtonPressed = false;
+            ControlButton("RestoreDefaults").EmitSignal(Button.SignalName.Pressed);
+            Check(!ControlButton("direct").ButtonPressed && !ControlButton("redundant").ButtonPressed &&
+                ControlButton("recoveryGrace").ButtonPressed, "reset preserves P2P opt-out and restores recovery");
+            ControlButton("CancelNodes").EmitSignal(Button.SignalName.Pressed);
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
             var panel = new PanelContainer { Size = new Vector2(680, 520) };
             AddChild(panel);
             var shell = new VBoxContainer();

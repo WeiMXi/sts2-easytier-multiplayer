@@ -88,6 +88,23 @@ internal static partial class EasyTierNodeSettings
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
 
+        var guide = new Label
+        {
+            Name = "LanQuickGuide",
+            Text = "第一次联机？全队使用同版游戏和模组，保留默认节点即可。\n房主创建远程房间，队友从好友列表、Steam 邀请或房间码加入。连接不畅时先做联机体检，游戏中按 F9 看线路。",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        guide.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
+        root.AddChild(guide);
+        root.MoveChild(guide, 0);
+        var advancedToggle = new Button { Name = "ToggleAdvanced", Text = "展开高级网络设置", ToggleMode = true };
+        var advanced = new VBoxContainer { Name = "AdvancedOptions", Visible = false };
+        advanced.AddThemeConstantOverride("separation", 6);
+        advancedToggle.Toggled += open =>
+        {
+            advanced.Visible = open;
+            advancedToggle.Text = open ? "收起高级网络设置" : "展开高级网络设置";
+        };
         var strategy = new OptionButton
         {
             TooltipText = "自动优化综合往返延迟、抖动和探测超时。优先稳定会加重抖动和超时的影响。\n"
@@ -98,7 +115,10 @@ internal static partial class EasyTierNodeSettings
         strategy.AddItem("选路策略 · 优先直连", (int)RoutingMode.PreferDirect);
         strategy.AddItem("选路策略 · 优先低延迟", (int)RoutingMode.LowLatency);
         strategy.Select(strategy.GetItemIndex((int)selection.EffectiveMode));
+        strategy.Name = "RouteStrategy";
         root.AddChild(strategy);
+        root.AddChild(advancedToggle);
+        root.AddChild(advanced);
         var recoveryGrace = new CheckBox
         {
             Text = "大厅和对局短时断流时多等一会（默认开启）",
@@ -106,21 +126,24 @@ internal static partial class EasyTierNodeSettings
             TooltipText = "仅延长本机作为成员时已连接的 EasyTier 大厅和对局的 ENet 容错。房主保留原有预算。\n"
                 + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒。可取消勾选；下次新建或加入房间生效。"
         };
-        root.AddChild(recoveryGrace);
+        recoveryGrace.Name = "recoveryGrace";
+        advanced.AddChild(recoveryGrace);
         var direct = new CheckBox
         {
             Text = "尝试 P2P 直连（关闭后仅中继）",
             ButtonPressed = selection.DirectEnabled,
             TooltipText = "双方启用后才尝试。参与直连的房主或队友会获得你的公网 UDP 地址；地址发现使用 EasyTier 上游已有的 STUN 服务。失败继续走中继，下次入房生效。"
         };
-        root.AddChild(direct);
+        direct.Name = "direct";
+        advanced.AddChild(direct);
         var redundant = new CheckBox
         {
             Text = "主备线路同时发送游戏包（默认关闭）",
             ButtonPressed = selection.RedundantGamePackets,
             TooltipText = "在两条已验证路径上发送同一份游戏包，可包含直连和中继。接收端去重，可能增加中继流量。"
         };
-        root.AddChild(redundant);
+        redundant.Name = "redundant";
+        advanced.AddChild(redundant);
         var rememberRooms = new CheckBox
         {
             Text = "用口令加密保存房间码（默认关闭）",
@@ -192,13 +215,14 @@ internal static partial class EasyTierNodeSettings
             Text = "测试连通性",
             TooltipText = "仅测试已勾选节点：tcp/ws 仅测 TCP 端口连通，wss/https 额外验证 TLS 握手（不含 EasyTier 协议；udp/txt/srv 跳过）"
         };
-        var reset = new Button { Text = "恢复默认勾选" };
+        var reset = new Button { Name = "RestoreDefaults", Text = "恢复推荐设置",
+            TooltipText = "恢复默认节点、自动选路和断流等待，关闭双发。保留 P2P 选择、自定义节点和房间码设置。保存后生效。" };
         var clear = new Button { Text = "取消全部勾选" };
         var exportBtn = new Button { Text = "复制已选", TooltipText = "把当前勾选的节点地址复制到剪贴板，方便发给队友保持一致" };
         var importBtn = new Button { Text = "粘贴导入", TooltipText = "从剪贴板批量导入并勾选节点地址（每行一个）" };
         editor.AddChild(input);
         editor.AddChild(add);
-        root.AddChild(editor);
+        advanced.AddChild(editor);
         var presets = new HFlowContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         presets.AddThemeConstantOverride("h_separation", 6);
         presets.AddThemeConstantOverride("v_separation", 6);
@@ -206,11 +230,23 @@ internal static partial class EasyTierNodeSettings
         var health = new Button { Name = "HealthCheck", Text = "联机体检" };
         presets.AddChild(health);
         presets.AddChild(reset);
-        presets.AddChild(clear);
-        presets.AddChild(exportBtn);
-        presets.AddChild(importBtn);
+        var tools = new HFlowContainer();
+        advanced.AddChild(tools);
+        tools.AddChild(clear);
+        tools.AddChild(exportBtn);
+        tools.AddChild(importBtn);
         root.AddChild(presets);
         root.AddChild(rows);
+        direct.Toggled += _ => UpdateSummary();
+        recoveryGrace.Toggled += _ => UpdateSummary();
+        redundant.Toggled += _ => UpdateSummary();
+        advancedToggle.Toggled += _ => UpdateSummary();
+        void UpdateSummary()
+        {
+            if (!advanced.Visible)
+                advancedToggle.Text = $"高级网络设置  ·  P2P {(direct.ButtonPressed ? "开" : "关")}  ·  断流等待 {(recoveryGrace.ButtonPressed ? "开" : "关")}  ·  双发 {(redundant.ButtonPressed ? "开" : "关")}  ▾";
+        }
+        UpdateSummary();
 
         root.AddChild(new Label
         {
@@ -323,6 +359,7 @@ internal static partial class EasyTierNodeSettings
                         InvalidateProbeResults();
                         RefreshRows();
                         Status();
+                        advancedToggle.ButtonPressed = true;
                         input.GrabFocus();
                     };
                     row.AddChild(remove);
@@ -522,10 +559,13 @@ internal static partial class EasyTierNodeSettings
         };
         reset.Pressed += () =>
         {
+            strategy.Select(strategy.GetItemIndex((int)RoutingMode.Automatic));
+            redundant.ButtonPressed = false;
+            recoveryGrace.ButtonPressed = true;
             enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
             InvalidateProbeResults();
             RefreshRows();
-            Status("已恢复默认勾选。点击保存后生效；自定义节点仍保留。");
+            Status("已恢复推荐设置。保留 P2P 选择和自定义节点，点击保存后生效。");
         };
         clear.Pressed += () =>
         {

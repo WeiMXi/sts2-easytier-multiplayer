@@ -150,7 +150,20 @@ internal static class EasyTierUi
             return;
         }
         // Do not log raw child output or include room credentials in logs/UI.
-        LanConnectPopupUtil.ShowInfo(error is InvalidOperationException or TimeoutException
-            ? error.Message : "远程联机失败。请检查网络和节点设置后重试。");
+        LanConnectPopupUtil.ShowInfo(FailureHint(error));
     }
+
+    internal static string FailureHint(Exception error) => error switch
+    {
+        System.Net.Sockets.SocketException { SocketErrorCode: System.Net.Sockets.SocketError.AddressAlreadyInUse }
+            => "联机端口正在使用。请关闭重复启动的游戏，或等上个房间关闭后重试。",
+        System.Net.Sockets.SocketException { SocketErrorCode: System.Net.Sockets.SocketError.HostNotFound }
+            => "无法解析节点地址。请检查网络或在节点设置中恢复推荐设置。",
+        System.Net.Sockets.SocketException => "网络暂时不可用。请检查网络连接，再从节点设置打开联机体检。",
+        System.Text.Json.JsonException => "无法读取节点配置。请打开节点设置，核对自定义节点或恢复推荐设置后保存。",
+        TimeoutException => "连接超时。请确认房主仍在大厅，双方至少启用一个共同可达节点，再用当前房间码重试。",
+        InvalidOperationException => error.Message,
+        _ => "远程联机失败。请确认全队版本一致，在节点设置中运行联机体检。"
+    };
+
 }
