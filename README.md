@@ -1,78 +1,85 @@
-# STS2 LAN Connect · v0.2.26 测试版
+# STS2 LAN Connect · EasyTier
 
-### 弱网发包策略
+[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 完整版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.26) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
 
-在节点设置展开高级选项，加入者选择与房主之间的往返策略，保存后重新加入。新安装默认单发。旧版双发继续只用两条已经验证的不同线路。
+《杀戮尖塔 2》非官方联机 Mod，支持最多 **16 人**（含房主）。同一局域网可以直接输入 IP 加入。异地联机可以用 Steam 邀请、好友房间列表或房间码。无需另开 EasyTier 客户端，也无需安装虚拟网卡。
 
-- 节省流量只发一次。智能加速依据探测超时和抖动选择一至三份，不保证降低延迟。
-- 稳定优先尽量使用主备线路，单线路约 20 毫秒后补发。智能模式第三份约 40 毫秒后发出。
-- 极端弱网在双发基础上为间隔不超过 250 毫秒的相邻两包增加一份 XOR 校验。仅能恢复组内缺失的一包，原始数据不会等待校验。实验功能会增加额外流量。
-- 副本与校验优先让路给正常流量，每端每位队友额外预算 24 KiB/s，会话合计 128 KiB/s，突发额度为四分之一秒。中继额外发送还受每端每人通常 20 包/s、8 KiB/s（智能或极端模式探测到丢失且未严重拥塞时，最高 36 包/s、14 KiB/s） 和每端全会话 80 包/s、48 KiB/s 限制，按每个额外包加 80 字节封装预算。额度不是整间房间双向总流量，不含正常游戏包、探测、底层重传。拥塞、过期或直连尺寸超限时可能跳过。旧式未启用多路径封装的房间和原生局域网不适用。全队请使用同一版本。
+在队内聊天里商量路线，或切到战斗日志查看队友出牌、伤害与格挡。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。
 
+**v0.2.26 测试版**新增弱网发包策略，改进断流恢复、续局选座和快速 SL，支持愚者的头像与角色分配。
 
-《杀戮尖塔 2》非官方多人联机 Mod。支持局域网 IP 直连、Steam 好友邀请和房间码。远程房间在游戏进程内运行 C# 传输，兼容 EasyTier 中继，无需启动独立程序或安装虚拟网卡。
+## 选择一种安装方式
 
-[更新日志](CHANGELOG.md) · [本地构建](docs/BUILD.md) · [托管版说明](docs/MANAGED-CANDIDATE.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+| 版本 | 安装方法 | 房间码与诊断 |
+| --- | --- | --- |
+| Steam 创意工坊版 | 点击上方订阅链接，下载完成后在游戏中启用 | 房间码只在本次运行中保留，可在游戏内复制脱敏体检报告 |
+| GitHub 完整版 | 下载 `sts2-lan-connect-v0.2.26-managed.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 | 可选用口令加密保存房间码，可导出本地体检报告 |
 
-## 安装与联机
+全队请使用相同的游戏构建和同一版 Mod。游戏需支持 ModStorage。升级前备份存档和配置，移走手动安装的旧版，避免同时加载两份或叠加其他扩容 Mod。用过早期 0.2.26 测试包的玩家也请重新下载，本次修订沿用了版本号。
 
-1. 所有人使用相同的游戏构建和 Mod 版本。此版要求游戏提供 ModStorage。先备份旧 Mod 和配置，把旧版移出 mods 目录，避免加载重复 ID 或其他扩容 Mod。
-2. 将测试包中的整个 `sts2_lan_connect` 文件夹放进游戏的 `mods/` 目录。确认其中有同名的 DLL、JSON 和 PCK。不要混入旧版 EasyTier 文件。
-3. 房主在多人菜单创建远程房间。队友可接受 Steam 邀请、从好友列表加入或私下获取完整房间码。10 位核对号只能用来排查问题。
-4. 续局由房主从原多人存档开启。原队友可通过好友列表或当前房间码加入。需要更换中继时，可选择换新房间码续局并重新通知队友。首次测试建议新开一局。
-5. 在暂停菜单使用快速 SL 可回到上一处自动存档。F9 查看连接路径、延迟、丢包和流量。
+## 和朋友开一局
 
-## 轻量诊断
+1. **建房**　房主在「多人」菜单创建远程房间。局域网玩家也可以直接建局域网房间，无需中继。
+2. **加入**　接受 Steam 邀请或从好友列表加入。看不到房间时，请房主私发完整房间码。10 位核对号仅用于排查问题。
+3. **续局**　原房主从多人存档继续，展开席位查看角色、血量和归队情况。换中继后，房主可为同一存档生成新房间码，再邀请队友。
+4. **快速 SL**　在暂停菜单回到上一个自动存档。按界面提示查看还有谁正在归队。
 
-- F9 拓扑图点击远端玩家，或在列表点玩家名、展开「详情」。查看主备线路、近 60 秒的平滑探测 RTT、上传下载速率与累计量、最近 12 条线路变化。精简和收起卡片保留原样。
-- 数据按本机到对端的托管连接统计。房主可以查看各客机，客机主要查看房主。旧单节点连接、未匹配或经房主间接通信的队友可能没有独立记录。曲线空白表示没有有效样本。上传计成功入队的游戏数据，下载计去重后交付的数据，双发只算一次。中继计数还包含额外流量，不能用这些数字推算运营商账单。
-- 在「EasyTier 节点设置 → 联机体检」点击开始，使用当前勾选的节点。可粘贴完整房间码，只在本机匹配中继。可选 STUN 检查会联系公共地址发现服务，服务方可见公网来源地址。端口或 TLS 检查成功仍需实际入房验证，UDP 中继不做 TCP 测试。
-- 手动导出到游戏用户目录的 `logs/lan-health-*.txt`。报告包括系统平台、程序集版本、当前选项、检查结果和当前或最近一次托管连接的匿名摘要。节点地址仅供本机查看，不写入报告。文件保存在本机，按需自行分享。
+## 出现卡顿时怎么选
 
-## 智能选路
+先按 **F9** 查看延迟、丢包和线路变化。加入者可在「多人 → EasyTier 节点设置」展开高级选项，保存后重新入房。以下策略用于支持多路径的远程房间。
 
-在「多人 → EasyTier 节点设置」选择策略。设置在下次创建或加入房间时生效。每一端独立为每位队友选择发送路径，双方的选择可能不同。
-
-| 策略 | 适用场景 |
+| 发包策略 | 适用情况 |
 | --- | --- |
-| 自动优化（默认） | 综合往返时间、抖动、探测超时，在已验证的中继和 P2P 中选路 |
-| 优先稳定 | 更重视抖动和探测超时，适合网络波动明显时尝试 |
-| 优先直连 | 优先使用直连。直连明显变差时比较可用中继，质量恢复后再切回 |
-| 优先低延迟 | 更重视往返时间。旧版已勾选低延迟的玩家自动沿用该偏好 |
+| 节省流量（新装默认） | 网络稳定或流量有限时，每包只发一次 |
+| 智能加速 | 偶尔丢包时先试这一档。根据探测结果发送 1 至 3 份，拥堵时减少副本 |
+| 稳定优先 | 频繁丢包时尝试。优先使用两条线路，只有一条时可延后补发 |
+| 极端弱网 | 实验性纠错。相邻两包中丢了一包，收到另一包和校验包时可恢复。两包都丢时无法恢复 |
+| 仅主备双发（旧版） | 只在有两条已验证线路时双发 |
 
-关闭「尝试 P2P 直连」后仅使用中继，所有策略都遵守这个开关。旧版“仅主备双发”需要两条可用线路。单条线路下，稳定、智能和极端策略仍可能错峰补发。早期单中继房间码仍使用原路径。
+额外副本和校验包会增加流量。中继拥堵时建议先换节点。直连中断时，若游戏仍在线且中继可用，可切回中继。游戏已提示掉线时请重新入房。
 
-F9 详情区分选用线路与已验证的备用线路。探测超时率来自最近最多 20 次已有结果的线路探测，与游戏心跳显示的丢包率分开。普通切换需要新线路持续积累样本，线路失效时无需等待保持期。
+## 连接与隐私
 
-### 中继资源管理
+- 远程联机默认启用五个社区节点。双方至少需要一个共同可用的中继。可在节点设置中替换节点或关闭 P2P 直连。中继运营者和直连队友可能看到你的来源 IP。
+- 无法入房时，先核对版本和完整房间码，再运行「EasyTier 节点设置 → 联机体检」。端口检查通过仍需实际入房验证。可选的 STUN 检查会向公共服务发送请求，对方可见来源 IP。
+- 反馈时请附双方版本、发生时间、操作步骤和脱敏体检报告。请勿公开房间码、存档或完整游戏日志。
+- 完整版的口令只保护本机房间码记录。关闭加密保存并保存设置后，已有记录仍在磁盘上。要删除记录，请另行勾选「确认删除本机房间码记录」并保存。此操作不可撤销，游戏存档不受影响。
 
-主备路径继续每约 0.5 秒探测。已验证的额外中继通常每约 1 秒探测一次。线路失效、尚未验证或缺少备用路径时恢复较快探测。系统保留所有已解析的候选中继，方便只能连接其中一条线路的队友加入。
-
-## 断流恢复
-
-- 在支持当前 ENet 接口的游戏中，已连接远程大厅和对局的客机默认延长短时断流等待。可在节点设置中关闭，下次连接生效。房主超时策略不变。
-- 网络地址变化时，仅唤醒等待重拨的中继，已有连接收到新回应就继续使用。可用备用线路消失后缩短重拨间隔。
-- 优先直连模式下，至少 4 个计时样本后，若探测超时率达到 25%、平滑 RTT 达到 650 ms 或抖动达到 250 ms，直连参与普通评分。若切到健康中继，最后一次质量不佳后至少等 4 秒并有 3 个样本才恢复优先。仅剩一条可用线路时继续使用它。
-- F9 详情统计切换次数、全部线路中断和恢复时长。联机体检汇总本次进程内建房和加入时网络就绪的次数、平均耗时及心跳恢复次数。就绪统计从节点解析开始，到本地网络准备完成为止，排除取消和快速复用，不代表成功进入游戏。心跳按玩家逐次统计，和线路探测分开。数据不自动上传。
-
-已入房的直连中断后，只要游戏仍连接且中继可用，游戏包就能通过中继继续传输。直连验证失败后，客机按约 15、30、60、120、300 秒的间隔重试，系统报告地址变化时可提前重试。关闭直连后，下次入房不发起打洞。若游戏已判定掉线，仍需重新入房。
-
-## 网络与故障排查
-
-- 默认启用五个社区节点。远程玩家至少需要一个双方都能连通且能转发的共同中继。节点端口测试成功不能保证房间可用。
-- 支持 TCP、UDP、WSS 和 HTTPS、TXT、SRV 发现。WS 仅限本机回环地址。局域网 IP 直连无需中继。
-- P2P 默认尝试。双方启用并验证游戏连接后才进行地址发现，失败时继续使用中继。中继运营者和直连队友可能看到来源 IP。可在节点设置中关闭直连，下次建房或加入生效。
-- 节点解析完成后，托管传输就绪等待上限为房主 12 秒、成员 24 秒。中继连接超时请检查节点，已连接但找不到房主时请核对房间码及双方节点。旧版单节点路径还有独立的握手和路由限时。
-- 反馈问题请提供双方版本、时间及 `sts2-lan-connect-debug.log`。不要公开房间码、存档或完整游戏日志。
-
-## 房间码记录
-
-默认只在本次游戏运行中记住房间码。可在节点设置中启用口令加密保存，重启后需输入口令解锁。口令仅用于本机房间记录，不能代替房间码，也不加密存档。
-
-关闭加密保存并点击保存会锁定保险箱，已保存的文件仍保留。要清除磁盘记录，请先关闭加密保存，再勾选「确认删除本机房间码记录」并保存。删除不可撤销，不会删除游戏存档。本次运行中的房间仍可使用。
+[详细网络说明](docs/NETWORK.md) · [更新日志](CHANGELOG.md) · [本地构建](docs/BUILD.md) · [托管版说明](docs/MANAGED-CANDIDATE.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## English
 
-Experimental managed multiplayer for Slay the Spire 2. Use matching game and mod builds. Extract the entire `sts2_lan_connect` folder into `mods/`. No standalone EasyTier executable is needed. Remote play uses community relays and optional peer-to-peer UDP. Disabling encrypted room history locks the vault. Deletion requires a separate explicit selection and Save.
+Unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [managed ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.26). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the managed ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+
+**v0.2.26 beta** adds adaptive packet duplication, optional error correction, improved route recovery, clearer seat and Quick Reload status, and support for the Fool in character selection and F9. No separate EasyTier client or virtual network adapter is required.
+
+### Install and play
+
+1. Use a game build with ModStorage. Back up saves and settings. Remove old manual installs and avoid other lobby expansion mods. Replace earlier 0.2.26 test packages too, as the revision uses the same version number.
+2. Subscribe on Steam or download `sts2-lan-connect-v0.2.26-managed.zip` from the release above. Install only one copy. Workshop room codes last for the current session. The managed build can save them locally with a passphrase.
+3. Host a remote room from Multiplayer. Accept an invite, pick a friend’s room or enter the full code privately. The ten-digit reference number is for troubleshooting only. For LAN play, connect by IP without a relay.
+4. Plan moves in chat or switch to the combat log for cards played, damage and block. Quick Reload in the pause menu returns the group to the last autosave and shows who has rejoined.
+5. To resume a save, the original host opens it and checks characters, HP and seat status. With approval, a Steam friend can take over an unbound empty seat. If changing relays, share the new code privately.
+
+### Connection settings
+
+Press **F9** to inspect latency, packet loss and route changes. Before joining a multipath room, choose a packet policy in the advanced EasyTier node settings. Save and rejoin to apply it.
+
+| Policy | When to use it |
+| --- | --- |
+| Single send (default) | Good connections or limited data |
+| Smart | Occasional loss. Sends one to three copies based on probes and backs off during congestion |
+| Stability first | Frequent drops. Uses two paths when possible or sends a delayed copy on one path |
+| Extreme | Experimental parity can recover one lost packet in a pair if the other packet and parity arrive. It cannot recover both |
+| Legacy dual path | Duplicates only across two verified paths |
+
+Copies and parity consume additional data. If a relay is congested, try another node. The connection may fall back to a relay if a direct route fails. Rejoin if the game has already disconnected.
+
+### Privacy and troubleshooting
+
+- Five community nodes are enabled by default. Remote players need a working relay in common. Change nodes or disable P2P in node settings. Optional STUN checks expose the source IP to the discovery service.
+- Check versions and the full code, then run the network health check in node settings. A successful port check alone does not guarantee entry. Copy the redacted report in the Workshop build or export it in the managed build.
+- [Report issues](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues) with versions, time, steps and the redacted report. Keep room codes, saves and full logs private.
+- In the managed build, disabling encrypted history and saving locks the local vault. To erase stored codes, separately confirm deletion and save. This is permanent and leaves game saves intact.
 
 Based on [STS2 LAN Connect by Yang LIU](https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod) under MIT. Unaffiliated with Mega Crit or Valve.
