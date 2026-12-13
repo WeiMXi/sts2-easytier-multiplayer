@@ -376,13 +376,14 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         string marker=myself+"-bond-chat";
         SendChat(marker);
         await Wait(()=>HasChat(theirs+"-bond-chat",other),"bidirectional traffic with both relays online");
-        long count=(long)Get(bond,"RedundantPackets")!;
-        Check(Env("FIX_DUP")=="1" && !one ? count>0 : count==0,"traffic duplication respects option and both-path proof");
+        bool repeated = Env("FIX_PACKETS") is "Stable" or "Extreme" || Env("FIX_DUP")=="1" && !one;
+        if (repeated) await Wait(()=>(long)Get(bond,"RedundantPackets")!>0,"extra game data sent");
+        Check(repeated == ((long)Get(bond,"RedundantPackets")!>0),"packet copies respect policy and path availability");
         int Copies() => ((System.Collections.IEnumerable)Chat.GetMethod("GetEntriesSnapshot",F)!.Invoke(null,null)!)
             .Cast<object>().Count(x=>(string)Get(x,"Text")! == theirs+"-bond-chat" && (ulong)Get(x,"SenderNetId")! == other);
         await Task.Delay(600);
         Check(Copies()==1,"exactly one native message delivered for one logical send");
-        if(Env("FIX_DUP")=="1" && !one)
+        if(repeated)
         {
             await Wait(()=>(long)Get(bond,"DuplicatesBeforeEnet")!>0,"actual repeated overlay packets rejected before ENet");
             Check(true,"duplicates rejected at the managed UDP handoff before ENet");
@@ -393,6 +394,9 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             await Task.Delay(300);
             Check(Copies()==2,"two legitimate identical messages delivered separately");
         }
+        if (Env("FIX_PACKETS")=="Extreme")
+            await Wait(()=>(long)Get(bond,"ParitySent")!>0,"experimental parity on game traffic");
+        ReportPackets(bond);
         if(mode is "primary-only" or "last-only") return;
         Signal(myself+"-bond-precut");
         await Wait(()=>Seen("bond-cut"),"relay injection complete");
@@ -489,7 +493,8 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Check(advanced.Visible, "advanced network options expand");
             ControlButton("direct").ButtonPressed = false;
             var packets=(OptionButton)ControlButton("PacketPolicy");
-            packets.Select(packets.GetItemIndex(5));
+            Check(packets.ItemCount==5 && packets.GetItemIndex(7)>=0,"advanced panel contains all packet policies");
+            packets.Select(packets.GetItemIndex(7));
             ControlButton("recoveryGrace").ButtonPressed = false;
             ControlButton("RestoreDefaults").EmitSignal(Button.SignalName.Pressed);
             Check(!ControlButton("direct").ButtonPressed && packets.GetSelectedId()==1 &&
@@ -500,7 +505,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             AddChild(panel);
             var shell = new VBoxContainer();
             panel.AddChild(shell);
-            settings.GetMethod("ShowHealth",F)!.Invoke(null,[panel,shell,Env("FIX_RELAYS").Split(' '),"自动优化",false,true]);
+            settings.GetMethod("ShowHealth",F)!.Invoke(null,[panel,shell,Env("FIX_RELAYS").Split(' '),"自动优化",false]);
             Button Btn(string name) => (Button)panel.FindChild(name,true,false);
             var input = (LineEdit)panel.FindChild("RoomCheck",true,false);
             input.Text = "invalid";
@@ -699,6 +704,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         }
     }
 
+    private void ReportPackets(object bond)
+    {
+        string[] fields=["RedundantPackets","ParitySent","ExtraBytes","Recovered","DuplicatesBeforeEnet","Suppressed"];
+        Check(true,"overlay "+string.Join(" ",fields.Select(n=>n+"="+Get(bond,n))));
+    }
+
     async Task ManyHost()
     {
         var lease=await Lease(true);
@@ -780,6 +791,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             bool AllReplied() => Enumerable.Range(0,Capacity-1).All(i=>HasChat("present-"+i,GuestId-(ulong)i));
             await Wait(AllReplied, "all guests reply after rejoin",20000);
             Check(AllReplied(),"bidirectional chat confirmed for every player after rejoin");
+            ReportPackets(Get(CurrentTransport(),"Bond")!);
         }
         if (Env("FIX_BURST")=="1")
         {

@@ -558,7 +558,7 @@ internal static partial class EasyTierNodeSettings
         {
             InvalidateProbeResults(); Status();
             ShowHealth(panel, shell, SelectedEndpoints(), strategy.GetItemText(strategy.Selected) + " · " + packets.GetItemText(packets.Selected),
-                direct.ButtonPressed, Policy() == PacketPolicy.DualPath);
+                direct.ButtonPressed);
         };
         reset.Pressed += () =>
         {

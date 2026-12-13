@@ -50,7 +50,7 @@ internal sealed partial class EasyTierPeerHistory : VBoxContainer
             $"平均 {valid.Average():F0} ms   峰值 {valid.Max():F0} ms");
         _plot.QueueRedraw();
         static string F(long bytes) => EasyTierHudPeer.FormatBytes((ulong)bytes);
-        _traffic.Text = $"本次连接 · 游戏数据（双发计一次）\n↑ {F(data.UpRate)}/s   累计 {F(data.Up)}\n↓ {F(data.DownRate)}/s   累计 {F(data.Down)}";
+        _traffic.Text = $"本次连接 · 游戏数据（不含副本和校验）\n↑ {F(data.UpRate)}/s   累计 {F(data.Up)}\n↓ {F(data.DownRate)}/s   累计 {F(data.Down)}";
         _events.Text = data.Summary + "\n最近切换 · 新到旧\n" + (data.Events.Length == 0 ? "等待连接" : string.Join("\n", data.Events));
     }
 
