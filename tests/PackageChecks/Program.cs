@@ -14,6 +14,12 @@ var json = JsonDocument.Parse(manifest).RootElement;
 if (json.GetProperty("version").GetString() != version || json.GetProperty("id").GetString() != id ||
     !json.GetProperty("has_pck").GetBoolean() || !json.GetProperty("has_dll").GetBoolean())
     throw new InvalidDataException("Manifest and project disagree");
+bool workshop = File.Exists(source + "Scripts/WorkshopStorage.cs");
+if (workshop == File.Exists(source + "Scripts/RoomCodeEnvelope.cs") ||
+    json.GetProperty("name").GetString() != (workshop ? "STS2 LAN Connect (Workshop)" : "STS2 LAN Connect") ||
+    !json.GetProperty("affects_gameplay").GetBoolean() || json.GetProperty("dependencies").GetArrayLength() != 0 ||
+    json.EnumerateObject().Count() != 9 || !json.TryGetProperty("author", out _) || !json.TryGetProperty("description", out _))
+    throw new InvalidDataException("Unexpected channel or manifest fields");
 string[] notices = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party/GPL-3.0.txt"];
 foreach (string file in notices)
     if (new FileInfo(file).Length == 0) throw new InvalidDataException(file);
@@ -32,23 +38,95 @@ if (!manifest.SequenceEqual(File.ReadAllBytes(Mod("json"))) ||
 using (var pe = new PEReader(File.OpenRead(Mod("dll"))))
 {
     var metadata = pe.GetMetadataReader();
-    foreach (var handle in metadata.TypeDefinitions)
-        if (metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "DirectLaneLab")
-            throw new InvalidDataException("Lab code in release");
+    if (pe.PEHeaders.CorHeader is not { } header || !header.Flags.HasFlag(CorFlags.ILOnly)
+        || header.ManagedNativeHeaderDirectory.Size != 0 || metadata.ManifestResources.Count != 0)
+        throw new InvalidDataException("Unexpected native or embedded payload");
+    int bodies = 0;
+    foreach (var h in metadata.MethodDefinitions)
+    {
+        var m = metadata.GetMethodDefinition(h);
+        if (m.Attributes.HasFlag(MethodAttributes.PinvokeImpl)) throw new InvalidDataException("P/Invoke");
+        if (m.RelativeVirtualAddress != 0) { pe.GetMethodBody(m.RelativeVirtualAddress); bodies++; }
+    }
+    var types = metadata.TypeReferences.Select(h => metadata.GetString(metadata.GetTypeReference(h).Name)).ToHashSet();
+    var defined = metadata.TypeDefinitions.Select(h => metadata.GetString(metadata.GetTypeDefinition(h).Name)).ToHashSet();
+    if (defined.Contains("DirectLaneLab") || defined.Contains("WorkshopStorage") != workshop ||
+        defined.Contains("RoomCodeEnvelope") == workshop || defined.Contains("EasyTierRoomStore") == workshop)
+        throw new InvalidDataException("Wrong edition or test code in DLL");
+    Console.WriteLine($"PASS ILOnly and {bodies} method bodies without native imports or embedded resources");
+    if (workshop)
+    {
+        foreach (var name in new[] { "File", "FileInfo", "FileStream", "Directory", "DirectoryInfo", "Path",
+            "FileAccess", "DirAccess", "Process", "ProcessStartInfo", "NativeLibrary", "DynamicMethod",
+            "AssemblyBuilder", "TypeBuilder", "DynamicMethodDefinition", "AssemblyLoadContext" })
+            if (types.Contains(name)) throw new InvalidDataException(name);
+        foreach (var h in metadata.MemberReferences)
+        {
+            var m = metadata.GetMemberReference(h);
+            var name = metadata.GetString(m.Name);
+            if (m.Parent.Kind != HandleKind.TypeReference) continue;
+            var owner = metadata.GetString(metadata.GetTypeReference((TypeReferenceHandle)m.Parent).Name);
+            if (name is "LoadResourcePack" or "ShellOpen" or "GlobalizePath" or "GetFolderPath" or "CreateProcess"
+                || owner == "Assembly" && name.StartsWith("Load")) throw new InvalidDataException(owner+"."+name);
+        }
+        if (!types.Contains("ModStorage") || !types.Contains("SaveManager")) throw new InvalidDataException("Missing game API");
+        Console.WriteLine("PASS workshop storage APIs and restricted reference checks");
+    }
 }
 using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
-    if (!pack.ReadBytes(4).SequenceEqual("GDPC"u8.ToArray()) || pack.BaseStream.Length < 100)
-        throw new InvalidDataException("Invalid PCK header or size");
-Console.WriteLine("PASS staged assembly, PCK header and allowed files");
-
-string output = Path.Combine(folder, "..", $"sts2-lan-connect-v{version}-managed.zip");
+{
+    // Godot 4.5 PCK v3, unencrypted with relative offsets.
+    if (pack.ReadUInt32() != 0x43504447 || pack.ReadUInt32() != 3 || pack.ReadUInt32() != 4)
+        throw new InvalidDataException("Unsupported PCK");
+    pack.BaseStream.Position = 20;
+    if (pack.ReadUInt32() != 2) throw new InvalidDataException("Unexpected flags");
+    long start = pack.ReadInt64(), directory = pack.ReadInt64();
+    if (start != 128 || directory < start || directory >= pack.BaseStream.Length)
+        throw new InvalidDataException("Unexpected PCK layout");
+    pack.BaseStream.Position = directory;
+    var assets = new HashSet<string> { "easytier-app-icon.png", "easytier-spire-art.webp" };
+    if (pack.ReadUInt32() != assets.Count) throw new InvalidDataException("Unexpected asset count");
+    long next = start;
+    while (assets.Count > 0)
+    {
+        int length = pack.ReadInt32();
+        if (length is < 1 or > 256) throw new InvalidDataException("Invalid path length");
+        string path = System.Text.Encoding.UTF8.GetString(pack.ReadBytes(length)).TrimEnd('\0');
+        string file = Path.GetFileName(path);
+        if (!assets.Remove(file) || path != (workshop ? "" : "assets/") + id + "/" + file)
+            throw new InvalidDataException(path);
+        byte[] data = File.ReadAllBytes(source + "assets/" + id + "/" + file);
+        if (pack.ReadInt64() != next - start || pack.ReadInt64() != data.Length ||
+            !pack.ReadBytes(16).SequenceEqual(MD5.HashData(data)) || pack.ReadUInt32() != 0)
+            throw new InvalidDataException("Unexpected PCK entry " + path);
+        long cursor = pack.BaseStream.Position;
+        pack.BaseStream.Position = next;
+        int padding = (32 - data.Length % 32) % 32;
+        if (!pack.ReadBytes(data.Length).SequenceEqual(data) || pack.ReadBytes(padding).Any(b => b != 0))
+            throw new InvalidDataException("Asset mismatch " + path);
+        next = pack.BaseStream.Position;
+        pack.BaseStream.Position = cursor;
+    }
+    if (next != directory || pack.BaseStream.Position != pack.BaseStream.Length)
+        throw new InvalidDataException("Extra PCK data");
+}
+Console.WriteLine("PASS channel, staged assembly, PCK paths, hashes and exact asset bytes");
+string suffix = workshop ? "workshop-rc1" : "managed";
+string output = Path.Combine(folder, "..", $"sts2-lan-connect-v{version}-{suffix}.zip");
 string temp = output + "." + Guid.NewGuid() + ".tmp";
-var contents = expected.Select(Mod).ToDictionary(p => id + "/" + Path.GetFileName(p));
-foreach (string file in notices) contents.Add(id + "/notices/" + file, file);
+var contents = expected.Select(Mod).ToDictionary(p => (workshop ? "content/" : id + "/") + Path.GetFileName(p));
+foreach (string file in notices) contents.Add((workshop ? "" : id + "/") + "notices/" + file, file);
 try
 {
     using (var archive = ZipFile.Open(temp, ZipArchiveMode.Create))
-        foreach (var entry in contents) archive.CreateEntryFromFile(entry.Value, entry.Key);
+        foreach (var entry in contents)
+        {
+            var item = archive.CreateEntry(entry.Key);
+            item.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            using var input = File.OpenRead(entry.Value);
+            using var stream = item.Open();
+            input.CopyTo(stream);
+        }
     using (var archive = ZipFile.OpenRead(temp))
         foreach (var entry in contents)
         {

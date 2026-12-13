@@ -18,7 +18,7 @@ Both scripts stage only the Mod's DLL, manifest and generated PCK into `dist/sts
 
 Standalone source tests (no game process): `./scripts/test.sh`. To include supported game-assembly serialization tests, pass the installed `data_sts2_…` directory as the first argument, and optionally the staged Mod DLL as the second argument for the combat log, expanded lobby, and Quick SL tests. The lifecycle tests use in-memory storage and a silent TCP listener on loopback. Allow about 12 seconds for the host timeout check. Live Steam, gameplay and overlay checks require separate game sessions.
 
-## 0.2.21 自动检查与打包
+## 0.2.22 自动检查与打包
 
 GitHub Actions 的 portable 作业使用只读仓库权限，在推送、拉取请求和手动触发时运行 `bash scripts/test.sh`。覆盖清单版本、许可证文件、HUD、传输和会话状态、邀请、节点设置、玩家资料、心跳恢复。公共运行器无需游戏文件。完整构建、游戏集成测试和安装包检查在装有游戏的本机执行。
 
@@ -34,3 +34,11 @@ dotnet run --project tests/PackageChecks -c Release -- "$mod"
 ```
 
 回环脚本使用临时项目，分别验证发布版的角色分配、头像、双发、体检、地址变化、六人大厅、重拨、断流和快速 SL，以及测试版的直连恢复、仅一个共同节点和 12 条线路故障切换。测试目录位于忽略的 dist/.qa，含本地程序集及临时房间信息，请勿上传。最后一条命令检查清单和程序集版本、测试专用类型、PCK 文件头、目录白名单，并校验压缩内容，生成 ZIP 和 SHA256 文件。脚本不会发布版本。
+
+## 双版本回归
+
+在仓库根目录运行 `bash scripts/build-pair.sh --portable`，按当前清单版本读取本地 managed 与 workshop 分支的已提交快照。可用 MANAGED_REF 和 WORKSHOP_REF 指定引用。远端两个分支齐全时可手动勾选 Actions 的 paired。默认单分支检查不依赖其他分支。
+
+Linux 本地使用 `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/game`。需要 Python 3、Git、GNU coreutils、tar、.NET 9 和 Godot 4.5。检查共用代码差异、清单、程序集、PCK 和回归用例。仅全部通过后从输出目录的 packages 获取两个 ZIP。不要分发 source 或测试目录。两个包 ID 相同，不能同时安装。静态检查不代表工坊批准。
+
+大房间探针在隔离的测试网络运行，设置 FIX_MANY=1 和 FIX_PLAYERS=8、12 或 16，FIX_REJOIN=1 追加两名玩家同时重进。记录房主中继累计流量及开房后经过的时间，不能直接当作公网带宽。
