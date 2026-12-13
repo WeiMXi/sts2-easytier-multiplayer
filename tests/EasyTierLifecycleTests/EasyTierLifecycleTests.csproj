@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierDiagnostics.cs" Link="EasyTierDiagnostics.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/DiagnosticQueue.cs" Link="DiagnosticQueue.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/SessionLifecycle.cs" Link="SessionLifecycle.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierConnectProgressState.cs" Link="EasyTierConnectProgressState.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierEnetMtu.cs" Link="EasyTierEnetMtu.cs"/>

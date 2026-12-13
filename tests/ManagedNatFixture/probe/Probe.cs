@@ -729,8 +729,45 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             $"relay sample players={Capacity} elapsedMs={System.Environment.TickCount64-opened} txBytes={Get(relay,"TxBytes")} rxBytes={Get(relay,"RxBytes")}");
         if (Env("FIX_REJOIN")=="1")
         {
+            var ui=_session.Assembly.GetType("Sts2LanConnect.Scripts.LanLobbyCharacterAssignmentUi",true)!;
+            Control? surface=null;
+            if (Env("FIX_TARGET")=="1")
+            {
+                var assignment=CharacterAssignment(lobby,()=>0,_=>false);
+                ui.GetField("_lobby",F)!.SetValue(null,lobby);
+                ui.GetField("_session",F)!.SetValue(null,assignment);
+                surface=new Control();
+                AddChild(surface);
+                ui.GetMethod("Build",F)!.Invoke(null,[surface]);
+                Signal("offers");
+                await Wait(()=>lobby.Players.Where(p=>p.id!=1).All(p=>
+                    (byte)assignment.GetType().GetMethod("GetOptions",F)!.Invoke(assignment,
+                        [p.id,System.Environment.TickCount64])! != 0),"receive real assignment offers");
+                ui.GetMethod("Refresh",F)!.Invoke(null,[System.Environment.TickCount64]);
+                var options=(OptionButton)ui.GetField("_playerOptions",F)!.GetValue(null)!;
+                int selected=Array.IndexOf((ulong[])ui.GetField("_players",F)!.GetValue(null)!,GuestId);
+                Check(options.Selected==0 && selected>0,"no implicit assignment before choosing a player");
+                options.Select(selected);
+                options.EmitSignal(OptionButton.SignalName.ItemSelected,(long)selected);
+                Check(!((Button)ui.GetField("_send",F)!.GetValue(null)!).Disabled,"chosen guest can be assigned");
+            }
             Signal("cycle");
             await Wait(()=>Seen("out-0") && Seen("out-1") && lobby.Players.Count==Capacity-2,"two seats released");
+            if (Env("FIX_TARGET")=="1")
+            {
+                ui.GetMethod("Refresh",F)!.Invoke(null,[System.Environment.TickCount64]);
+                var options=(OptionButton)ui.GetField("_playerOptions",F)!.GetValue(null)!;
+                var send=(Button)ui.GetField("_send",F)!.GetValue(null)!;
+                Check(options.ItemCount>1 && options.Selected==0 && send.Disabled,
+                    "selected guest left with other candidates present; no automatic retarget");
+                send.EmitSignal(Button.SignalName.Pressed);
+                Check(send.Disabled && options.Selected==0,"late click cannot assign a different player");
+                options.Select(1);
+                options.EmitSignal(OptionButton.SignalName.ItemSelected,1L);
+                Check(!send.Disabled,"explicit reselection restores assignment");
+                ui.GetMethod("Clear",F)!.Invoke(null,null);
+            }
+            surface?.Free();
             Signal("return");
             await Wait(()=>Seen("back-0") && Seen("back-1") && lobby.Players.Count==Capacity,"two simultaneous rejoins",45000);
             Check(h.ConnectedPeers.Count==Capacity-1,"full roster after simultaneous rejoin");
@@ -790,6 +827,13 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         {
             await Wait(()=>HasChat("healthy-check",1), "healthy peer receives host message");
             SendChat("healthy-reply");
+        }
+        if (Env("FIX_TARGET")=="1" && Env("FIX_REJOIN")=="1")
+        {
+            await Wait(()=>Seen("offers"),"host prepares target selector",45000);
+            using var offers=CharacterAssignment(lobby,()=>33,_=>false);
+            offers.GetType().GetMethod("Tick",F)!.Invoke(offers,[System.Environment.TickCount64]);
+            await Wait(()=>Seen("cycle"),"host selected one guest");
         }
         if (Env("FIX_REJOIN")=="1" && GuestIndex<2)
         {
