@@ -76,6 +76,16 @@ internal static class LanPlayerProfileRegistry
         }
     }
 
+    internal static string? RegisteredName(ulong id)
+    {
+        lock(Sync)
+        {
+            if(!DisplayNames.ContainsKey(id)) return null;
+            if(_resolvedNamesDirty) RebuildResolvedNamesUnsafe();
+            return ResolvedNames[id];
+        }
+    }
+
     public static string Resolve(ulong netId)
     {
         lock (Sync)

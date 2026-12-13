@@ -10,7 +10,7 @@ namespace ManagedProof;
 
 internal static class RelayDiscovery
 {
-    internal sealed record Endpoint(Uri Uri, bool Discovered);
+    internal sealed record Endpoint(Uri Uri, bool Discovered) { internal Uri? Source { get; init; } }
     private const int MaxResults = 12, MaxHops = 4, MaxSources = 16;
     private static readonly HttpMessageInvoker Http = new(NewPublicHandler());
     private static readonly HttpClient DiscoveryHttp = new(NewPublicHandler()) { Timeout = Timeout.InfiniteTimeSpan };
@@ -33,7 +33,7 @@ internal static class RelayDiscovery
         var seen=new HashSet<string>(StringComparer.Ordinal);
         try { await Visit(root,timer.Token,seen,results,0); }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested) {}
-        return results.ToArray();
+        return results.Select(e=>e with { Source=root }).ToArray();
     }
 
     private static Uri? Parse(string? raw)

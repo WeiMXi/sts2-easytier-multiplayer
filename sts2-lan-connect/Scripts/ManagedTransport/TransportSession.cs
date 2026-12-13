@@ -13,12 +13,13 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
     internal BondTransport? Bond { get; private set; }
     internal bool DirectEnabled => directEnabled;
     internal Peer? Peer => Bond?.Best ?? _solo;
+    private static readonly Dictionary<string,string> CatalogTitles=EasyTierPeerCatalog.Public
+        .ToDictionary(n=>EasyTierPeerCatalog.Key(n.Endpoint),n=>n.Label);
     internal static string RelayTitle(Uri uri,int lane)
     {
         var key=EasyTierPeerCatalog.Key(uri.AbsoluteUri);
-        var node=EasyTierPeerCatalog.Public.FirstOrDefault(n=>EasyTierPeerCatalog.Key(n.Endpoint)==key);
-        if (node is null) return $"自定义中继 {lane+1}";
-        var parts=node.Label.Split('·',StringSplitOptions.TrimEntries);
+        if (!CatalogTitles.TryGetValue(key,out var label)) return $"自定义中继 {lane+1}";
+        var parts=label.Split('·',StringSplitOptions.TrimEntries);
         return parts[0]+"中继"+(parts.Length>1?" · "+parts[1]:"");
     }
 
@@ -88,7 +89,13 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         string Ip(uint n)=>new IPAddress(new[] {(byte)(n>>24),(byte)(n>>16),(byte)(n>>8),(byte)n}).ToString();
         var physical=Bond?.Links ?? [(Relay,peer)];
         var active=physical.Where(x=>x.Peer.LinkReady && x.Peer.RelayId!=0).ToArray();
-        var names=active.GroupBy(x=>x.Peer.RelayId).ToDictionary(g=>g.Key,g=>RelayTitle(g.First().Uri,Array.FindIndex(links,l=>l.Endpoint.Uri==g.First().Uri)));
+        string Title(Uri uri)
+        {
+            var link=links.First(l=>l.Endpoint.Uri==uri);
+            var title=RelayTitle(link.Endpoint.Source ?? uri,link.Lane);
+            return link.Endpoint.Source is null ? title : $"{title} · {link.Lane+1}";
+        }
+        var names=active.GroupBy(x=>x.Peer.RelayId).ToDictionary(g=>g.Key,g=>Title(g.First().Uri));
         var rows = new List<EasyTierHudPeer>
         {
             new(peer.Id,endpoint.Hostname,endpoint.SteamId,0,endpoint.Token,Ip(peer.VirtualIp),true,false,0,0,null,

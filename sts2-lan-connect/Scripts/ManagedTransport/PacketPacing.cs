@@ -96,11 +96,17 @@ internal sealed class ExtraLimiter
 }
 
 // Token bucket. Reserve under the common limiter lock. The burst is 250 ms.
-internal sealed class ExtraBudget(int perSecond)
+internal sealed class ExtraBudget
 {
-    private double credit = perSecond / 4d;
+    private readonly int perSecond;
+    private double credit;
     private long last = -1;
-    private int previousRate = perSecond;
+    private int previousRate;
+    internal ExtraBudget(int rate)
+    {
+        perSecond=previousRate=rate;
+        credit=rate/4d;
+    }
     internal bool CanSpend(int amount,long now,int? rate = null)
     {
         int current = rate ?? perSecond;

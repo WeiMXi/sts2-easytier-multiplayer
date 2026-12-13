@@ -101,6 +101,7 @@ internal static class EasyTierSession
                     continue;
                 }
                 if (!entry.Pair.Failed) continue;
+                string failure=entry.Pair.Progress;
                 entry.Pair.Dispose();
                 DirectPairs.Remove(id);
                 if (service is NetClientGameService)
@@ -108,7 +109,7 @@ internal static class EasyTierSession
                     if (!Retries.TryGetValue(id, out var retry)) Retries[id] = retry = new();
                     retry.Failed(now, Random.Shared.Next(1501));
                     if (now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
-                    bond.NoteStage(entry.Target,entry.Pair.Progress,retry.Due);
+                    bond.NoteStage(entry.Target,failure,retry.Due);
                 }
             }
         }
@@ -235,7 +236,9 @@ internal static class EasyTierSession
                         // native peer occupied until timeout. Keep only the old forwarding path.
                         _quickHold = null;
                         _guestLobbyQuitDrainUntil = Environment.TickCount64 + GuestLobbyQuitDrainMs;
-                        DetachGameService();
+                        // Quit may already be in the selected P2P lane's async queue.
+                        // StopCore releases the lane once the same drain deadline expires.
+                        DetachGameService(drainDirect:true);
                         EasyTierDiagnostics.Note(lease.Diagnostic, "easy.guest_lobby_quit.draining");
                     }
                     else StopCore();
@@ -312,12 +315,12 @@ internal static class EasyTierSession
         }
     }
 
-    private static void DetachGameService()
+    private static void DetachGameService(bool drainDirect=false)
     {
         if (_hudService is not null && _directHandler is not null)
             _hudService.UnregisterMessageHandler(_directHandler);
         _directHandler = null;
-        ClearDirectPairs();
+        if (!drainDirect) ClearDirectPairs();
         if (_hudService is not null && _onDisconnected is not null)
             _hudService.Disconnected -= _onDisconnected;
         _hudService = null;

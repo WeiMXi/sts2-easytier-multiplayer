@@ -16,11 +16,11 @@ internal static class EasyTierPlayerNameBridge
             // Creature.Name and native nameplates call the raw overload directly.
             foreach (var method in new[] { nameof(PlatformUtil.GetPlayerName), "GetPlayerNameRaw" })
             {
-            var target = AccessTools.Method(typeof(PlatformUtil), method,
-                new[] { typeof(PlatformType), typeof(ulong) });
-            if (target is null) continue;
-            new Harmony("sts2_lan_connect.easytier_display_names").Patch(target,
-                prefix: new HarmonyMethod(typeof(EasyTierPlayerNameBridge), nameof(UseRoomDisplayName)));
+                var target = AccessTools.Method(typeof(PlatformUtil), method,
+                    new[] { typeof(PlatformType), typeof(ulong) });
+                if (target is null) continue;
+                new Harmony("sts2_lan_connect.easytier_display_names").Patch(target,
+                    prefix: new HarmonyMethod(typeof(EasyTierPlayerNameBridge), nameof(UseRoomDisplayName)));
             }
         }
         catch (Exception ex)
@@ -34,7 +34,7 @@ internal static class EasyTierPlayerNameBridge
         if (!easyTierRoom || playerId == 0) return null;
         // Unknown LAN IDs deliberately fall through; do not create anonymous
         // roster entries simply because a third-party mod queried an ID.
-        return LanPlayerProfileRegistry.GetKnownName(playerId)
+        return LanPlayerProfileRegistry.RegisteredName(playerId)
             ?? (playerId == localId ? LanPlayerProfileSync.ResolveLocalName() : null);
     }
 

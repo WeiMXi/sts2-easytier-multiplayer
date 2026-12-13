@@ -435,8 +435,8 @@ Check(!adapt.UseParity(PacketPolicy.Smart,q32,0) && adapt.UseParity(PacketPolicy
 adapt.Repaired();
 Check(adapt.FeedbackDue(9000) && !adapt.FeedbackDue(9001),"one bounded recovery report");
 adapt.Benefit(9001);
-Check(adapt.UseParity(PacketPolicy.Smart,medium,9500) && adapt.UseParity(PacketPolicy.Smart,medium,40000) && !adapt.UseParity(PacketPolicy.Smart,medium,49000)
-    && !adapt.UseParity(PacketPolicy.Smart,q32,9500),"smart FEC renews after real benefit and backs off");
+Check(adapt.UseParity(PacketPolicy.Smart,medium,9500) && !adapt.UseParity(PacketPolicy.Smart,q32,9600)
+    && adapt.UseParity(PacketPolicy.Smart,medium,40000) && !adapt.UseParity(PacketPolicy.Smart,medium,49000),"smart FEC renews after real benefit and backs off");
 Check(TransportSession.RelayTitle(new Uri("tcp://et1.fuis.top:11010"),0)=="上海中继 · 火山云" &&
     TransportSession.RelayTitle(new Uri("tcp://127.0.0.1:10101"),2)=="自定义中继 3","relay title from catalog, never invent custom location");
 var limit26 = new ExtraLimiter();

@@ -70,20 +70,22 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         ? lane.UsesIPv6 ? "P2P UDP/IPv6" : "P2P UDP" : null;
     internal bool IsDirectReady(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Ready;
     internal bool IsDirectFinished(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Finished;
-    private readonly ConcurrentDictionary<uint,(int Attempts,string Stage,long Retry)> stages=new();
+    private int nextLabel;
+    private readonly ConcurrentDictionary<uint,(int Label,int Attempts,string Stage,long Retry)> stages=new();
     internal void NoteStage(uint target,string stage,long retry=0,bool begin=false)
     {
         stages.TryGetValue(target,out var old);
         if (!begin && stage==old.Stage && retry==old.Retry) return;
         int count=old.Attempts+(begin?1:0);
-        stages[target]=(count,stage,retry);
-        report($"P2P · 第 {count} 次 · {stage}"+(retry>0?" · 已安排重试":""));
+        int label=old.Label==0?Interlocked.Increment(ref nextLabel):old.Label;
+        stages[target]=(label,count,stage,retry);
+        report($"P2P · 连接 {label} · 第 {count} 次 · {stage}"+(retry>0?" · 已安排重试":""));
     }
     internal string? Diagnostic(uint target)
     {
         if (!stages.TryGetValue(target,out var s)) return null;
         long seconds=Math.Max(0,(s.Retry-Environment.TickCount64+999)/1000);
-        return $"第 {s.Attempts} 次 · {s.Stage}"+(seconds>0?$" · {seconds}s 后重试":"");
+        return $"连接 {s.Label} · 第 {s.Attempts} 次 · {s.Stage}"+(seconds>0?$" · {seconds}s 后重试":"");
     }
     internal string? DirectStatus(uint target)=>_direct.TryGetValue(target,out var lane)
         ? lane.Ready ? $"P2P 直连{(DirectSelected(target) ? "（选用）" : "（备用）")} · {lane.Quality(Environment.TickCount64).Describe()} · 收 {lane.Rx} 包/{lane.RxBytes} B · 发 {lane.Tx} 包/{lane.TxBytes} B" : (lane.Finished ? "P2P 验证未通过 · 使用中继" : $"P2P 探测中（{lane.Paths} 个候选） · 使用中继")
