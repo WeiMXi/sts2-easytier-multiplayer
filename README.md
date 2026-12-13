@@ -1,4 +1,4 @@
-# STS2 LAN Connect · v0.2.20 测试版
+# STS2 LAN Connect · v0.2.21 测试版
 
 《杀戮尖塔 2》非官方多人联机 Mod。支持局域网 IP 直连、Steam 好友邀请和房间码。远程房间在游戏进程内运行 C# 传输，兼容 EasyTier 中继，无需启动独立程序或安装虚拟网卡。
 

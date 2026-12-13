@@ -168,6 +168,8 @@ if bond=="managed-direct":
    threading.Thread(target=mapping6,args=(role,),daemon=True).start()
    threading.Thread(target=pump6,args=(role,),daemon=True).start()
 many=os.environ.get("FIX_MANY")=="1"
+players=int(os.environ.get("FIX_PLAYERS","6"))
+assert players in (6,8,12,16)
 with socket.socket() as down:
  down.bind(("127.0.0.1",0)); down_port=down.getsockname()[1]
 unavailable=f"tcp://127.0.0.1:{down_port}"
@@ -213,11 +215,11 @@ try:
   if r.poll() is not None: raise RuntimeError("relay failed")
  cmd=[godot,"--headless","--path",str(base/"probe")]
  h=start("host",cmd)
- peers=[start("guest-"+str(i) if many else "guest",cmd,index=i) for i in range(5 if many else 1)]
+ peers=[start("guest-"+str(i) if many else "guest",cmd,index=i) for i in range(players-1 if many else 1)]
  if os.environ.get("FIX_OBSERVER")=="1":
   assert bond=="direct" and not many
   peers.append(start("observer",cmd,index=1))
- end=time.monotonic()+100
+ end=time.monotonic()+(200 if many else 100)
  injected=False
  while time.monotonic()<end:
   if any(p.poll() not in (None,0) for p in [h,*peers]): break

@@ -141,7 +141,12 @@ internal static class LanLobbyCharacterAssignmentUi
                 ? _players[_playerOptions.Selected] : 0;
             _playerOptions.Clear();
             _players = candidates;
-            foreach (ulong id in candidates) _playerOptions.AddItem(LanPlayerProfileRegistry.Resolve(id));
+            foreach (ulong id in candidates)
+            {
+                int seat = _lobby.Players.FindIndex(p => p.id == id) + 1;
+                string name = LanPlayerProfileRegistry.Resolve(id);
+                _playerOptions.AddItem($"第 {seat} 位 · {name}");
+            }
             if (candidates.Length != 0) _playerOptions.Select(Math.Max(0, Array.IndexOf(candidates, selected)));
             _rosterVersion = LanPlayerProfileRegistry.Version;
         }
@@ -158,7 +163,7 @@ internal static class LanLobbyCharacterAssignmentUi
             _currentOptions = choices;
         }
         _send.Disabled = choices == 0;
-        _status.Text = choices == 0 ? "等待尚未准备的队友加入。" : _session.Status.Length > 0 ? _session.Status : "仅显示该队友已解锁的角色。";
+        _status.Text = choices == 0 ? "等待尚未准备的队友加入。" : _session.Status.Length > 0 ? _session.Status : $"已准备 {_lobby.Players.Count(p => p.isReady)}/{_lobby.Players.Count} · 仅显示已解锁角色。";
     }
 
     internal static void Clear()

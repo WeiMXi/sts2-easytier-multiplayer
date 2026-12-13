@@ -21,6 +21,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
 {
     const BindingFlags F = BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.Instance;
     ulong GuestId=>ulong.MaxValue-11-(ulong)GuestIndex;
+    int Capacity => int.TryParse(Env("FIX_PLAYERS"),out var n) ? n : 6;
     int GuestIndex=>int.TryParse(Env("FIX_INDEX"),out var i)?i:0;
     NetHostGameService? _host;
     NetClientGameService? _client;
@@ -52,7 +53,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
     NetHostGameService Start(object lease)
     {
         var h=new NetHostGameService(PeerVersionInfo.LocalDefault());
-        var error=h.StartENetHost(33771,6);
+        var error=h.StartENetHost(33771,Capacity);
         Check(error is null && h.IsConnected,"native game ENet host bound");
         Static("AttachGameService",lease,h);
         _host=h; return h;
@@ -701,47 +702,63 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
     {
         var lease=await Lease(true);
         var h=Start(lease);
-        var lobby=new StartRunLobby(GameMode.Standard,false,h,this,6);
-        Check(lobby.AddLocalHostPlayer(new UnlockState([],[],0,0),0,0).HasValue,"native six-player lobby host added");
+        var lobby=new StartRunLobby(GameMode.Standard,false,h,this,Capacity);
+        Check(lobby.AddLocalHostPlayer(new UnlockState([],[],0,0),0,0).HasValue,"native large-room lobby host added");
         File.WriteAllText(Path.Combine(_sync,"host-code"),(string)_room.GetType().GetMethod("Encode",F)!.Invoke(_room,null)!);
+        long opened=System.Environment.TickCount64;
         Signal("open");
-        await Wait(()=>lobby.Players.Count==6 && Enumerable.Range(0,5).All(i=>Seen("guest-ready-"+i)),
-            "five simultaneous guests complete game join",30000);
-        var values=Enumerable.Range(0,5).Select(i=>uint.Parse(File.ReadAllText(Path.Combine(_sync,"guest-ready-"+i)))).ToArray();
-        Check(values.Distinct().Count()==5 && h.ConnectedPeers.Count==5,"six-player native lobby with five distinct virtual addresses");
+        await Wait(()=>lobby.Players.Count==Capacity && Enumerable.Range(0,Capacity-1).All(i=>Seen("guest-ready-"+i)),
+            "all simultaneous guests complete game join",60000);
+        var values=Enumerable.Range(0,Capacity-1).Select(i=>uint.Parse(File.ReadAllText(Path.Combine(_sync,"guest-ready-"+i)))).ToArray();
+        Check(values.Distinct().Count()==Capacity-1 && h.ConnectedPeers.Count==Capacity-1,"large-room native lobby with distinct virtual addresses");
+        Check(lobby.Players.Count == Capacity, $"native roster contains {Capacity} players");
         await CheckHud();
         BindChat(h);
+        var snapshot = Chat.GetMethod("GetEntriesSnapshot",F)!;
+        Check(ReferenceEquals(snapshot.Invoke(null,null),snapshot.Invoke(null,null)), "chat snapshot reused until next change");
         Signal("done");
         await Wait(()=>Seen("paused"), "one peer paused");
         SendChat("healthy-check");
         await Wait(()=>HasChat("healthy-reply", GuestId-1), "healthy peer replies while another is stalled");
-        Check(!Seen("unpaused") && h.ConnectedPeers.Count==5, "one stalled guest does not block a healthy guest");
+        Check(!Seen("unpaused") && h.ConnectedPeers.Count==Capacity-1, "one stalled guest does not block a healthy guest");
         await Wait(()=>HasChat("resumed-reply", GuestId), "paused peer resumes");
-        Check(h.ConnectedPeers.Count==5, "all five guest IDs remain connected after the pause");
-        for (int i=0;i<5;i++)
+        Check(h.ConnectedPeers.Count==Capacity-1, "all guest IDs remain connected after the pause");
+        var provider=(Delegate)Get(Static("GetHudEndpoint")!,"ManagedSnapshot")!;
+        var relay=((System.Collections.IEnumerable)Get(provider.DynamicInvoke()!,"Peers")!).Cast<object>().First(x=>(bool)Get(x,"Public")!);
+        Check(Get(relay,"TxBytes") is ulong tx && tx>0 && Get(relay,"RxBytes") is ulong rx && rx>0,
+            $"relay sample players={Capacity} elapsedMs={System.Environment.TickCount64-opened} txBytes={Get(relay,"TxBytes")} rxBytes={Get(relay,"RxBytes")}");
+        if (Env("FIX_REJOIN")=="1")
+        {
+            Signal("cycle");
+            await Wait(()=>Seen("out-0") && Seen("out-1") && lobby.Players.Count==Capacity-2,"two seats released");
+            Signal("return");
+            await Wait(()=>Seen("back-0") && Seen("back-1") && lobby.Players.Count==Capacity,"two simultaneous rejoins",45000);
+            Check(h.ConnectedPeers.Count==Capacity-1,"full roster after simultaneous rejoin");
+        }
+        for (int i=0;i<Capacity-1;i++)
         {
             Signal("leave-"+i);
-            await Wait(()=>Seen("guest-done-"+i) && h.ConnectedPeers.Count==4-i, "release each seat");
+            await Wait(()=>Seen("guest-done-"+i) && h.ConnectedPeers.Count==Capacity-2-i, "release each seat");
         }
         Static("DisconnectAndStop",lease);
     }
 
     async Task ManyGuest(Assembly mod)
     {
-        await Wait(()=>Seen("open"),"host ready");
+        await Wait(()=>Seen("open"),"host ready",60000);
         _room=_room.GetType().GetMethod("Decode",F)!.Invoke(null,[File.ReadAllText(Path.Combine(_sync,"host-code"))])!;
         var lease=await Lease(false);
         var result=await Join(mod,lease);
         var message=Find<MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby.ClientLobbyJoinResponseMessage>(result);
-        Check(message.HasValue,"six-player fixture received native roster");
-        var lobby=new StartRunLobby(GameMode.Standard,false,_client!,this,6);
+        Check(message.HasValue,"large-room fixture received native roster");
+        var lobby=new StartRunLobby(GameMode.Standard,false,_client!,this,Capacity);
         lobby.InitializeFromMessage(message!.Value);
-        Check(_client!.IsConnected && _client.NetId==GuestId,"six-player fixture guest joined real lobby");
+        Check(_client!.IsConnected && _client.NetId==GuestId,"large-room fixture guest joined real lobby");
         uint assigned=(uint)Get(Get(_session.GetField("_process",F)!.GetValue(null)!,"Peer")!,"VirtualIp")!;
         await CheckHud();
         File.WriteAllText(Path.Combine(_sync,"guest-ready-"+GuestIndex),assigned.ToString());
-        await Wait(()=>Seen("done"),"host confirms addresses",22000);
         BindChat(_client);
+        await Wait(()=>Seen("done"),"host confirms addresses",65000);
         if (GuestIndex == 0)
         {
             // Stop pumping only this test client's game socket. Other processes keep ticking.
@@ -758,7 +775,21 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             await Wait(()=>HasChat("healthy-check",1), "healthy peer receives host message");
             SendChat("healthy-reply");
         }
-        await Wait(()=>Seen("leave-"+GuestIndex), "host releases seat", 45000);
+        if (Env("FIX_REJOIN")=="1" && GuestIndex<2)
+        {
+            await Wait(()=>Seen("cycle"),"waiting for rejoin test");
+            _client.Disconnect(NetError.Quit,true);
+            await Wait(()=>!(bool)_session.GetProperty("IsRunning",F)!.GetValue(null)!, "guest session released");
+            Signal("out-"+GuestIndex);
+            await Wait(()=>Seen("return"),"host released both seats");
+            var again=await Join(mod,await Lease(false));
+            var response=Find<MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby.ClientLobbyJoinResponseMessage>(again);
+            Check(response.HasValue && _client.IsConnected && _client.NetId==GuestId,"returning player keeps ID");
+            lobby=new StartRunLobby(GameMode.Standard,false,_client,this,Capacity);
+            lobby.InitializeFromMessage(response!.Value);
+            Signal("back-"+GuestIndex);
+        }
+        await Wait(()=>Seen("leave-"+GuestIndex), "host releases seat", 90000);
         _client.Disconnect(NetError.Quit,true);
         await Wait(()=>!(bool)_session.GetProperty("IsRunning",F)!.GetValue(null)!, "guest drain completes");
         Signal("guest-done-"+GuestIndex);

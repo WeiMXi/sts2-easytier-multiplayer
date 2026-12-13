@@ -28,6 +28,18 @@ internal static class LanCombatLog
 
     public static int Version { get; private set; }
 
+    private static int _snapshotVersion = -1;
+    private static IReadOnlyList<string> _snapshot = [];
+    internal static IReadOnlyList<string> VisibleSnapshot()
+    {
+        if (_snapshotVersion != Version)
+        {
+            _snapshot = Array.AsReadOnly(Entries.ToArray());
+            _snapshotVersion = Version;
+        }
+        return _snapshot;
+    }
+
     public static string[] GetEntriesSnapshot() => Entries.ToArray();
 
     public static void Tick()
