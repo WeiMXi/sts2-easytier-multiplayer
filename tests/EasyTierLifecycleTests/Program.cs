@@ -421,3 +421,26 @@ Check(Level(.25,6000,true)==1 && Level(.25,7000,false,900)==1 && Level(.6,8000)=
 var budget24 = new ExtraBudget(4096);
 Check(budget24.Spend(1024,0) && !budget24.Spend(1,0) && budget24.Spend(512,125)
     && !budget24.Spend(513,250), "extra traffic obeys byte budget and burst cap");
+
+var encoder25 = new PacketRepair.Encoder();
+byte[] odd25 = BondTransport.Frame([1, 0, 255], 1);
+byte[] even25 = BondTransport.Frame(Enumerable.Range(0,1400).Select(i=>(byte)i).ToArray(), 2);
+encoder25.Push(odd25,1);
+byte[] parity25 = encoder25.Push(even25,2)!;
+foreach (bool parityFirst in new[]{true,false})
+foreach (bool missingOdd in new[]{true,false})
+{
+    var rx = new PacketRepair.Receiver();
+    var known = missingOdd ? even25 : odd25;
+    var missing = missingOdd ? odd25 : even25;
+    rx.Admit(parityFirst ? parity25 : known,true,3);
+    var output = rx.Admit(parityFirst ? known : parity25,true,4);
+    Check(output.Repaired!.SequenceEqual(missing) && rx.Admit(missing,true,5).Duplicate &&
+        rx.Admit(parity25,true,6).Repaired==null, $"FEC lengths and exactly-once: parityFirst={parityFirst}, missingOdd={missingOdd}");
+}
+var stale25 = new PacketRepair.Receiver();
+stale25.Admit(odd25,true,0);
+Check(stale25.Admit(parity25,true,1300).Repaired==null && stale25.Admit(parity25,false,1400).Original==null,
+    "expired or disabled parity cannot become game data");
+encoder25.Push(odd25,1);
+Check(encoder25.Push(even25,400)==null,"sparse game traffic never waits for a parity group");

@@ -49,19 +49,10 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 throw new InvalidOperationException("Direct session is unavailable");
             _direct[target]=new ManagedDirectLane(endpoints,key,salt,host,async(frame,ct)=>{
                 if(host)
-                {
-                    if(!guests.TryGetValue(target,out var participant) || !Decode(frame,participant.Seen))return false;
-                    await participant.Socket.SendAsync(frame.AsMemory(Header),ct);
-                    participant.Choice.History.Received(frame.Length - Header);
-                }
-                else
-                {
-                    int source=allowed();
-                    if(source is <1 or >65535 || !Decode(frame,hostSeen))return false;
-                    await _directGuestSocket!.SendAsync(frame.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,source),ct);
-                    _guestChoice.History.Received(frame.Length - Header);
-                }
-                return true;
+                    return guests.TryGetValue(target,out var participant) &&
+                        await Deliver(frame,participant,participant.Socket,0,ct);
+                int local=allowed();
+                return local is >0 and <=65535 && await Deliver(frame,null,_directGuestSocket!,local,ct);
             },_directStop,socket);
         }
     }
@@ -110,18 +101,10 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             _labRemote=remote;
             _lab=new DirectLaneLab(localPort,remotePort,key,salt,host,async(frame,ct)=>{
                 if(host)
-                {
-                    if(!guests.TryGetValue(remote,out var participant) || !Decode(frame,participant.Seen))return false;
-                    await participant.Socket.SendAsync(frame.AsMemory(Header),ct);
-                    participant.Choice.History.Received(frame.Length - Header);
-                }
-                else
-                {
-                    int port=allowed();
-                    if(port is <1 or >65535 || !Decode(frame,hostSeen))return false;
-                    await _labGuestSocket!.SendAsync(frame.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,port),ct);
-                }
-                return true;
+                    return guests.TryGetValue(remote,out var participant) &&
+                        await Deliver(frame,participant,participant.Socket,0,ct);
+                int local=allowed();
+                return local is >0 and <=65535 && await Deliver(frame,null,_labGuestSocket!,local,ct);
             },_labStop,adopted);
         }
     }
@@ -240,7 +223,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             Array.Fill(values, -100000L);
             return values;
         }
-        internal readonly SequenceWindow Seen=new();
+        internal readonly PacketRepair.Receiver Seen=new();
         internal readonly PacketPacing Pacing = new();
         internal long TxSequence;
         internal readonly PathSelection Choice=new();
@@ -271,22 +254,41 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         }
     }
     private PacketPolicy localPolicy;
-    private readonly SequenceWindow hostSeen=new();
-    private static byte[] Frame(byte[] payload, ulong number)
+    private readonly PacketRepair.Receiver hostSeen=new();
+    internal static byte[] Frame(byte[] payload, ulong number)
     {
         var frame=new byte[payload.Length+Header];
-        BinaryPrimitives.WriteUInt32LittleEndian(frame,0x53425433);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame,PacketRepair.Game);
         BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(4),number);
         payload.CopyTo(frame,Header);
         return frame;
     }
-    private bool Decode(byte[] data,SequenceWindow seen)
+    private long paritySent,recovered;
+    internal long ParitySent => Interlocked.Read(ref paritySent);
+    internal long Recovered => Interlocked.Read(ref recovered);
+
+    private async Task<bool> Deliver(byte[] data, Guest? guest, UdpClient socket, int localPort, CancellationToken ct)
     {
-        if(data.Length is <Header or >1400+Header ||
-          BinaryPrimitives.ReadUInt32LittleEndian(data)!=0x53425433) return false;
-        if(seen.Accept(BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(4)))) return true;
-        Interlocked.Increment(ref duplicates);
-        return false;
+        bool fec = (guest?.Policy ?? localPolicy) == PacketPolicy.Extreme;
+        var (first,second,duplicate) = (guest?.Seen ?? hostSeen).Admit(data,fec,Environment.TickCount64);
+        if (duplicate) Interlocked.Increment(ref duplicates);
+        if (second != null)
+        {
+            Interlocked.Increment(ref recovered);
+            if (first == null || PacketRepair.Number(second) < PacketRepair.Number(first))
+                (first,second) = (second,first);
+        }
+        if (first == null) return false;
+        var history = (guest?.Choice ?? _guestChoice).History;
+        async ValueTask Forward(byte[] frame)
+        {
+            if (guest != null) await socket.SendAsync(frame.AsMemory(Header),ct);
+            else await socket.SendAsync(frame.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,localPort),ct);
+            history.Received(frame.Length - Header);
+        }
+        await Forward(first);
+        if (second != null) await Forward(second);
+        return true;
     }
 
     internal async Task Run(bool sendRedundant,CancellationToken ct,PacketPolicy? policy=null)
@@ -471,6 +473,15 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         bool doubled = alternate >= 0 && alternate != used && Extra(item,alternate);
         if (!doubled && policy != PacketPolicy.DualPath && !early.Writer.TryWrite(item))
             Interlocked.Increment(ref suppressed);
+        if (policy == PacketPolicy.Extreme &&
+            (pacing.Encoder ??= new PacketRepair.Encoder()).Push(frame,now) is { } parity)
+        {
+            // A full-size direct frame leaves no space for two length bytes.
+            // Keep the MTU and use a verified relay for parity when available.
+            int lane = used == paths.Length && parity.Length > 1212 ? alternate : used;
+            if (lane < 0 || !late.Writer.TryWrite(item with { Frame=parity, Lane=lane }))
+                Interlocked.Increment(ref suppressed);
+        }
         if (copies >= 3 && !late.Writer.TryWrite(item)) Interlocked.Increment(ref suppressed);
     }
 
@@ -516,7 +527,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             return false;
         }
         Interlocked.Add(ref extraBytes,bytes);
-        Interlocked.Increment(ref redundant);
+        if (PacketRepair.IsParity(item.Frame)) Interlocked.Increment(ref paritySent);
+        else Interlocked.Increment(ref redundant);
         return true;
     }
 
@@ -560,15 +572,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(9),echo);
                 path.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,ack,0));
             }
-            else if(sp==Game && allowed() is >0 and <=65535 && Decode(data,hostSeen))
-            {
-                int destination=allowed();
-                if (destination > 0)
-                {
-                    await udp!.SendAsync(data.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,destination),ct);
-                    _guestChoice.History.Received(data.Length - Header);
-                }
-            }
+            else if(sp==Game && allowed() is int destination && destination is >0 and <=65535)
+                await Deliver(data,null,udp!,destination,ct);
             return;
         }
         if(sp!=GuestPort || source<0x0a000040 || source>0x0a0000f7) return;
@@ -610,11 +615,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(9),challenge);
             path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner));
         }
-        else if(dp==Game && guests.TryGetValue(source,out var peer) && Decode(data,peer.Seen))
-        {
-            await peer.Socket.SendAsync(data.AsMemory(Header),ct);
-            peer.Choice.History.Received(data.Length - Header);
-        }
+        else if(dp==Game && guests.TryGetValue(source,out var peer))
+            await Deliver(data,peer,peer.Socket,0,ct);
     }
     private async Task ReceiveHost(Guest g,uint who,CancellationToken ct)
     {
