@@ -38,6 +38,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         _life=CancellationTokenSource.CreateLinkedTokenSource(parent);
         _run=Run(receive);
     }
+    internal bool Busy => _send.Reader.Count >= 8;
     internal bool TrySend(byte[] payload) => payload.Length<=1212 && Ready && _send.Writer.TryWrite(payload);
     private async Task TryProbe(byte[] probe,IPEndPoint endpoint,CancellationToken ct)
     {

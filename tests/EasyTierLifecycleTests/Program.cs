@@ -410,3 +410,14 @@ var replayWindow = new BondTransport.SequenceWindow();
 Check(replayWindow.Accept(150) && replayWindow.Accept(23) && !replayWindow.Accept(23) &&
     !replayWindow.Accept(22) && !replayWindow.Accept(0) && replayWindow.Accept(500) &&
     !replayWindow.Accept(150), "128-slot receive window handles reordering, duplicates and stale data");
+
+var pacing24 = new PacketPacing();
+int Level(double loss,long at,bool busy=false,double rtt=80) =>
+    pacing24.Copies(PacketPolicy.Smart,new PathQuality(rtt,5,loss,12),at,busy);
+Check(Level(0,0)==1 && Level(.08,1000)==2 && Level(.21,2000)==3 &&
+    Level(0,3000)==3 && Level(0,5100)==1, "smart packet recovery holds then backs off");
+Check(Level(.25,6000,true)==1 && Level(.25,7000,false,900)==1 && Level(.6,8000)==1,
+    "busy or severely degraded paths suppress extra copies");
+var budget24 = new ExtraBudget(4096);
+Check(budget24.Spend(1024,0) && !budget24.Spend(1,0) && budget24.Spend(512,125)
+    && !budget24.Spend(513,250), "extra traffic obeys byte budget and burst cap");

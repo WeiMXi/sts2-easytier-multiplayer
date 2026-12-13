@@ -137,9 +137,10 @@ internal static partial class EasyTierNodeSettings
         direct.Name = "direct";
         advanced.AddChild(direct);
         var packets = new OptionButton { Name = "PacketPolicy",
-            TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。可能增加流量。" };
+            TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。智能模式按探测丢包与抖动调整，拥塞时优先单发。额外流量受限。" };
         packets.AddItem("节省流量 · 单发", (int)PacketPolicy.Single);
         packets.AddItem("仅主备双发 · 旧版", (int)PacketPolicy.DualPath);
+        packets.AddItem("智能加速 · 1 至 3 份", (int)PacketPolicy.Smart);
         packets.AddItem("稳定优先 · 最多两份", (int)PacketPolicy.Stable);
         packets.Select(packets.GetItemIndex((int)selection.EffectivePackets));
         PacketPolicy Policy() => (PacketPolicy)packets.GetSelectedId();
