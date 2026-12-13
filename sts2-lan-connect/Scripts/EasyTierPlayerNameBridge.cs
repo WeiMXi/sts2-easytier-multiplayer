@@ -13,11 +13,15 @@ internal static class EasyTierPlayerNameBridge
     {
         try
         {
-            var target = AccessTools.Method(typeof(PlatformUtil), nameof(PlatformUtil.GetPlayerName),
+            // Creature.Name and native nameplates call the raw overload directly.
+            foreach (var method in new[] { nameof(PlatformUtil.GetPlayerName), "GetPlayerNameRaw" })
+            {
+            var target = AccessTools.Method(typeof(PlatformUtil), method,
                 new[] { typeof(PlatformType), typeof(ulong) });
-            if (target is null) return;
+            if (target is null) continue;
             new Harmony("sts2_lan_connect.easytier_display_names").Patch(target,
                 prefix: new HarmonyMethod(typeof(EasyTierPlayerNameBridge), nameof(UseRoomDisplayName)));
+            }
         }
         catch (Exception ex)
         {

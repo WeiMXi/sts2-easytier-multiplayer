@@ -90,9 +90,11 @@ internal static class EasyTierSession
                     if(target==0 || DirectPairs.Values.Any(pair=>pair.Target==target)) continue;
                     var pair=new ManagedProof.ManagedDirectRendezvous(service,bond,id,target);
                     DirectPairs[id]=entry=(target,pair);
+                    bond.NoteStage(target,pair.Progress,begin:true);
                 }
-                if (entry.Pair.Revoked) continue;
+                if (entry.Pair.Revoked) { bond.NoteStage(entry.Target,entry.Pair.Progress); continue; }
                 entry.Pair.Tick();
+                bond.NoteStage(entry.Target,entry.Pair.Progress);
                 if (bond.IsDirectReady(entry.Target))
                 {
                     Retries.Remove(id);
@@ -106,6 +108,7 @@ internal static class EasyTierSession
                     if (!Retries.TryGetValue(id, out var retry)) Retries[id] = retry = new();
                     retry.Failed(now, Random.Shared.Next(1501));
                     if (now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
+                    bond.NoteStage(entry.Target,entry.Pair.Progress,retry.Due);
                 }
             }
         }

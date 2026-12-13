@@ -60,6 +60,9 @@ static void Run(Assembly mod)
         MethodInfo caller = typeof(PlatformUtil).GetMethod(nameof(PlatformUtil.GetPlayerName), [typeof(PlatformType), typeof(ulong)])!;
         Check((string?)caller.Invoke(null, [PlatformType.None, host]) == "房主昵称", "real PlatformUtil API returns EasyTier host alias");
         Check((string?)caller.Invoke(null, [PlatformType.None, member]) == "好友别名", "real PlatformUtil API returns EasyTier member alias");
+        var raw = typeof(PlatformUtil).GetMethod("GetPlayerNameRaw",flags,null,[typeof(PlatformType),typeof(ulong)],null)!;
+        Check((string?)raw.Invoke(null,[PlatformType.None,host])=="房主昵称" &&
+              (string?)raw.Invoke(null,[PlatformType.None,member])=="好友别名","combat raw name API uses room aliases for both players");
         set.Invoke(null, [member, "新昵称"]);
         Check((string?)caller.Invoke(null, [PlatformType.None, member]) == "新昵称", "API uses the latest synced nickname, not a frozen cache");
         Check(PassThrough(PlatformType.Steam, member), "Steam platform queries are untouched");

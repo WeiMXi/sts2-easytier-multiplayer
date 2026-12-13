@@ -787,7 +787,10 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         if (!string.IsNullOrEmpty(name)) return name;
         string fallback = peer.Local ? LanPlayerProfileSync.ResolveLocalName()
             : LanPlayerProfileSync.ResolveFriendName(peer.SteamId);
-        return fallback.Length != 0 ? fallback : peer.Name;
+        if (fallback.Length != 0) return fallback;
+        return peer.Local ? "本机" : peer.Ip == EasyTierRoom.HostIp ? "房主" :
+            ulong.TryParse(peer.Name,out _) || peer.Name.Equals("Test Host",StringComparison.OrdinalIgnoreCase)
+                ? "队友" : peer.Name;
     }
 
     internal readonly record struct Quality(double? Rtt, double? Loss, bool Game, bool StaleLink = false)
@@ -1302,12 +1305,12 @@ internal sealed partial class EasyTierTopologyView : Control
             PlaceLabel(new Rect2(x, y0 + 43, CardWidth - 24, 20),
                 "IP  " + (peer.Ip ?? "—"), 15, EasyTierOverlayStyle.Ink);
             if (peer.Local)
-                PlaceLabel(new Rect2(x, y0 + 67, CardWidth - 24, 20), peer.Name, 15, Blue);
+                PlaceLabel(new Rect2(x, y0 + 67, CardWidth - 24, 20), "本机", 15, Blue);
             else
             {
                 var qualityLabel = PlaceLabel(new Rect2(x, y0 + 66, CardWidth - 24, 22),
                     q.Card, 16, q.Color);
-                if (!peer.Public && peer.Name != _nickname!(peer))
+                if (!peer.Public && peer.Name != _nickname!(peer) && !ulong.TryParse(peer.Name,out _) && !peer.Name.Equals("Test Host",StringComparison.OrdinalIgnoreCase))
                     PlaceLabel(new Rect2(x, y0 + 89, CardWidth - 24, 20), "主机  " + peer.Name, 14, EasyTierOverlayStyle.Muted);
                 var sent = PlaceLabel(new Rect2(x, y0 + 111, CardWidth - 24, 20), "↑ " + peer.Sent, 14, EasyTierOverlayStyle.Ink);
                 var received = PlaceLabel(new Rect2(x, y0 + 132, CardWidth - 24, 20), "↓ " + peer.Received, 14, EasyTierOverlayStyle.Ink);

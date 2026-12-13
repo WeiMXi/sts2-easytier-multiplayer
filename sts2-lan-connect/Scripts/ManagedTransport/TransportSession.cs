@@ -13,6 +13,15 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
     internal BondTransport? Bond { get; private set; }
     internal bool DirectEnabled => directEnabled;
     internal Peer? Peer => Bond?.Best ?? _solo;
+    internal static string RelayTitle(Uri uri,int lane)
+    {
+        var key=EasyTierPeerCatalog.Key(uri.AbsoluteUri);
+        var node=EasyTierPeerCatalog.Public.FirstOrDefault(n=>EasyTierPeerCatalog.Key(n.Endpoint)==key);
+        if (node is null) return $"自定义中继 {lane+1}";
+        var parts=node.Label.Split('·',StringSplitOptions.TrimEntries);
+        return parts[0]+"中继"+(parts.Length>1?" · "+parts[1]:"");
+    }
+
     internal Uri Relay => links[0].Endpoint.Uri;
     internal string Token { get; } = EasyTierHudIdentity.NewToken();
     private readonly object _lifeGate = new();
@@ -79,7 +88,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         string Ip(uint n)=>new IPAddress(new[] {(byte)(n>>24),(byte)(n>>16),(byte)(n>>8),(byte)n}).ToString();
         var physical=Bond?.Links ?? [(Relay,peer)];
         var active=physical.Where(x=>x.Peer.LinkReady && x.Peer.RelayId!=0).ToArray();
-        var names=active.GroupBy(x=>x.Peer.RelayId).ToDictionary(g=>g.Key,g=>g.First().Uri.Authority);
+        var names=active.GroupBy(x=>x.Peer.RelayId).ToDictionary(g=>g.Key,g=>RelayTitle(g.First().Uri,Array.FindIndex(links,l=>l.Endpoint.Uri==g.First().Uri)));
         var rows = new List<EasyTierHudPeer>
         {
             new(peer.Id,endpoint.Hostname,endpoint.SteamId,0,endpoint.Token,Ip(peer.VirtualIp),true,false,0,0,null,
@@ -88,9 +97,9 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             { ManagedDetail=Bond is null?null:$"双发 {Bond.RedundantPackets} · 去重 {Bond.DuplicatesBeforeEnet} · 本地队列丢弃 {Bond.Drops}" }
         };
         foreach(var (uri,link) in active.DistinctBy(x=>x.Peer.RelayId))
-            rows.Add(new(link.RelayId,uri.IsDefaultPort?uri.Host:uri.Authority,0,0,null,null,false,true,link.RelayId,1,
+            rows.Add(new(link.RelayId,names[link.RelayId],0,0,null,null,false,true,link.RelayId,1,
                 link.LastRttMs<0?null:link.LastRttMs,(ulong)link.RelayRx,(ulong)link.RelayTx,
-                (ulong)link.RelayRxBytes,(ulong)link.RelayTxBytes) {Tunnel=uri.Scheme,ManagedDetail=$"重拨 {link.Reconnects} · 拒收 {link.Rejected}"});
+                (ulong)link.RelayRxBytes,(ulong)link.RelayTxBytes) {Tunnel=uri.Scheme,ManagedDetail=$"地址 {uri.Authority} · 重拨 {link.Reconnects} · 拒收 {link.Rejected}"});
         foreach(var paths in active.OrderByDescending(x=>ReferenceEquals(x.Peer,peer))
             .SelectMany(x=>x.Peer.Routes.Select(route=>(x.Peer.RelayId,Route:route))).GroupBy(x=>x.Route.Id))
         {
@@ -112,6 +121,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             }));
             long directRtt=directSelected?Bond!.DirectRtt(route.Ip):-1;
             if(Bond?.DirectStatus(route.Ip) is {} direct) details = details is null ? direct : direct+"；"+details;
+            if(Bond?.Diagnostic(route.Ip) is {} stage) details=stage+"；"+details;
             rows.Add(new(route.Id,token is not null || display.Length==0?ip:display,0,0,token,ip,false,false,
                 directSelected?route.Id:Bond is null?via:(lanes.FirstOrDefault(l => l.Selected && l.Ready)?.Id ?? 0),directSelected?1:-1,
                 directRtt>=0?directRtt:null,

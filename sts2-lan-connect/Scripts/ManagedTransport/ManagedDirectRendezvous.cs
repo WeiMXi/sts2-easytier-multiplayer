@@ -75,6 +75,19 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     private ushort guestPort, hostPort;
     private enum Phase { Idle, Hello, AwaitHost, AwaitProof, Active, Failed, Revoked, GatherGuest, GatherHost }
     private Phase stage;
+    private string? failure;
+    internal string Progress => failure ?? (stage switch
+    {
+        Phase.GatherGuest or Phase.GatherHost => "本机地址发现中",
+        Phase.AwaitHost or Phase.AwaitProof => "交换候选地址与验证信息",
+        Phase.Active when bond.IsDirectReady(remote) => "直连验证成功",
+        Phase.Active when bond.IsDirectFinished(remote) => "直连验证失败或已中断",
+        Phase.Active => "双向 UDP 探测中",
+        Phase.Failed when MappingFailed => "未发现可用地址",
+        Phase.Failed => "协商未通过",
+        Phase.Revoked => "对端终止协商",
+        _ => "等待对端协商"
+    });
     internal int CandidatesSent {get;private set;}
     internal int Rejected {get;private set;}
     internal bool Negotiated {get;private set;}
@@ -171,7 +184,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         Begin();
         if(Environment.TickCount64>deadline && stage != Phase.Active)
         {
-            if(stage != Phase.Failed) { discoveryLife.Cancel(); pendingSocket?.Dispose(); pendingSocket=null; stage = Phase.Failed; }
+            if(stage != Phase.Failed) { failure=Progress+"（超时）"; discoveryLife.Cancel(); pendingSocket?.Dispose(); pendingSocket=null; stage = Phase.Failed; }
         }
         if(discovery is not {IsCompleted:true} finished)return;
         discovery=null;
