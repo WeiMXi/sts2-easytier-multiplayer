@@ -161,7 +161,7 @@ internal static partial class EasyTierNodeSettings
                 file.WriteLine($"Mod {typeof(EasyTierNodeSettings).Assembly.GetName().Version} · 游戏程序集 {typeof(MegaCrit.Sts2.Core.Nodes.NGame).Assembly.GetName().Version} · {System.Environment.OSVersion.Platform}");
                 file.WriteLine($"当前勾选 {strategy} · P2P {direct}");
                 if (EasyTierSession.DiagnosticsBond is { } bond)
-                    file.WriteLine($"当前会话 · 副本 {bond.RedundantPackets} · 校验 {bond.ParitySent} · 额外入队 {bond.ExtraBytes} B · 恢复 {bond.Recovered} · 去重 {bond.DuplicatesBeforeEnet} · 受限 {bond.Suppressed}");
+                    file.WriteLine($"当前会话 · 副本 {bond.RedundantPackets} · 校验 {bond.ParitySent} · 额外入队 {bond.ExtraBytes} B · 恢复 {bond.Recovered} · 去重 {bond.DuplicatesBeforeEnet} · 忙碌或失败 {bond.Suppressed} · 限流 {bond.Limited} · 过期 {bond.Expired}\n中继附加发送 {bond.RelayExtras} 包 · 预算估算 {bond.RelayCost} B（含预留封装，不含底层重传）");
                 file.WriteLine(EasyTierSession.LocalStatistics());
                 file.WriteLine(finished!.Summary);
                 file.WriteLine(finished.Details);

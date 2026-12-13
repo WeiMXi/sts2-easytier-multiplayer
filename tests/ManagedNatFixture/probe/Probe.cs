@@ -706,8 +706,54 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
 
     private void ReportPackets(object bond)
     {
-        string[] fields=["RedundantPackets","ParitySent","ExtraBytes","Recovered","DuplicatesBeforeEnet","Suppressed"];
+        string[] fields=["RedundantPackets","ParitySent","ExtraBytes","Recovered","DuplicatesBeforeEnet","Suppressed","RelayExtras","RelayCost","Limited","Expired"];
         Check(true,"overlay "+string.Join(" ",fields.Select(n=>n+"="+Get(bond,n))));
+    }
+
+    private async Task Soak(bool host)
+    {
+        if (!int.TryParse(Env("FIX_SOAK"), out int rounds) || rounds < 1) return;
+        var bond = Get(CurrentTransport(),"Bond")!;
+        long Sum(string field) => ((Array)Get(bond,"Peers")!).Cast<object>().Sum(peer=>(long)Get(peer,field)!);
+        long Count(string field) => (long)Get(bond,field)!;
+        int Copies(string text,ulong sender) => ((System.Collections.IEnumerable)Chat.GetMethod("GetEntriesSnapshot",F)!
+            .Invoke(null,null)!).Cast<object>().Count(x=>(string)Get(x,"Text")! == text && (ulong)Get(x,"SenderNetId")! == sender);
+        if (host)
+        {
+            await Wait(()=>Enumerable.Range(0,Capacity-1).All(i=>Seen("soak-ready-"+i)), "all soak participants ready");
+            Signal("soak-open");
+        }
+        else
+        {
+            Signal("soak-ready-"+GuestIndex);
+            await Wait(()=>Seen("soak-open"),"host starts soak",30000);
+        }
+        long start=System.Environment.TickCount64, sent=Sum("RelayTxBytes"), received=Sum("RelayRxBytes");
+        long extras=Count("ExtraBytes"), dup=Count("DuplicatesBeforeEnet"), parity=Count("ParitySent");
+        long skipped=Count("Suppressed"), drops=Count("Drops"),copies=Count("RedundantPackets");
+        for(int i=0;i<rounds;i++)
+        {
+            string ping="check-"+i, reply="echo-"+i;
+            if(host)
+            {
+                SendChat(ping);
+                await Wait(()=>Enumerable.Range(0,Capacity-1).All(n=>HasChat(reply,GuestId-(ulong)n)),"missing soak reply "+i);
+                if(_host!.ConnectedPeers.Count!=Capacity-1) throw new Exception("soak roster changed");
+            }
+            else
+            {
+                await Wait(()=>HasChat(ping,1),"missing soak request "+i);
+                SendChat(reply);
+            }
+            long remaining = start + (i+1)*1000L - System.Environment.TickCount64;
+            if (remaining>0) await Task.Delay((int)remaining);
+            if(host ? Enumerable.Range(0,Capacity-1).Any(n=>Copies(reply,GuestId-(ulong)n)!=1) : Copies(ping,1)!=1)
+                throw new Exception("soak duplicate or missing chat");
+            if ((i+1)%60==0 || i==rounds-1)
+                GD.Print($"PASS soak rounds={i+1} ms={System.Environment.TickCount64-start} tx={Sum("RelayTxBytes")-sent} rx={Sum("RelayRxBytes")-received} extra={Count("ExtraBytes")-extras} copies={Count("RedundantPackets")-copies} parity={Count("ParitySent")-parity} duplicates={Count("DuplicatesBeforeEnet")-dup} suppressed={Count("Suppressed")-skipped} drops={Count("Drops")-drops} heap={GC.GetTotalMemory(false)}");
+        }
+        if (!host) Signal("soak-done-"+GuestIndex);
+        else await Wait(()=>Enumerable.Range(0,Capacity-1).All(i=>Seen("soak-done-"+i)), "soak finish");
     }
 
     async Task ManyHost()
@@ -735,6 +781,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(!Seen("unpaused") && h.ConnectedPeers.Count==Capacity-1, "one stalled guest does not block a healthy guest");
         await Wait(()=>HasChat("resumed-reply", GuestId), "paused peer resumes");
         Check(h.ConnectedPeers.Count==Capacity-1, "all guest IDs remain connected after the pause");
+        await Soak(true);
         var provider=(Delegate)Get(Static("GetHudEndpoint")!,"ManagedSnapshot")!;
         var relay=((System.Collections.IEnumerable)Get(provider.DynamicInvoke()!,"Peers")!).Cast<object>().First(x=>(bool)Get(x,"Public")!);
         Check(Get(relay,"TxBytes") is ulong tx && tx>0 && Get(relay,"RxBytes") is ulong rx && rx>0,
@@ -845,6 +892,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             await Wait(()=>HasChat("healthy-check",1), "healthy peer receives host message");
             SendChat("healthy-reply");
         }
+        await Soak(false);
         if (Env("FIX_TARGET")=="1" && Env("FIX_REJOIN")=="1")
         {
             await Wait(()=>Seen("offers"),"host prepares target selector",45000);

@@ -27,6 +27,7 @@ internal static class WeakLinkChecks
     {
         var random = new Random(2601);
         var pacing = new PacketPacing();
+        var limiter = new ExtraLimiter();
         var encoder = new PacketRepair.Encoder();
         var receiver = new PacketRepair.Receiver();
         var expected = new Dictionary<ulong,byte[]>();
@@ -49,7 +50,7 @@ internal static class WeakLinkChecks
                 byte[]? message = lane<copies ? frame : lane==2 ? parity : null;
                 if (message==null) continue;
                 if (lane==0) original+=message.Length;
-                else if (pacing.Budget.Spend(message.Length,at)) extra+=message.Length;
+                else if (limiter.Reserve(pacing.Budget,message.Length,true,at)) extra+=message.Length;
                 else continue;
                 if (!drop) packets.Add((at+lag,message));
             }

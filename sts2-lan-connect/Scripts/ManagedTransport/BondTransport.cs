@@ -200,8 +200,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         internal readonly int Index=index, Lane=lane;
         internal readonly RelayDiscovery.Endpoint Endpoint=ep;
         internal readonly Peer Peer=peer;
-        internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes,uint Owner)> Queue=
-            Channel.CreateBounded<(uint,ushort,ushort,byte[],uint)>(new BoundedChannelOptions(64)
+        internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes,uint Owner,long? Expiry)> Queue=
+            Channel.CreateBounded<(uint,ushort,ushort,byte[],uint,long?)>(new BoundedChannelOptions(64)
                { SingleReader=true, FullMode=BoundedChannelFullMode.Wait });
         internal long Echo, Drops;
         internal readonly ProbeWindow<long> Probes = new(FreshMs, static (a, b) => a == b);
@@ -392,7 +392,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                     p.Probes.Issue(challenge, Environment.TickCount64, Interlocked.Read(ref p.LastConfirm) >= 0);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(1),challenge);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(9),Interlocked.Read(ref p.Echo));
-                    p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe,0));
+                    p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe,0,null));
                     if(p.Valid) ready.TrySetResult();
                 }
             }
@@ -405,9 +405,26 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                         identity.Sweep(now, address => _direct.ContainsKey(address), Retire);
                     nextSweep = now + 5000;
                 }
-                foreach (var pair in guests) RefreshChoice(pair.Key, pair.Value);
+                foreach (var pair in guests)
+                {
+                    var guest=pair.Value;
+                    if (guest.Policy==PacketPolicy.Extreme)
+                    {
+                        guest.Seen.Expire(now);
+                        Volatile.Read(ref guest.Pacing.Encoder)?.Expire(now);
+                    }
+                    RefreshChoice(pair.Key,guest);
+                }
             }
-            else RefreshChoice(HostIp, null);
+            else
+            {
+                if (localPolicy==PacketPolicy.Extreme)
+                {
+                    hostSeen.Expire(Environment.TickCount64);
+                    Volatile.Read(ref localPacing.Encoder)?.Expire(Environment.TickCount64);
+                }
+                RefreshChoice(HostIp,null);
+            }
             await Task.Delay(500,ct);
         }
     }
@@ -416,17 +433,27 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         await foreach(var datagram in p.Queue.Reader.ReadAllAsync(ct))
         {
-            await p.Peer.SendUdp(datagram.Destination,datagram.From,datagram.To,datagram.Bytes,ct,datagram.Owner);
+            if (datagram.Expiry is long until && Environment.TickCount64 > until)
+            {
+                Interlocked.Increment(ref expired);
+                continue;
+            }
+            bool sent = await p.Peer.SendUdp(datagram.Destination,datagram.From,datagram.To,datagram.Bytes,ct,datagram.Owner);
+            if (datagram.Expiry.HasValue && sent)
+            {
+                Interlocked.Increment(ref relayExtras);
+                Interlocked.Add(ref relayCost,datagram.Bytes.Length+ExtraLimiter.Envelope);
+            }
         }
     }
-    private bool Enqueue(int index, uint dest, ushort from, ushort to, byte[] frame, Guest? guest)
+    private bool Enqueue(int index, uint dest, ushort from, ushort to, byte[] frame, Guest? guest, long? expiry=null)
     {
         if (index < 0) return false;
         if (index == paths.Length)
             return _direct.TryGetValue(dest, out var lane) && lane.TrySend(frame);
         var path = paths[index];
         if (!Viable(path, dest, guest)) return false;
-        if (path.Queue.Writer.TryWrite((dest, from, to, frame, guest?.Owner ?? 0))) return true;
+        if (path.Queue.Writer.TryWrite((dest, from, to, frame, guest?.Owner ?? 0,expiry))) return true;
         Interlocked.Increment(ref path.Drops);
         return false;
     }
@@ -507,7 +534,12 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private readonly Channel<Repeat> late = RepeatQueue();
     private readonly PacketPacing localPacing = new();
-    private readonly ExtraBudget sessionBudget = new(128 * 1024);
+    private readonly ExtraLimiter limiter = new();
+    private long relayExtras, relayCost, expired, limited;
+    internal long RelayExtras => Interlocked.Read(ref relayExtras);
+    internal long RelayCost => Interlocked.Read(ref relayCost);
+    internal long Expired => Interlocked.Read(ref expired);
+    internal long Limited => Interlocked.Read(ref limited);
     private long extraBytes, suppressed;
     internal long ExtraBytes => Interlocked.Read(ref extraBytes);
     internal long Suppressed => Interlocked.Read(ref suppressed);
@@ -519,9 +551,18 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         long now = Environment.TickCount64;
         int bytes = item.Frame.Length;
-        if (Busy(index,item.Dest) || !(item.Guest?.Pacing ?? localPacing).Budget.Spend(bytes,now)
-            || !sessionBudget.Spend(bytes,now) ||
-            !Enqueue(index,item.Dest,item.From,item.To,item.Frame,item.Guest))
+        bool relayed = index < paths.Length;
+        if (Busy(index,item.Dest) || (relayed && !Viable(paths[index],item.Dest,item.Guest)))
+        {
+            Interlocked.Increment(ref suppressed);
+            return false;
+        }
+        if (!limiter.Reserve((item.Guest?.Pacing ?? localPacing).Budget,bytes,relayed,now))
+        {
+            Interlocked.Increment(ref limited);
+            return false;
+        }
+        if (!Enqueue(index,item.Dest,item.From,item.To,item.Frame,item.Guest,item.At+100))
         {
             Interlocked.Increment(ref suppressed);
             return false;
@@ -540,7 +581,11 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             if (left > 0) await Task.Delay((int)left,ct);
             if (ct.IsCancellationRequested) return;
             if (Environment.TickCount64 - item.At > delay + 60 ||
-                host && (!guests.TryGetValue(item.Dest,out var current) || current != item.Guest)) continue;
+                host && (!guests.TryGetValue(item.Dest,out var current) || current != item.Guest))
+            {
+                Interlocked.Increment(ref expired);
+                continue;
+            }
             Extra(item,item.Lane);
         }
     }
@@ -570,7 +615,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 Interlocked.Exchange(ref path.LastConfirm,now);
                 var ack=new byte[17]; ack[0]=4;
                 BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(9),echo);
-                path.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,ack,0));
+                path.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,ack,0,null));
             }
             else if(sp==Game && allowed() is int destination && destination is >0 and <=65535)
                 await Deliver(data,null,udp!,destination,ct);
@@ -613,7 +658,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             probes.Issue(challenge, now);
             var response=(byte[])data.Clone();response[0]=3;
             BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(9),challenge);
-            path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner));
+            path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner,null));
         }
         else if(dp==Game && guests.TryGetValue(source,out var peer))
             await Deliver(data,peer,peer.Socket,0,ct);
