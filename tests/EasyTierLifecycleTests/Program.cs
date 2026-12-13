@@ -215,6 +215,32 @@ Check(only.Routes == (-1, -1), "clear both indexes on outage");
 Check(Peer.RetryDelay(20, false) == 1000 && Peer.RetryDelay(0, true) == 1000 &&
     Peer.RetryDelay(2, true) == 2000 && Peer.RetryDelay(20, true) == 8000,
     "back off repeated failures only with a working alternate");
+Check(Peer.RemainingRetry(1100, 8, true, false) == 6900 &&
+    Peer.RemainingRetry(1100, 8, false, false) == 0 &&
+    Peer.RemainingRetry(100, 8, true, true) == 0, "loss of alternate or address change wakes retry");
+Check(!Peer.KeepaliveExpired(5000, 1000, 500) && Peer.KeepaliveExpired(5000, 1000, 1100) &&
+    !Peer.KeepaliveExpired(5000, 2500, 2000) && Peer.KeepaliveExpired(7600, 1000, 0),
+    "address change shortens silent-link timeout only until a new pong");
+var weak = new PathSelection();
+var prefer = RoutingMode.PreferDirect;
+var bad = fast with { Loss = .35 };
+Check(weak.Update([slow, fast], prefer, 0) == 1 && weak.Update([slow, bad], prefer, 500) == 0,
+    "degraded direct gives way to verified relay even in prefer-direct mode");
+Check(weak.Update([slow, fast], prefer, 3500) == 0 && weak.Update([slow, fast], prefer, 4500) == 1,
+    "cooldown avoids immediate P2P rebound");
+Check(weak.Update([null,bad], prefer, 5000) == 1 && weak.Update([null,null], prefer, 5200) == -1,
+    "degraded last path remains usable until unavailable");
+Check(weak.History.Read(6200).WaitingMs == 1000 && weak.Update([slow,null], prefer, 7000) == 0 &&
+    weak.History.Read(7000) is { Interruptions:1, Recoveries:1, Switches:2, LastRecoveryMs:1800, WaitingMs:-1 },
+    "complete outage and direct switches counted separately");
+var unaffected = new PathSelection();
+for (int n = 0; n < 21600; n++)
+{
+    unaffected.Update([slow,fast], prefer, n * 500L);
+    weak.Update([slow, n%2 == 0 ? bad : null], prefer, n * 500L + 8000);
+}
+Check(unaffected.History.Read(10800000) is { Switches:0, Interruptions:0, Delay.Length:60 } &&
+    unaffected.Current == 1 && weak.Current == 0, "three simulated hours isolate one weak peer from a healthy peer");
 int polls = 0;
 for (int i = 0; i < 12; i++)
 {

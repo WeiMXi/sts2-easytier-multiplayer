@@ -270,6 +270,36 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     internal static int RetryDelay(int failures, bool hasBackup) =>
         !hasBackup || failures < 2 ? 1000 : 1000 << Math.Min(failures - 1, 3);
 
+    // Debounced OS notifications are hints. Keep good links and all session identities.
+    private long networkChangedAt = -10000;
+    private long retryWakeAt = -10000;
+    internal void NetworkChanged(long changed)
+    {
+        Interlocked.Exchange(ref networkChangedAt, changed);
+        Interlocked.Exchange(ref retryWakeAt, Environment.TickCount64);
+    }
+
+    internal static bool KeepaliveExpired(long now, long pong, long changed) =>
+        now - pong > (changed > pong ? 3500 : 6500);
+
+    internal static int RemainingRetry(long elapsed, int failures, bool backup, bool changed) =>
+        changed ? 0 : Math.Max(0, RetryDelay(failures, backup) - (int)Math.Min(elapsed, 8000));
+
+    private async Task WaitForRetry(int failures, Func<bool>? hasBackup, CancellationToken ct)
+    {
+        long start = Environment.TickCount64;
+        // Re-check the alternate while waiting. A second failure must not leave us
+        // on the old eight-second backoff. Only disconnected links run this loop.
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            int left = RemainingRetry(Environment.TickCount64 - start, failures,
+                failures >= 2 && hasBackup?.Invoke() == true, Interlocked.Read(ref retryWakeAt) > start);
+            if (left == 0) return;
+            await Task.Delay(Math.Min(left, 250), ct);
+        }
+    }
+
     internal async Task Run(Uri endpoint, CancellationToken ct, bool discovered=false, Func<bool>? hasBackup=null)
     {
         while (!ct.IsCancellationRequested)
@@ -283,7 +313,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                 report?.Invoke("relay link interrupted; retrying original endpoint");
                 while (!ct.IsCancellationRequested)
                 {
-                    await Task.Delay(RetryDelay(failures++, hasBackup?.Invoke() == true), ct);
+                    await WaitForRetry(failures++, hasBackup, ct);
                     using var attempt=CancellationTokenSource.CreateLinkedTokenSource(ct);
                     attempt.CancelAfter(TimeSpan.FromSeconds(3));
                     try
@@ -319,7 +349,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             }
             catch(Exception e) when(!ct.IsCancellationRequested &&
                 (Transient(e) || e is ObjectDisposedException or InvalidDataException))
-            { await CloseLink(ct); await Task.Delay(RetryDelay(failures++, hasBackup?.Invoke() == true), ct); }
+            { await CloseLink(ct); await WaitForRetry(failures++, hasBackup, ct); }
         }
     }
 
@@ -361,7 +391,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         byte[] seq = new byte[4];
         while (!ct.IsCancellationRequested)
         {
-            if (Environment.TickCount64-Interlocked.Read(ref lastPong)>6500)
+            if (KeepaliveExpired(Environment.TickCount64, Interlocked.Read(ref lastPong), Interlocked.Read(ref networkChangedAt)))
                 throw new IOException("Relay stopped replying to keepalive");
             pingSequence=count++;
             Le(seq,pingSequence);

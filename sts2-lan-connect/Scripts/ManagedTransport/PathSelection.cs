@@ -12,9 +12,12 @@ internal readonly record struct PathQuality(double Rtt, double Jitter, double Lo
     internal string Describe() => Samples == 0 ? "延迟未知" :
         $"{Rtt:F0} ms · 抖动 {Jitter:F0} ms · 探测超时 {Loss:P0}";
 
+    // Completed probes only. One late echo cannot disqualify a new lane.
+    internal bool Degraded => Samples >= 4 && (Loss >= .25 || Rtt >= 650 || Jitter >= 250);
+
     internal double Score(RoutingMode mode, bool direct)
     {
-        if (direct && mode == RoutingMode.PreferDirect) return -1;
+        if (direct && mode == RoutingMode.PreferDirect && !Degraded) return -1;
         if (Samples == 0) return 100_000;
         return mode switch
         {
@@ -32,6 +35,8 @@ internal sealed class PathSelection
     private int current = -1;
     internal readonly RouteHistory History = new();
     private long since;
+    private long avoidDirectUntil;
+    private bool directWasDegraded;
     // Atomically publish primary and backup indexes so the send loop can use the
     // latest completed decision without scanning every relay on every game frame.
     private long published = -1;
@@ -49,7 +54,18 @@ internal sealed class PathSelection
     {
         lock (this)
         {
-            bool available = current >= 0 && paths[current].HasValue;
+            bool available = current >= 0 && current < paths.Length && paths[current].HasValue;
+            bool degraded = available && paths[current]!.Value.Degraded;
+            if (mode == RoutingMode.PreferDirect && paths.Length > 0)
+            {
+                if (paths[^1] is { Degraded: true })
+                {
+                    directWasDegraded = true;
+                    avoidDirectUntil = now + 4000;
+                }
+                else if (directWasDegraded && now >= avoidDirectUntil && paths[^1] is { Samples: >= 3 })
+                    directWasDegraded = false;
+            }
             int best = available ? current : -1;
             double bestScore = available ? paths[current]!.Value.Score(mode, current == paths.Length - 1)
                 : double.PositiveInfinity;
@@ -58,8 +74,10 @@ internal sealed class PathSelection
             {
                 if (paths[i] is not { } quality) continue;
                 bool direct = i == paths.Length - 1;
-                bool preferred = direct && mode == RoutingMode.PreferDirect;
-                if (available && !preferred && (now - since < 1600 || quality.Samples < 3)) continue;
+                bool preferred = direct && mode == RoutingMode.PreferDirect && !directWasDegraded;
+                if (available && i != current && direct && directWasDegraded && mode == RoutingMode.PreferDirect && !degraded)
+                    continue;
+                if (available && !preferred && (quality.Samples < 3 || (now - since < 1600 && !degraded))) continue;
                 double score = quality.Score(mode, direct);
                 if (score < bestScore && (!available || preferred || incumbent - score >= 18))
                 {

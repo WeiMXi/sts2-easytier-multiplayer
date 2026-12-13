@@ -81,6 +81,13 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         var original=CurrentTransport(); var peer=Get(original,"Peer")!;
         uint id=(uint)Get(peer,"Id")!, ip=(uint)Get(peer,"VirtualIp")!;
         BindChat(service);
+        if (service is NetClientGameService && Env("FIX_FAULT") == "silent")
+        {
+            var recovery = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierRunRecovery")!;
+            await Wait(() => (bool)recovery.GetProperty("ActiveGuestGrace", F)!.GetValue(null)!,
+                "guest lobby recovery armed", 3000);
+            Check(true, "connected guest lobby uses recovery grace before silent outage ends");
+        }
         await Wait(()=>Seen("link-restored"),"fault injection service restored",20000);
         await Wait(()=>(long)Get(peer,"Reconnects")!>0,"original endpoint reconnected",16000);
         Check(service.IsConnected&&ReferenceEquals(CurrentTransport(),original)&&
@@ -404,6 +411,8 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             object history = histories.GetValue(0)!;
             Check((long)Get(history,"Up")! > 0 && (long)Get(history,"Down")! > 0 &&
                 ((string[])Get(history,"Events")!).Length >= 2, "per-player payloads and failover recorded with HUD closed");
+            Check((long)Get(history,"Switches")! + (long)Get(history,"Recoveries")! >= 1,
+                "route change counted after primary failure");
             var hud = GetTree().Root.GetNode<Node>("Sts2LanConnectRuntimeMonitor/Sts2EasyTierNetworkHud");
             var manager = RunManager.Instance;
             var state = typeof(RunManager).GetProperty("State", F)!;
@@ -484,7 +493,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             await Wait(()=>!Btn("ExportHealth").Disabled,"health result");
             Btn("ExportHealth").EmitSignal(Button.SignalName.Pressed);
             string report = File.ReadAllText(Directory.GetFiles(ProjectSettings.GlobalizePath("user://logs"),"lan-health-*.txt").Last());
-            Check(report.Contains("共同中继 2") && report.Contains("1 个节点通过") && report.Contains("近 60 秒") &&
+            Check(report.Contains("本次游戏网络就绪") && report.Contains("线路恢复") && report.Contains("共同中继 2") && report.Contains("1 个节点通过") && report.Contains("近 60 秒") &&
                 !report.Contains("127.0.0.1") && !report.Contains((string)Get(_room,"Secret")!) &&
                 !report.Contains((string)Get(_room,"Name")!) && !report.Contains(GuestId.ToString()),
                 "health check identifies surviving relay and exports anonymous history");
@@ -646,6 +655,19 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 rows.Any(x=>!(bool)Get(x,"Local")! && !(bool)Get(x,"Public")! && Get(x,"Ip") is string);
         },"F9 observed relay and routable peer");
         Check(true,"F9 snapshot reports sampled RTT, counters and visible peer; no CLI");
+        if (Env("FIX_ADDRESS") == "1")
+        {
+            var transport = CurrentTransport();
+            var peer = Get(transport, "Peer")!;
+            var stamp = peer.GetType().GetField("networkChangedAt", F)!;
+            Check(!(bool)Get(transport,"DirectEnabled")!, "relay-only session for address change");
+            long start = System.Environment.TickCount64;
+            Static("AddressChanged", null, EventArgs.Empty);
+            Static("AddressChanged", null, EventArgs.Empty);
+            await Wait(() => (long)stamp.GetValue(peer)! >= start, "debounced network callback", 5000);
+            Check(System.Environment.TickCount64 - start >= 1500 && (bool)Get(peer,"LinkReady")!
+                && (long)Get(peer,"Reconnects")! == 0, "healthy relay survives address notification with P2P off");
+        }
         if(Env("FIX_REQUIRE_PATHS")=="2")
         {
             var bond=Get(CurrentTransport(),"Bond")!;
@@ -667,8 +689,19 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         var values=Enumerable.Range(0,5).Select(i=>uint.Parse(File.ReadAllText(Path.Combine(_sync,"guest-ready-"+i)))).ToArray();
         Check(values.Distinct().Count()==5 && h.ConnectedPeers.Count==5,"six-player native lobby with five distinct virtual addresses");
         await CheckHud();
+        BindChat(h);
         Signal("done");
-        await Wait(()=>Enumerable.Range(0,5).All(i=>Seen("guest-done-"+i)),"all five guests stop");
+        await Wait(()=>Seen("paused"), "one peer paused");
+        SendChat("healthy-check");
+        await Wait(()=>HasChat("healthy-reply", GuestId-1), "healthy peer replies while another is stalled");
+        Check(!Seen("unpaused") && h.ConnectedPeers.Count==5, "one stalled guest does not block a healthy guest");
+        await Wait(()=>HasChat("resumed-reply", GuestId), "paused peer resumes");
+        Check(h.ConnectedPeers.Count==5, "all five guest IDs remain connected after the pause");
+        for (int i=0;i<5;i++)
+        {
+            Signal("leave-"+i);
+            await Wait(()=>Seen("guest-done-"+i) && h.ConnectedPeers.Count==4-i, "release each seat");
+        }
         Static("DisconnectAndStop",lease);
     }
 
@@ -677,13 +710,36 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         await Wait(()=>Seen("open"),"host ready");
         _room=_room.GetType().GetMethod("Decode",F)!.Invoke(null,[File.ReadAllText(Path.Combine(_sync,"host-code"))])!;
         var lease=await Lease(false);
-        await Join(mod,lease);
+        var result=await Join(mod,lease);
+        var message=Find<MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby.ClientLobbyJoinResponseMessage>(result);
+        Check(message.HasValue,"six-player fixture received native roster");
+        var lobby=new StartRunLobby(GameMode.Standard,false,_client!,this,6);
+        lobby.InitializeFromMessage(message!.Value);
         Check(_client!.IsConnected && _client.NetId==GuestId,"six-player fixture guest joined real lobby");
         uint assigned=(uint)Get(Get(_session.GetField("_process",F)!.GetValue(null)!,"Peer")!,"VirtualIp")!;
         await CheckHud();
         File.WriteAllText(Path.Combine(_sync,"guest-ready-"+GuestIndex),assigned.ToString());
         await Wait(()=>Seen("done"),"host confirms addresses",22000);
-        Static("DisconnectAndStop",lease);
+        BindChat(_client);
+        if (GuestIndex == 0)
+        {
+            // Stop pumping only this test client's game socket. Other processes keep ticking.
+            _joining=true;
+            Signal("paused");
+            try { await Task.Delay(4000); }
+            finally { _joining=false; }
+            Signal("unpaused");
+            await Wait(()=>HasChat("healthy-check",1), "paused peer receives host message");
+            SendChat("resumed-reply");
+        }
+        if (GuestIndex == 1)
+        {
+            await Wait(()=>HasChat("healthy-check",1), "healthy peer receives host message");
+            SendChat("healthy-reply");
+        }
+        await Wait(()=>Seen("leave-"+GuestIndex), "host releases seat", 45000);
+        _client.Disconnect(NetError.Quit,true);
+        await Wait(()=>!(bool)_session.GetProperty("IsRunning",F)!.GetValue(null)!, "guest drain completes");
         Signal("guest-done-"+GuestIndex);
     }
 
@@ -951,7 +1007,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 throw new InvalidOperationException("Refusing to use node settings outside fixture profile");
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
             File.WriteAllText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
-                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,
+                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,DirectEnabled=Env("FIX_ADDRESS")!="1",
                 Mode=Env("FIX_BOND")=="managed-direct" && Env("FIX_ONE_NODE")!="1" && Env("FIX_MAPPING")!="slow-direct" ? "PreferDirect" : (string?)null,
                 LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",StoreRoomCodes=Env("FIX_COLD")=="1"
             }));

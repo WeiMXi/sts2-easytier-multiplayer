@@ -5,7 +5,14 @@ namespace ManagedProof;
 internal sealed class RouteHistory
 {
     internal sealed record Snapshot(long Up, long Down, long UpRate, long DownRate,
-        double?[] Delay, string Current, string Backup, string[] Events);
+        double?[] Delay, string Current, string Backup, string[] Events,
+        long Switches, long Interruptions, long Recoveries, long LastRecoveryMs, long WaitingMs)
+    {
+        internal string Summary => $"切换 {Switches} 次 · 线路恢复 {Recoveries}/{Interruptions} 次"
+            + (WaitingMs >= 0 ? $" · 等待恢复 {WaitingMs / 1000d:F1} 秒"
+               : LastRecoveryMs >= 0 ? $" · 上次中断 {LastRecoveryMs} ms" : "");
+    }
+    private long switches, interruptions, recoveries, lastRecoveryMs = -1, outageAt = -1;
     private readonly double?[] delay = new double?[60];
     private readonly Queue<string> events = new(12);
     private long up, down, lastUp, lastDown, upRate, downRate;
@@ -23,8 +30,17 @@ internal sealed class RouteHistory
         {
             if (previous != primary)
             {
+                if (primary < 0) { interruptions++; outageAt = now; }
+                else if (previous >= 0) switches++;
+                else if (outageAt >= 0)
+                {
+                    recoveries++;
+                    lastRecoveryMs = now - outageAt;
+                    outageAt = -1;
+                }
                 string reason = previous < 0 ? (events.Count == 0 ? "首次连接" : "恢复连接")
-                    : paths[previous] is null ? "原线路不可用"
+                    : previous >= paths.Length || paths[previous] is null ? "原线路不可用"
+                    : paths[previous] is { Degraded: true } ? "原线路质量下降"
                     : mode == RoutingMode.PreferDirect && primary == direct ? "优先直连" : "线路评分更优";
                 current = Label(primary);
                 if (events.Count == 12) events.Dequeue();
@@ -57,7 +73,8 @@ internal sealed class RouteHistory
                 if (t >= 0 && t <= second && t > second - 60) samples[i] = delay[t % 60];
             }
             return new(Interlocked.Read(ref up), Interlocked.Read(ref down), upRate, downRate,
-                samples, current, backup, events.Reverse().ToArray());
+                samples, current, backup, events.Reverse().ToArray(),
+                switches, interruptions, recoveries, lastRecoveryMs, outageAt < 0 ? -1 : now - outageAt);
         }
     }
 }

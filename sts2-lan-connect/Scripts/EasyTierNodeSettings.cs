@@ -91,7 +91,7 @@ internal static partial class EasyTierNodeSettings
         var strategy = new OptionButton
         {
             TooltipText = "自动优化综合往返延迟、抖动和探测超时。优先稳定会加重抖动和超时的影响。\n"
-                + "优先直连在 P2P 可用时使用直连。关闭 P2P 后只比较中继。下次新建或加入房间生效。"
+                + "优先直连会在直连质量严重下降时比较中继，稳定后再切回。关闭 P2P 后只比较中继。下次新建或加入房间生效。"
         };
         strategy.AddItem("选路策略 · 自动优化（推荐）", (int)RoutingMode.Automatic);
         strategy.AddItem("选路策略 · 优先稳定", (int)RoutingMode.Stable);
@@ -101,9 +101,9 @@ internal static partial class EasyTierNodeSettings
         root.AddChild(strategy);
         var recoveryGrace = new CheckBox
         {
-            Text = "对局短时断流时多等一会（默认开启）",
+            Text = "大厅和对局短时断流时多等一会（默认开启）",
             ButtonPressed = selection.RecoveryGrace,
-            TooltipText = "仅延长本机作为成员时正在玩的 EasyTier 对局的 ENet 容错。房主保留原有预算。\n"
+            TooltipText = "仅延长本机作为成员时已连接的 EasyTier 大厅和对局的 ENet 容错。房主保留原有预算。\n"
                 + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒。可取消勾选；下次新建或加入房间生效。"
         };
         root.AddChild(recoveryGrace);

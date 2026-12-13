@@ -56,7 +56,19 @@ internal static class EasyTierSession
     {
         lock(Gate)
         {
-            if(Lifecycle.Phase != SessionPhase.Active || _process is not {DirectEnabled:true, Bond: {} bond} ||
+            if (Lifecycle.Phase != SessionPhase.Active || _process is not { } transport) return;
+            long now = Environment.TickCount64;
+            long changed = Interlocked.Read(ref _addressChanged);
+            if (changed != 0 && now - changed >= 1500 &&
+                Interlocked.CompareExchange(ref _addressChanged, 0, changed) == changed)
+            {
+                _lastNetworkChange = now;
+                if (transport.Bond is { } active)
+                    foreach (var link in active.Links) link.Peer.NetworkChanged(changed);
+                else transport.Peer?.NetworkChanged(changed);
+                foreach (var retry in Retries.Values) retry.NetworkChanged(now);
+            }
+            if (!transport.DirectEnabled || transport.Bond is not { } bond ||
                 _hudEndpoint is not {} hud || _hudService is not {IsConnected:true} service) return;
 #if STS2_DIRECT_LAB
             if (ManagedProof.ManagedStun.FixtureServer is null) return; // no public egress in lab builds
@@ -64,14 +76,6 @@ internal static class EasyTierSession
             var peers = service is NetHostGameService host
                 ? host.ConnectedPeers.Where(p=>p.readyForBroadcasting).Select(p=>p.peerId).Take(15).ToArray()
                 : service is NetClientGameService {HostNetId:not 0} guest ? new[]{guest.HostNetId} : [];
-            long now = Environment.TickCount64;
-            long changed = Interlocked.Read(ref _addressChanged);
-            if (changed != 0 && now - changed >= 1500 &&
-                Interlocked.CompareExchange(ref _addressChanged, 0, changed) == changed)
-            {
-                _lastNetworkChange = now;
-                foreach (var retry in Retries.Values) retry.NetworkChanged(now);
-            }
             foreach (ulong id in Retries.Keys.Where(id => !peers.Contains(id)).ToArray()) Retries.Remove(id);
             foreach(ulong id in DirectPairs.Keys.Where(id=>!peers.Contains(id)).ToArray())
             {
@@ -101,7 +105,7 @@ internal static class EasyTierSession
                 {
                     if (!Retries.TryGetValue(id, out var retry)) Retries[id] = retry = new();
                     retry.Failed(now, Random.Shared.Next(1501));
-                    if (changed != 0 || now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
+                    if (now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
                 }
             }
         }
@@ -182,7 +186,7 @@ internal static class EasyTierSession
                 }
             };
             service.RegisterMessageHandler(_directHandler);
-            if (_process is { DirectEnabled: true, Bond: not null })
+            if (_process is not null)
             {
                 try
                 {
@@ -450,6 +454,8 @@ internal static class EasyTierSession
             _startup = startup;
             lease.Diagnostic = EasyTierDiagnostics.Begin(host);
         }
+        var stats = host ? Hosting : Joining;
+        long began = Environment.TickCount64;
         try
         {
             if (!host) progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRelays);
@@ -535,10 +541,19 @@ internal static class EasyTierSession
                     EasyTierDiagnostics.Note(attempt, "easy.ready");
                     if (host) EasyTierDiagnostics.ObserveHostBootstrap(attempt);
                 }
+                stats.Attempts++;
+                stats.Ready++;
+                stats.TotalMs += Environment.TickCount64 - began;
             }
             return lease;
         }
-        catch { Stop(lease); throw; }
+        catch
+        {
+            if (!token.IsCancellationRequested)
+                lock (Gate) stats.Attempts++;
+            Stop(lease);
+            throw;
+        }
     }
 
     internal static void Stop()
@@ -594,6 +609,33 @@ internal static class EasyTierSession
     {
         try { if (service?.IsConnected == true) service.Disconnect(NetError.Quit, now: true); }
         catch (Exception ex) { Log.Warn($"sts2_lan_connect disconnect failed: {ex.GetType().Name}"); }
+    }
+
+    // Process-local counters only. No room IDs, contacts, addresses or external telemetry.
+    private sealed class StartupStats
+    {
+        internal long Attempts, Ready, TotalMs;
+        internal string Summary(string label) => $"{label} {Ready}/{Attempts} 次"
+            + (Ready > 0 ? $" · 平均 {TotalMs / Ready} ms" : "");
+    }
+    private static readonly StartupStats Hosting = new(), Joining = new();
+    private static long heartbeatGaps, heartbeatRecoveries, lastGapMs;
+
+    internal static void HeartbeatChange(bool waiting, long gapMs)
+    {
+        lock (Gate)
+        {
+            if (waiting) heartbeatGaps++;
+            else { heartbeatRecoveries++; lastGapMs = gapMs; }
+        }
+    }
+
+    internal static string LocalStatistics()
+    {
+        lock (Gate)
+            return "本次游戏网络就绪（不含取消和快速复用） · " + Hosting.Summary("建房") + " · " + Joining.Summary("加入")
+                + $"\n游戏心跳恢复 {heartbeatRecoveries}/{heartbeatGaps} 次"
+                + (heartbeatRecoveries == 0 ? "" : $" · 上次间隔 {lastGapMs} ms");
     }
 
     private static ManagedProof.RouteHistory.Snapshot[] _lastHistory = [];

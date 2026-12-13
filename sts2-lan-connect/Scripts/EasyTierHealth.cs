@@ -160,6 +160,7 @@ internal static partial class EasyTierNodeSettings
                 using var file = new StreamWriter(path);
                 file.WriteLine($"Mod {typeof(EasyTierNodeSettings).Assembly.GetName().Version} · 游戏程序集 {typeof(MegaCrit.Sts2.Core.Nodes.NGame).Assembly.GetName().Version} · {System.Environment.OSVersion.Platform}");
                 file.WriteLine($"当前勾选 {strategy} · P2P {direct} · 双发 {redundant}");
+                file.WriteLine(EasyTierSession.LocalStatistics());
                 file.WriteLine(finished!.Summary);
                 file.WriteLine(finished.Details);
                 int player = 0;
@@ -168,6 +169,7 @@ internal static partial class EasyTierNodeSettings
                     var values = h.Delay.OfType<double>().ToArray();
                     file.WriteLine($"连接 {++player} · 主 {h.Current} · 备用 {h.Backup} · ↑ {h.Up} B ↓ {h.Down} B");
                     if (values.Length > 0) file.WriteLine($"近 60 秒 RTT 均值 {values.Average():F0} ms 峰值 {values.Max():F0} ms");
+                    file.WriteLine(h.Summary);
                     foreach (string entry in h.Events) file.WriteLine(entry);
                 }
                 saved.Text = "已保存在本机\n" + path;

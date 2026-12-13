@@ -25,6 +25,11 @@ run_fixture() {
     grep -qx 'EXIT 0 0' "$1.log"
 }
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_HEALTH=1 FIX_DUP=1 FIX_BOND=both run_fixture ui
+FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_CHARACTER_ASSIGNMENT=1 run_fixture assignment
+FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_ADDRESS=1 run_fixture address
+FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_MANY=1 run_fixture six
+FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_FAULT=restart run_fixture restart
+FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_FAULT=silent run_fixture silent
 FIX_RETRY=1 FIX_DUP=1 FIX_ONE_NODE=1 FIX_BOND=managed-direct run_fixture direct
 FIX_BOND=last-only run_fixture last
 FIX_BOND=all FIX_DUP=1 run_fixture all
