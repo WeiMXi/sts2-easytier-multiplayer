@@ -368,9 +368,11 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     // Keep every relay discoverable. Sample verified reserve links at 1 Hz,
     // staggered across ticks. New, stale and selected links stay at 2 Hz.
-    internal static bool ShouldProbe(int count, int index, int tick, bool valid, int primary, int backup) =>
+    internal static bool ShouldProbe(int count, int index, int tick, bool valid, int primary, int backup, int reserve=-1) =>
         count <= 2 || !valid || primary < 0 || backup < 0 || index == primary || index == backup ||
-        ((tick + index) & 1) == 0;
+        // The third path stays hot at the existing 1 Hz. With a healthy
+        // trio, other verified paths also stay at 1 Hz, never broadcast game data.
+        (index==reserve ? (tick & 1)==0 : ((tick + index) & 1)==0);
 
     private void Retire(uint address)
     {
@@ -388,7 +390,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         int tick = 0;
         while(!ct.IsCancellationRequested)
         {
-            var (primary, backup) = _guestChoice.Routes;
+            var (primary, backup, reserve) = _guestChoice.Plan;
             tick++;
             foreach (var p in paths)
             {
@@ -399,7 +401,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 }
                 else if (p.Peer.VirtualIp != 0 && p.Peer.Route(HostIp, out _))
                 {
-                    if (!ShouldProbe(paths.Length, p.Index, tick, p.Valid, primary, backup)) continue;
+                    if (!ShouldProbe(paths.Length, p.Index, tick, p.Valid, primary, backup, reserve)) continue;
                     byte[] probe=new byte[17];
                     probe[0]=(byte)localPolicy;
                     long challenge=Wire.Random64Signed();

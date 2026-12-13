@@ -499,6 +499,8 @@ internal static class EasyTierSession
             {
                 if (!host && message.StartsWith("handshake relay=", StringComparison.Ordinal))
                     progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRoute);
+                if (message.StartsWith("P2P · ",StringComparison.Ordinal))
+                    Log.Info("SpireLink "+message);
                 if (message.StartsWith("relay link interrupted",StringComparison.Ordinal))
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
                 else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))

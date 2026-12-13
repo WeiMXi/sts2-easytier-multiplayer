@@ -119,6 +119,8 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
 
                 return $"中继 {index+1} " + (names.TryGetValue(l.Id,out var n) ? n+" " : "") + state + traffic;
             }));
+            int verified=lanes.Count(x=>x.Ready)+(Bond?.IsDirectReady(route.Ip)==true?1:0);
+            if(Bond is not null) details=$"可用线路 {verified} · "+details;
             long directRtt=directSelected?Bond!.DirectRtt(route.Ip):-1;
             if(Bond?.DirectStatus(route.Ip) is {} direct) details = details is null ? direct : direct+"；"+details;
             if(Bond?.Diagnostic(route.Ip) is {} stage) details=stage+"；"+details;

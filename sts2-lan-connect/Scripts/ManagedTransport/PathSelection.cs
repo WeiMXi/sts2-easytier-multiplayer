@@ -40,15 +40,20 @@ internal sealed class PathSelection
     private long since;
     private long avoidDirectUntil;
     private bool directWasDegraded;
-    // Atomically publish primary and backup indexes so the send loop can use the
-    // latest completed decision without scanning every relay on every game frame.
+    // Pack three signed 16-bit lane indices so senders get one consistent snapshot.
     private long published = -1;
-    internal (int Primary, int Backup) Routes
+    internal (int Primary,int Backup) Routes => CurrentPair();
+    private (int,int) CurrentPair()
+    {
+        var r=Plan;
+        return (r.Primary,r.Backup);
+    }
+    internal (int Primary,int Backup,int Reserve) Plan
     {
         get
         {
             long pair = Interlocked.Read(ref published);
-            return ((int)pair, (int)(pair >> 32));
+            return ((short)pair, (short)(pair >> 16), (short)(pair >> 32));
         }
     }
     internal int Current => Routes.Primary;
@@ -104,7 +109,17 @@ internal sealed class PathSelection
                 backup = i;
             }
             History.Record(now, current, backup, paths, mode);
-            Interlocked.Exchange(ref published, ((long)backup << 32) | (uint)current);
+            int reserve=-1;
+            double reserveScore=double.PositiveInfinity;
+            for(int i=0;i<paths.Length;i++)
+            {
+                if(i==current || i==backup || paths[i] is not {} q || q.Degraded) continue;
+                double score=q.Score(mode,i==paths.Length-1);
+                if(score>=reserveScore) continue;
+                reserve=i;
+                reserveScore=score;
+            }
+            Interlocked.Exchange(ref published, ((long)reserve<<32) | ((long)(ushort)backup<<16) | (ushort)current);
             return current;
         }
     }
