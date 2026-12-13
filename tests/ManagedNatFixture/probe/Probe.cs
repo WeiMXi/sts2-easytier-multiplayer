@@ -734,6 +734,10 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Signal("return");
             await Wait(()=>Seen("back-0") && Seen("back-1") && lobby.Players.Count==Capacity,"two simultaneous rejoins",45000);
             Check(h.ConnectedPeers.Count==Capacity-1,"full roster after simultaneous rejoin");
+            SendChat("roster-check");
+            bool AllReplied() => Enumerable.Range(0,Capacity-1).All(i=>HasChat("present-"+i,GuestId-(ulong)i));
+            await Wait(AllReplied, "all guests reply after rejoin",20000);
+            Check(AllReplied(),"bidirectional chat confirmed for every player after rejoin");
         }
         for (int i=0;i<Capacity-1;i++)
         {
@@ -787,7 +791,13 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Check(response.HasValue && _client.IsConnected && _client.NetId==GuestId,"returning player keeps ID");
             lobby=new StartRunLobby(GameMode.Standard,false,_client,this,Capacity);
             lobby.InitializeFromMessage(response!.Value);
+            BindChat(_client);
             Signal("back-"+GuestIndex);
+        }
+        if (Env("FIX_REJOIN")=="1")
+        {
+            await Wait(()=>HasChat("roster-check",1), "host sends after rejoin",60000);
+            SendChat("present-"+GuestIndex);
         }
         await Wait(()=>Seen("leave-"+GuestIndex), "host releases seat", 90000);
         _client.Disconnect(NetError.Quit,true);

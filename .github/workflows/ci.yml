@@ -1,5 +1,13 @@
 name: Managed transport checks
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      paired:
+        type: boolean
+        description: Check both remote branches for the manifest version
+        default: false
 
 permissions:
   contents: read
@@ -17,3 +25,20 @@ jobs:
           global-json-file: global.json
       - name: Test without game files
         run: bash scripts/test.sh
+
+  paired:
+    if: github.event_name == 'workflow_dispatch' && inputs.paired
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Check paired branches without game files
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("sts2-lan-connect/sts2_lan_connect.json"))["version"])')
+          MANAGED_REF="origin/managed/$version" WORKSHOP_REF="origin/workshop/$version" bash scripts/build-pair.sh --portable
