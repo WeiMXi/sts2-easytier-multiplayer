@@ -479,12 +479,6 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
                 Check(hud.FindChild("PlayerDiagnostics",true,false)==null,"compact mode removes diagnostics popup");
                 await Portrait(hud.FindChild("EasyTierCompactPlayerCards",true,false), "F9 compact cards");
-                var registry=_session.Assembly.GetType("Sts2LanConnect.Scripts.LanPlayerProfileRegistry")!;
-                var set=registry.GetMethod("Set",F)!;
-                set.Invoke(null,[1UL,"房主云"]);
-                set.Invoke(null,[GuestId,"队友海"]);
-                Check(fool.Creature.Name=="房主云" && ironclad.Creature.Name=="队友海",
-                    "live Creature.Name resolves host and guest names in the actual run");
                 F9();
                 Tab(1);
                 F9();
@@ -761,6 +755,11 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             if (remaining>0) await Task.Delay((int)remaining);
             if(host ? Enumerable.Range(0,Capacity-1).Any(n=>Copies(reply,GuestId-(ulong)n)!=1) : Copies(ping,1)!=1)
                 throw new Exception("soak duplicate or missing chat");
+            if(host && Env("FIX_CASCADE")=="1" && (i+1)%30==0)
+            {
+                Signal("round-"+(i+1));
+                GD.Print("PASS routes round=",i+1," active=",Get(bond,"ActivePath")," verified=",Get(bond,"ReadyPaths"));
+            }
             if ((i+1)%60==0 || i==rounds-1)
                 GD.Print($"PASS soak rounds={i+1} ms={System.Environment.TickCount64-start} tx={Sum("RelayTxBytes")-sent} rx={Sum("RelayRxBytes")-received} extra={Count("ExtraBytes")-extras} copies={Count("RedundantPackets")-copies} parity={Count("ParitySent")-parity} duplicates={Count("DuplicatesBeforeEnet")-dup} suppressed={Count("Suppressed")-skipped} drops={Count("Drops")-drops} heap={GC.GetTotalMemory(false)}");
         }

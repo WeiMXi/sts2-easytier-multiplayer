@@ -225,7 +225,19 @@ try:
   peers.append(start("observer",cmd,index=1))
  end=time.monotonic()+(200 + int(os.environ.get("FIX_SOAK","0"))*1.3 if many else 100)
  injected=False
+ cascade=os.environ.get("FIX_CASCADE")=="1"
+ step=0
+ if cascade: assert many and bond=="four" and not external
  while time.monotonic()<end:
+  if cascade and step<6 and (d/("round-"+str((step+1)*30))).exists():
+   if step==0: r.terminate();r.wait(3)
+   elif step==1: rb.terminate();rb.wait(3)
+   elif step==2: extra_processes[0].terminate();extra_processes[0].wait(3)
+   elif step==3: r=start("relay-restored",relay_args)
+   elif step==4: extra_processes[1].terminate();extra_processes[1].wait(3)
+   else: rb=start("relay-backup-restored",backup_args)
+   print("FAULT cascade",step,["close 0","close 1","close 2","restore 0","close 3","restore 1"][step],flush=True)
+   step+=1
   if any(p.poll() not in (None,0) for p in [h,*peers]): break
   if all(p.poll()==0 for p in [h,*peers]): break
   if bond in ("both","all") and rb is None and (d/"joined").exists():
