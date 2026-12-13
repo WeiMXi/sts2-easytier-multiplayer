@@ -6,7 +6,7 @@ mode=${1:?Usage: bash scripts/build-pair.sh --portable OR /absolute/game/path [d
 version=$(python3 -c 'import json; print(json.load(open("sts2-lan-connect/sts2_lan_connect.json"))["version"])')
 a=$(git rev-parse --verify "${MANAGED_REF:-managed/$version}^{commit}")
 b=$(git rev-parse --verify "${WORKSHOP_REF:-workshop/$version}^{commit}")
-git diff --name-only "$a" "$b" -- sts2-lan-connect tests/PackageChecks scripts/build-pair.sh |
+git diff --name-only "$a" "$b" -- sts2-lan-connect tests/PackageChecks scripts/build.sh scripts/build-pair.sh |
 while read -r file; do
     case "$file" in
         sts2-lan-connect/sts2_lan_connect.json|sts2-lan-connect/tools/build_pck.gd) ;;
@@ -46,7 +46,11 @@ VERIFY
             bash scripts/test.sh
         else
             stage=$out/$channel/content
-            bash scripts/build.sh "$game" "$stage"
+            bash scripts/build.sh "$game" "$stage" "$sha"
+            LC_ALL=C grep -aFq "$version+$sha" "$stage/sts2_lan_connect.dll" || {
+                echo "Unexpected DLL revision for $channel" >&2
+                exit 1
+            }
             dotnet run --project tests/PackageChecks -c Release -- "$stage"
             bash scripts/test.sh "$data" "$stage/sts2_lan_connect.dll"
             (cd "$out/$channel"; sha256sum -c *.zip.sha256)
