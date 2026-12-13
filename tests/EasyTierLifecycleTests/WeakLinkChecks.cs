@@ -41,7 +41,7 @@ internal static class WeakLinkChecks
             byte[] frame = BondTransport.Frame(data,(ulong)i+1);
             expected.Add((ulong)i+1,frame);
             int copies = pacing.Copies(policy,new PathQuality(110,12,loss/100d,12),now,false);
-            var parity = policy==PacketPolicy.Extreme ? encoder.Push(frame,now) : null;
+            var parity = copies==2 && pacing.UseParity(policy,new PathQuality(110,12,loss/100d,12),now) ? encoder.Push(frame,now) : null;
             for (int lane=0;lane<3;lane++)
             {
                 long at = now+lane*20;
@@ -63,7 +63,7 @@ internal static class WeakLinkChecks
         }
         foreach(var packet in packets.OrderBy(p=>p.At))
         {
-            var output=receiver.Admit(packet.Data,policy==PacketPolicy.Extreme,packet.At);
+            var output=receiver.Admit(packet.Data,policy is PacketPolicy.Extreme or PacketPolicy.Smart,packet.At);
             Accept(output.Original);
             Accept(output.Repaired);
             if (output.Repaired!=null) repaired++;

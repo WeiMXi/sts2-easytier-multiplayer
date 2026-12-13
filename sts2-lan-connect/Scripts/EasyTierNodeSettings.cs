@@ -140,7 +140,7 @@ internal static partial class EasyTierNodeSettings
             TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。智能模式按探测丢包与抖动调整，拥塞时优先单发。极端弱网为相邻两包增加一份校验，可恢复其中一包。额外流量受限。" };
         packets.AddItem("节省流量 · 单发", (int)PacketPolicy.Single);
         packets.AddItem("仅主备双发 · 旧版", (int)PacketPolicy.DualPath);
-        packets.AddItem("智能加速 · 1 至 3 份", (int)PacketPolicy.Smart);
+        packets.AddItem("智能加速 · 1 至 3 份 / 自适应纠错", (int)PacketPolicy.Smart);
         packets.AddItem("高可用 · 主备双发", (int)PacketPolicy.Stable);
         packets.AddItem("极端弱网 · 双发 + 实验性纠错", (int)PacketPolicy.Extreme);
         packets.Select(packets.GetItemIndex((int)selection.EffectivePackets));

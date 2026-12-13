@@ -175,6 +175,14 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         Span<PathQuality?> candidates = stackalloc PathQuality?[paths.Length + 1];
         Select(target, guest, candidates);
+        var pacing=guest?.Pacing ?? localPacing;
+        long now=Environment.TickCount64;
+        if(!pacing.FeedbackDue(now)) return;
+        // Advisory only. Never feed feedback through ENet or the direct game-frame channel.
+        candidates[^1]=null;
+        int index=PathSelection.TakeBest(candidates,mode);
+        if(index<0 || Busy(index,target) || !limiter.Reserve(pacing.Budget,1,true,now)) return;
+        Enqueue(index,target,host?ProbePort:GuestPort,host?GuestPort:ProbePort,[8],guest,now+100);
     }
 
     internal bool DirectSelected(uint target) => IsDirectReady(target) &&
@@ -284,12 +292,14 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private async Task<bool> Deliver(byte[] data, Guest? guest, UdpClient socket, int localPort, CancellationToken ct)
     {
-        bool fec = (guest?.Policy ?? localPolicy) == PacketPolicy.Extreme;
+        bool fec = (guest?.Policy ?? localPolicy) is PacketPolicy.Extreme or PacketPolicy.Smart;
         var (first,second,duplicate) = (guest?.Seen ?? hostSeen).Admit(data,fec,Environment.TickCount64);
         if (duplicate) Interlocked.Increment(ref duplicates);
         if (second != null)
         {
             Interlocked.Increment(ref recovered);
+            if((guest?.Policy ?? localPolicy)==PacketPolicy.Smart)
+                (guest?.Pacing ?? localPacing).Repaired();
             if (first == null || PacketRepair.Number(second) < PacketRepair.Number(first))
                 (first,second) = (second,first);
         }
@@ -426,7 +436,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 foreach (var pair in guests)
                 {
                     var guest=pair.Value;
-                    if (guest.Policy==PacketPolicy.Extreme)
+                    if (guest.Policy is PacketPolicy.Extreme or PacketPolicy.Smart)
                     {
                         guest.Seen.Expire(now);
                         Volatile.Read(ref guest.Pacing.Encoder)?.Expire(now);
@@ -436,7 +446,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             }
             else
             {
-                if (localPolicy==PacketPolicy.Extreme)
+                if (localPolicy is PacketPolicy.Extreme or PacketPolicy.Smart)
                 {
                     hostSeen.Expire(Environment.TickCount64);
                     Volatile.Read(ref localPacing.Encoder)?.Expire(Environment.TickCount64);
@@ -522,7 +532,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         int third = reserve >= 0 && reserve != used && reserve != alternate &&
             (reserve==paths.Length ? IsDirectReady(dest) : Viable(paths[reserve],dest,g))
             && !Busy(reserve,dest) ? reserve : -1;
-        if (policy == PacketPolicy.Extreme &&
+        if (copies==2 && pacing.UseParity(policy,quality,now) &&
             (pacing.Encoder ??= new PacketRepair.Encoder()).Push(frame,now) is { } parity)
         {
             // A full-size direct frame leaves no space for two length bytes.
@@ -628,7 +638,9 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if(!host)
         {
             if(source!=HostIp || dp!=GuestPort)return;
-            if(sp==ProbePort && data.Length==17 && data[0]==3)
+            if(sp==ProbePort && data is [8] && path.Valid && localPolicy==PacketPolicy.Smart)
+                localPacing.Benefit(Environment.TickCount64);
+            else if(sp==ProbePort && data.Length==17 && data[0]==3)
             {
                 long now = Environment.TickCount64;
                 long response = BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(1));
@@ -645,7 +657,10 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             return;
         }
         if(sp!=GuestPort || source<0x0a000040 || source>0x0a0000f7) return;
-        if(dp==ProbePort && data.Length==17 && data[0]==4 && guests.TryGetValue(source,out var acked))
+        if(dp==ProbePort && data is [8] && guests.TryGetValue(source,out var sender) &&
+            sender.Policy==PacketPolicy.Smart && sender.Valid(path.Index))
+            sender.Pacing.Benefit(Environment.TickCount64);
+        else if(dp==ProbePort && data.Length==17 && data[0]==4 && guests.TryGetValue(source,out var acked))
         {
             long echo=BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(9));
             int ix=path.Index;

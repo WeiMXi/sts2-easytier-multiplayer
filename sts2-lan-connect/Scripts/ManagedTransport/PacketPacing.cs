@@ -4,6 +4,28 @@ namespace ManagedProof;
 internal sealed class PacketPacing
 {
     internal PacketRepair.Encoder? Encoder;
+    // Directional: a recovery at the receiver can keep parity enabled at the sender.
+    private long lastBenefit=-60000, nextFeedback, trialStart=-60000;
+    private int pending;
+    internal void Repaired() => Interlocked.Exchange(ref pending,1);
+    internal void Benefit(long now) => Interlocked.Exchange(ref lastBenefit,now);
+    internal bool FeedbackDue(long now)
+    {
+        if(now<nextFeedback || Interlocked.Exchange(ref pending,0)==0) return false;
+        nextFeedback=now+10000;
+        return true;
+    }
+    internal bool UseParity(PacketPolicy policy,PathQuality q,long now)
+    {
+        if(policy==PacketPolicy.Extreme) return true;
+        // Severe measured loss already spends the budget on a third copy.
+        if(policy!=PacketPolicy.Smart || q.Samples<4 || q.Loss<.05 || q.Loss>=.20 ||
+            q.Rtt>=800 || q.Jitter>=250) return false;
+        if(now-Interlocked.Read(ref lastBenefit)<30000) return true;
+        if(now-trialStart>=30000) trialStart=now;
+        return now-trialStart<8000;
+    }
+
     private int level = 1;
     private long holdUntil;
     internal readonly ExtraLimiter.Share Budget = new();
