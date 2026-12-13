@@ -1,9 +1,9 @@
 {
   "id": "sts2_lan_connect",
-  "name": "STS2 LAN Connect",
+  "name": "SpireLink · 四海联机",
   "author": "Slay-the-Spire-2-multiplayer-LAN-mod",
   "description": "Adds LAN and experimental Steam-invited EasyTier multiplayer.",
-  "version": "0.2.26",
+  "version": "0.2.27",
   "has_pck": true,
   "has_dll": true,
   "dependencies": [],

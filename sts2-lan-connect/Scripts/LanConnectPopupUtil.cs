@@ -9,7 +9,7 @@ internal static class LanConnectPopupUtil
 {
     public static void ShowInfo(string body)
     {
-        NErrorPopup? popup = NErrorPopup.Create("STS2 LAN Connect", body, showReportBugButton: false);
+        NErrorPopup? popup = NErrorPopup.Create("SpireLink · 四海联机", body, showReportBugButton: false);
         if (popup != null)
         {
             NModalContainer.Instance?.Add(popup);
@@ -47,7 +47,7 @@ internal static class LanConnectPopupUtil
 
         AcceptDialog dialog = new()
         {
-            Title = "STS2 LAN Connect",
+            Title = "SpireLink · 四海联机",
             DialogText = body,
             DialogAutowrap = true,
             OkButtonText = "关闭",

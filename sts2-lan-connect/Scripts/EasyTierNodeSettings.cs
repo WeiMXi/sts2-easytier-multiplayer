@@ -65,7 +65,7 @@ internal static partial class EasyTierNodeSettings
         var shell = new VBoxContainer();
         shell.AddThemeConstantOverride("separation", 8);
         panel.AddChild(shell);
-        var title = new Label { Text = "EasyTier 节点设置" };
+        var title = new Label { Text = "SpireLink · 四海联机" };
         title.AddThemeFontSizeOverride("font_size", 22);
         title.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
         shell.AddChild(title);
@@ -82,7 +82,7 @@ internal static partial class EasyTierNodeSettings
         root.AddChild(new Label
         {
             Text = (forRemotePlay ? "远程联机尚未启用节点。请选择并保存后，再重试创建或加入。\n" : "")
-                + $"跨网联机默认启用 {EasyTierPeerCatalog.Defaults.Length} 个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
+                + $"EasyTier 节点设置\n跨网联机默认启用 {EasyTierPeerCatalog.Defaults.Length} 个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
                 + "新房会尝试连接启用项解析出的各个中继，已连数量以网络面板为准。\n"
                 + "可手动勾选或添加信任的节点。自建时请确保全队至少启用一个共同可达的节点。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
@@ -273,6 +273,17 @@ internal static partial class EasyTierNodeSettings
             Shortcut = new Shortcut { Events = [new InputEventKey { Keycode = Key.Escape }] }
         };
         var save = new Button { Name = "SaveNodes", Text = "保存", CustomMinimumSize = new Vector2(96, 38) };
+        var version = typeof(EasyTierNodeSettings).Assembly.GetName().Version?.ToString(3);
+        var signature = new Label
+        {
+            Text = $"四海之内，皆可爬塔。    SpireLink v{version}",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            ClipText = true,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        signature.AddThemeFontSizeOverride("font_size", 15);
+        signature.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
+        footer.AddChild(signature);
         footer.AddChild(cancel);
         footer.AddChild(save);
         shell.AddChild(footer);

@@ -1,21 +1,28 @@
-# STS2 LAN Connect · EasyTier
+# SpireLink · 四海联机
 
-[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 完整版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.26) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
+**四海之内，皆可爬塔。**\
+*Across the world, up the Spire together.*
 
-《杀戮尖塔 2》非官方联机 Mod，支持最多 **16 人**（含房主）。同一局域网可以直接输入 IP 加入。异地联机可以用 Steam 邀请、好友房间列表或房间码。无需另开 EasyTier 客户端，也无需安装虚拟网卡。
+🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ 弱网纠错
+
+💬 队内聊天　📜 战斗日志　🔄 快速 SL　👻 夺舍重生
+
+[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 完整版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.27) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
+
+SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非官方联机 Mod，支持最多 **16 人**（含房主）。同一局域网可以直接输入 IP 加入。异地联机可以用 Steam 邀请、好友房间列表或房间码。无需另开 EasyTier 客户端，也无需安装虚拟网卡。
 
 在队内聊天里商量路线，或切到战斗日志查看队友出牌、伤害与格挡。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。
 
-**v0.2.26 测试版**新增弱网发包策略，改进断流恢复、续局选座和快速 SL，支持愚者的头像与角色分配。
+**v0.2.27 测试版**启用新名称，原有工坊订阅、Mod ID 和配置路径保持不变。
 
 ## 选择一种安装方式
 
 | 版本 | 安装方法 | 房间码与诊断 |
 | --- | --- | --- |
 | Steam 创意工坊版 | 点击上方订阅链接，下载完成后在游戏中启用 | 房间码只在本次运行中保留，可在游戏内复制脱敏体检报告 |
-| GitHub 完整版 | 下载 `sts2-lan-connect-v0.2.26-managed.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 | 可选用口令加密保存房间码，可导出本地体检报告 |
+| GitHub 完整版 | 下载 `sts2-lan-connect-v0.2.27-managed.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 | 可选用口令加密保存房间码，可导出本地体检报告 |
 
-全队请使用相同的游戏构建和同一版 Mod。游戏需支持 ModStorage。升级前备份存档和配置，移走手动安装的旧版，避免同时加载两份或叠加其他扩容 Mod。用过早期 0.2.26 测试包的玩家也请重新下载，本次修订沿用了版本号。
+全队请使用相同的游戏构建和同一版 Mod。游戏需支持 ModStorage。升级前备份存档和配置，移走手动安装的旧版，避免同时加载两份或叠加其他扩容 Mod。
 
 ## 和朋友开一局
 
@@ -26,7 +33,7 @@
 
 ## 出现卡顿时怎么选
 
-先按 **F9** 查看延迟、丢包和线路变化。加入者可在「多人 → EasyTier 节点设置」展开高级选项，保存后重新入房。以下策略用于支持多路径的远程房间。
+先按 **F9** 查看延迟、丢包和线路变化。加入者可在「多人 → 四海联机设置」展开高级选项，保存后重新入房。以下策略用于支持多路径的远程房间。
 
 | 发包策略 | 适用情况 |
 | --- | --- |
@@ -41,7 +48,7 @@
 ## 连接与隐私
 
 - 远程联机默认启用五个社区节点。双方至少需要一个共同可用的中继。可在节点设置中替换节点或关闭 P2P 直连。中继运营者和直连队友可能看到你的来源 IP。
-- 无法入房时，先核对版本和完整房间码，再运行「EasyTier 节点设置 → 联机体检」。端口检查通过仍需实际入房验证。可选的 STUN 检查会向公共服务发送请求，对方可见来源 IP。
+- 无法入房时，先核对版本和完整房间码，再运行「四海联机设置 → 联机体检」。端口检查通过仍需实际入房验证。可选的 STUN 检查会向公共服务发送请求，对方可见来源 IP。
 - 反馈时请附双方版本、发生时间、操作步骤和脱敏体检报告。请勿公开房间码、存档或完整游戏日志。
 - 完整版的口令只保护本机房间码记录。关闭加密保存并保存设置后，已有记录仍在磁盘上。要删除记录，请另行勾选「确认删除本机房间码记录」并保存。此操作不可撤销，游戏存档不受影响。
 
@@ -49,21 +56,25 @@
 
 ## English
 
-Unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [managed ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.26). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the managed ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+🌐 16-player co-op · ⚡ Adaptive networking · 🔗 Multipath support · 🛡️ Packet recovery
 
-**v0.2.26 beta** adds adaptive packet duplication, optional error correction, improved route recovery, clearer seat and Quick Reload status, and support for the Fool in character selection and F9. No separate EasyTier client or virtual network adapter is required.
+💬 Team chat · 📜 Combat log · 🔄 Quick Reload · 👻 Character takeover
+
+SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [managed ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.27). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the managed ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+
+**v0.2.27 beta** introduces the SpireLink name. The Workshop subscription, mod ID and configuration paths stay the same. No separate EasyTier client or virtual adapter is required.
 
 ### Install and play
 
-1. Use a game build with ModStorage. Back up saves and settings. Remove old manual installs and avoid other lobby expansion mods. Replace earlier 0.2.26 test packages too, as the revision uses the same version number.
-2. Subscribe on Steam or download `sts2-lan-connect-v0.2.26-managed.zip` from the release above. Install only one copy. Workshop room codes last for the current session. The managed build can save them locally with a passphrase.
+1. Use a game build with ModStorage. Back up saves and settings. Remove old manual installs and avoid other lobby expansion mods.
+2. Subscribe on Steam or download `sts2-lan-connect-v0.2.27-managed.zip` from the release above. Install only one copy. Workshop room codes last for the current session. The managed build can save them locally with a passphrase.
 3. Host a remote room from Multiplayer. Accept an invite, pick a friend’s room or enter the full code privately. The ten-digit reference number is for troubleshooting only. For LAN play, connect by IP without a relay.
 4. Plan moves in chat or switch to the combat log for cards played, damage and block. Quick Reload in the pause menu returns the group to the last autosave and shows who has rejoined.
 5. To resume a save, the original host opens it and checks characters, HP and seat status. With approval, a Steam friend can take over an unbound empty seat. If changing relays, share the new code privately.
 
 ### Connection settings
 
-Press **F9** to inspect latency, packet loss and route changes. Before joining a multipath room, choose a packet policy in the advanced EasyTier node settings. Save and rejoin to apply it.
+Press **F9** to inspect latency, packet loss and route changes. Before joining a multipath room, choose a packet policy in the advanced SpireLink settings (四海联机设置). Save and rejoin to apply it.
 
 | Policy | When to use it |
 | --- | --- |

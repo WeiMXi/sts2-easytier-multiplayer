@@ -170,7 +170,7 @@ internal sealed partial class LanChatPanel : PanelContainer
 
         _lastUnreadVersion = chatVersion;
         _lastUnreadSeenVersion = _seenChatVersion;
-        string text = unread > 0 ? $"LAN 聊天 ({Math.Min(unread, 99)}{(unread > 99 ? "+" : "")})" : "LAN 聊天";
+        string text = unread > 0 ? $"队内聊天 ({Math.Min(unread, 99)}{(unread > 99 ? "+" : "")})" : "队内聊天";
         if (_titleLabel.Text != text)
             _titleLabel.Text = text;
     }
@@ -194,7 +194,7 @@ internal sealed partial class LanChatPanel : PanelContainer
 
         _titleLabel = new Label
         {
-            Text = "LAN 聊天",
+            Text = "队内聊天",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center,
             ClipText = true,

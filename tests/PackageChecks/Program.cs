@@ -16,7 +16,7 @@ if (json.GetProperty("version").GetString() != version || json.GetProperty("id")
     throw new InvalidDataException("Manifest and project disagree");
 bool workshop = File.Exists(source + "Scripts/WorkshopStorage.cs");
 if (workshop == File.Exists(source + "Scripts/RoomCodeEnvelope.cs") ||
-    json.GetProperty("name").GetString() != (workshop ? "STS2 LAN Connect (Workshop)" : "STS2 LAN Connect") ||
+    json.GetProperty("name").GetString() != "SpireLink · 四海联机" ||
     !json.GetProperty("affects_gameplay").GetBoolean() || json.GetProperty("dependencies").GetArrayLength() != 0 ||
     json.EnumerateObject().Count() != 9 || !json.TryGetProperty("author", out _) || !json.TryGetProperty("description", out _))
     throw new InvalidDataException("Unexpected channel or manifest fields");
