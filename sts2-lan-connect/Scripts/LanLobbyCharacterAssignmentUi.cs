@@ -21,6 +21,7 @@ internal static class LanLobbyCharacterAssignmentUi
     private static Button? _send;
     private static Label? _status;
     private static ulong[] _players = [];
+    private static ulong[] _seats = [];
     private static byte _currentOptions;
     private static int _rosterVersion = -1;
 
@@ -83,7 +84,7 @@ internal static class LanLobbyCharacterAssignmentUi
         return lobby.LocalPlayer.character?.Id == option.Character.Id;
     }
 
-    private static void Build(NCharacterSelectScreen screen)
+    private static void Build(Control screen)
     {
         var root = new VBoxContainer { Name = "Sts2LobbyCharacterAssignment", Theme = EasyTierOverlayStyle.Controls,
             MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -121,7 +122,7 @@ internal static class LanLobbyCharacterAssignmentUi
         _send.Pressed += () =>
         {
             int target = _playerOptions.Selected, item = _characterOptions.Selected;
-            if (target < 0 || target >= _players.Length || item < 0) return;
+            if (target <= 0 || target >= _players.Length || item < 0 || _send.Disabled) return;
             long now = System.Environment.TickCount64;
             bool requested = _session?.Request(_players[target], (byte)_characterOptions.GetItemId(item), now) == true;
             Refresh(now);
@@ -135,25 +136,33 @@ internal static class LanLobbyCharacterAssignmentUi
             return;
         var candidates = _lobby.Players.Where(p => _session.GetOptions(p.id, now) != 0).Select(p => p.id).ToArray();
         int version = LanPlayerProfileRegistry.Version;
-        if (!_players.SequenceEqual(candidates) || version != _rosterVersion)
+        bool reordered = _seats.Length != _lobby.Players.Count;
+        for (int i = 0; !reordered && i < _seats.Length; ++i)
+            reordered = _seats[i] != _lobby.Players[i].id;
+        // Row zero is deliberately never a player. Do not retarget a pending click.
+        if (reordered || _players.Length == 0 || !_players.AsSpan(1).SequenceEqual(candidates) || version != _rosterVersion)
         {
             ulong selected = _playerOptions.Selected >= 0 && _playerOptions.Selected < _players.Length
                 ? _players[_playerOptions.Selected] : 0;
+            _playerOptions.GetPopup().Hide();
             _playerOptions.Clear();
-            _players = candidates;
+            _seats = _lobby.Players.Select(p => p.id).ToArray();
+            _players = [0, .. candidates];
+            _playerOptions.AddItem("请选择队友");
             foreach (ulong id in candidates)
             {
                 int seat = _lobby.Players.FindIndex(p => p.id == id) + 1;
                 string name = LanPlayerProfileRegistry.Resolve(id);
                 _playerOptions.AddItem($"第 {seat} 位 · {name}");
             }
-            if (candidates.Length != 0) _playerOptions.Select(Math.Max(0, Array.IndexOf(candidates, selected)));
+            _playerOptions.Select(Math.Max(0, Array.IndexOf(_players, selected)));
             _rosterVersion = LanPlayerProfileRegistry.Version;
         }
         int slot = _playerOptions.Selected;
-        byte choices = slot >= 0 && slot < candidates.Length ? _session.GetOptions(candidates[slot], now) : (byte)0;
+        byte choices = slot > 0 && slot < _players.Length ? _session.GetOptions(_players[slot], now) : (byte)0;
         if (choices != _currentOptions)
         {
+            _characterOptions.GetPopup().Hide();
             _characterOptions.Clear();
             for (int i = 0; i < LanLobbyCharacterAssignmentSession.CharacterLabels.Length; i++)
             {
@@ -163,7 +172,7 @@ internal static class LanLobbyCharacterAssignmentUi
             _currentOptions = choices;
         }
         _send.Disabled = choices == 0;
-        _status.Text = choices == 0 ? "等待尚未准备的队友加入。" : _session.Status.Length > 0 ? _session.Status : $"已准备 {_lobby.Players.Count(p => p.isReady)}/{_lobby.Players.Count} · 仅显示已解锁角色。";
+        _status.Text = choices == 0 ? (candidates.Length == 0 ? "等待尚未准备的队友加入。" : "请先选择要分配角色的队友。") : _session.Status.Length > 0 ? _session.Status : $"已准备 {_lobby.Players.Count(p => p.isReady)}/{_lobby.Players.Count} · 仅显示已解锁角色。";
     }
 
     internal static void Clear()
@@ -178,6 +187,7 @@ internal static class LanLobbyCharacterAssignmentUi
         _send = null;
         _status = null;
         _players = [];
+        _seats = [];
         _currentOptions = 0;
         _rosterVersion = -1;
     }

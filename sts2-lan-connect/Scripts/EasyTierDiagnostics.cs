@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Threading.Channels;
 
 namespace Sts2LanConnect.Scripts;
 
@@ -14,8 +13,7 @@ namespace Sts2LanConnect.Scripts;
 internal static class EasyTierDiagnostics
 {
     internal const string FileName = "sts2-lan-connect-debug.log";
-    private static readonly Channel<LogEntry> LogQueue = Channel.CreateBounded<LogEntry>(
-        new BoundedChannelOptions(512) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    private static readonly DiagnosticQueue<LogEntry> LogQueue = new();
     private static readonly Lazy<Task> LogWorker = new(() => Task.Run(WriteLogAsync));
     private sealed record LogEntry(string Path, string Line, TaskCompletionSource? Flush = null);
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
@@ -361,7 +359,7 @@ internal static class EasyTierDiagnostics
         if (file is null) return;
         var where = a is null ? "attempt=- role=game" : $"attempt={a.Number} role={(a.Host ? "host" : "guest")} age_ms={a.Age.ElapsedMilliseconds}";
         _ = LogWorker.Value;
-        LogQueue.Writer.TryWrite(new(file, $"{DateTime.UtcNow:O} t_ms={Clock.ElapsedMilliseconds} {where} {stage}"));
+        LogQueue.Note(new(file, $"{DateTime.UtcNow:O} t_ms={Clock.ElapsedMilliseconds} {where} {stage}"));
     }
 
     internal static async Task FlushAsync()
@@ -371,7 +369,7 @@ internal static class EasyTierDiagnostics
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Ordinary notes remain non-blocking. A flush barrier must never be silently dropped.
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        await LogQueue.Writer.WriteAsync(new(path, "", done), timeout.Token).ConfigureAwait(false);
+        await LogQueue.BarrierAsync(new(path, "", done), timeout.Token).ConfigureAwait(false);
         await done.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
     }
 
@@ -379,9 +377,10 @@ internal static class EasyTierDiagnostics
     {
         await foreach (var entry in LogQueue.Reader.ReadAllAsync().ConfigureAwait(false))
         {
-            if (entry.Flush is { } flush) { flush.TrySetResult(); continue; }
+            long dropped = LogQueue.TakeDropped();
             try
             {
+                if (entry.Flush is not null && dropped == 0) continue;
                 string file = entry.Path;
                 Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                 if (new FileInfo(file) is { Exists: true, Length: >= FileLimit })
@@ -389,9 +388,11 @@ internal static class EasyTierDiagnostics
                 using var writer = File.AppendText(file);
                 if (Interlocked.Exchange(ref _opened, 1) == 0)
                     writer.WriteLine($"{DateTime.UtcNow:O} version={typeof(EasyTierDiagnostics).Assembly.GetName().Version?.ToString(3) ?? "unknown"} diagnostic.begin os={(OperatingSystem.IsWindows() ? "windows" : "linux")} session={Guid.NewGuid():N}");
-                writer.WriteLine(entry.Line);
+                if (dropped > 0) writer.WriteLine(DiagnosticQueue<LogEntry>.Summary(dropped));
+                if (entry.Flush is null) writer.WriteLine(entry.Line);
             }
-            catch { /* Diagnostics are best effort. Never block or interrupt native networking. */ }
+            catch { LogQueue.RestoreDropped(dropped); }
+            finally { entry.Flush?.TrySetResult(); }
         }
     }
 

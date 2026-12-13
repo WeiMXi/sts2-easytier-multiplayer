@@ -389,3 +389,19 @@ try
         "diagnostic writer recovers after a failed write and flushes session boundaries");
 }
 finally { logDirectory.Delete(true); }
+
+var pressure = new DiagnosticQueue<int>();
+for (int i = 0; i < 512; i++) pressure.Note(i);
+Parallel.For(0, 4096, i => pressure.Note(i));
+long missed = pressure.TakeDropped();
+Check(missed == 4096 && pressure.TakeDropped() == 0, "count concurrent overflow once");
+pressure.Note(999);
+pressure.RestoreDropped(missed);
+Check(pressure.TakeDropped() == 4097, "failed summary survives concurrent drops");
+var barrier = pressure.BarrierAsync(512, CancellationToken.None);
+Check(!barrier.IsCompleted, "only flush waits when diagnostic queue is full");
+for (int i = 0; i < 512; i++)
+    if (!pressure.Reader.TryRead(out int actual) || actual != i) throw new Exception("log order changed");
+await barrier.AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+Check(pressure.Reader.TryRead(out int last) && last == 512 && pressure.TakeDropped() == 0,
+    "backlog drains in order and flush is not lost");
