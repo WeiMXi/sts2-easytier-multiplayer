@@ -38,6 +38,8 @@ internal sealed class PathSelection
     private int current = -1;
     internal readonly RouteHistory History = new();
     private long since;
+    private int failed = -1;
+    private long recoverAfter;
     private long avoidDirectUntil;
     private bool directWasDegraded;
     // Pack three signed 16-bit lane indices so senders get one consistent snapshot.
@@ -63,6 +65,13 @@ internal sealed class PathSelection
         lock (this)
         {
             bool available = current >= 0 && current < paths.Length && paths[current].HasValue;
+            // Revalidate a failed lane before preferring it again. Last-path
+            // restoration must remain immediate, even during this hold.
+            if (!available && current>=0)
+            {
+                failed=current;
+                recoverAfter=now+4500;
+            }
             bool degraded = available && paths[current]!.Value.Degraded;
             if (mode == RoutingMode.PreferDirect && paths.Length > 0)
             {
@@ -81,6 +90,7 @@ internal sealed class PathSelection
             for (int i = 0; i < paths.Length; i++)
             {
                 if (paths[i] is not { } quality) continue;
+                if (available && !degraded && i==failed && now<recoverAfter) continue;
                 bool direct = i == paths.Length - 1;
                 bool preferred = direct && mode == RoutingMode.PreferDirect && !directWasDegraded;
                 if (available && i != current && direct && directWasDegraded && mode == RoutingMode.PreferDirect && !degraded)

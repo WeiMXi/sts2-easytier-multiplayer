@@ -168,7 +168,16 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         foreach (var p in paths)
             candidates[p.Index] = Viable(p, target, guest) ? Quality(p, guest, now) : null;
         candidates[^1] = _direct.TryGetValue(target, out var lane) && lane.Ready ? lane.Quality(now) : null;
-        return (guest?.Choice ?? _guestChoice).Update(candidates, mode, now);
+        // De-prioritise a silent primary early only with a fresh, verified alternative.
+        var choice=guest?.Choice ?? _guestChoice;
+        var prior=choice.Plan;
+        long Age(int i)=>now-(guest is null ? Interlocked.Read(ref paths[i].LastConfirm) :
+            Interlocked.Read(ref guest.Confirm[i]));
+        if(prior.Primary>=0 && prior.Primary<paths.Length && Age(prior.Primary)>1200 &&
+            prior.Backup>=0 && candidates[prior.Backup] is { Samples: >=3, Degraded:false } &&
+            (prior.Backup==paths.Length || Age(prior.Backup)<800))
+            candidates[prior.Primary]=null;
+        return choice.Update(candidates, mode, now);
     }
 
     private void RefreshChoice(uint target, Guest? guest)
