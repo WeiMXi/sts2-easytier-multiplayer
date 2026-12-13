@@ -27,7 +27,11 @@ if bond in ("four", "all", "last-only"):
 drop=threading.Event()
 proxy=None
 slow_relay = bond == "managed-direct" and os.environ.get("FIX_ONE_NODE") == "1"
-if slow_relay or fault == "silent" or bond in ("asymmetric","asymmetric-up","latency"):
+delayed=int(os.environ.get("FIX_DELAY_MS","0"))
+if delayed:
+ assert not external and not bond and not fault and 0<delayed<=150
+ print("FAULT first local relay connection delayed downstream",delayed,"ms per read",flush=True)
+if delayed or slow_relay or fault == "silent" or bond in ("asymmetric","asymmetric-up","latency"):
  assert not external and scheme=="tcp"
  proxy=socket.socket()
  proxy.bind(("127.0.0.1",relay_port)); proxy.listen()
@@ -53,7 +57,7 @@ if slow_relay or fault == "silent" or bond in ("asymmetric","asymmetric-up","lat
     try: b=socket.create_connection(("127.0.0.1",backend),1)
     except OSError: a.close(); continue
     connections+=1
-    delay=.05 if slow_relay and connections==1 else .10 if bond=="latency" and connections==1 else 0
+    delay=delayed/1000 if delayed and connections==1 else .05 if slow_relay and connections==1 else .10 if bond=="latency" and connections==1 else 0
     threading.Thread(target=forward,args=(a,b,delay),daemon=True).start()
   except OSError: pass
  threading.Thread(target=accept,daemon=True).start()
