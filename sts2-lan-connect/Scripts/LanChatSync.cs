@@ -16,7 +16,9 @@ internal static class LanChatSync
 {
     private static readonly MessageHandlerDelegate<LanChatMessage> ChatHandler = HandleChatMessage;
     private static readonly object Sync = new();
-    private static readonly List<LanChatEntry> Entries = [];
+    private static readonly Queue<LanChatEntry> Entries = new(LanConnectConstants.MaxChatEntries);
+    private static IReadOnlyList<LanChatEntry>? _snapshot;
+    internal static int EntryCount { get { lock (Sync) return Entries.Count; } }
 
     private static INetGameService? _registeredService;
     private static Action<NetErrorInfo>? _onDisconnected;
@@ -58,7 +60,7 @@ internal static class LanChatSync
     {
         lock (Sync)
         {
-            return Entries.ToArray();
+            return _snapshot ??= Array.AsReadOnly(Entries.ToArray());
         }
     }
 
@@ -147,11 +149,9 @@ internal static class LanChatSync
 
         lock (Sync)
         {
-            Entries.Add(new LanChatEntry(senderId, normalized));
-            if (Entries.Count > LanConnectConstants.MaxChatEntries)
-            {
-                Entries.RemoveAt(0);
-            }
+            if (Entries.Count == LanConnectConstants.MaxChatEntries) Entries.Dequeue();
+            Entries.Enqueue(new LanChatEntry(senderId, normalized));
+            _snapshot = null;
 
             _version++;
         }
@@ -167,6 +167,7 @@ internal static class LanChatSync
             }
 
             Entries.Clear();
+            _snapshot = null;
             _version++;
         }
     }

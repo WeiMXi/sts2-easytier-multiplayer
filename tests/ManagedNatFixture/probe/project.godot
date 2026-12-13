@@ -10,3 +10,6 @@ window/size/viewport_height=860
 [rendering]
 renderer/rendering_method="gl_compatibility"
 environment/defaults/default_clear_color=Color(0.09, 0.065, 0.06, 1)
+
+[threading]
+worker_pool/max_threads=2

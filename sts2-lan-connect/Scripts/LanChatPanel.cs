@@ -161,7 +161,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         int unread = 0;
         if (chatVersion > _seenChatVersion)
         {
-            int count = LanChatSync.GetEntriesSnapshot().Count;
+            int count = LanChatSync.EntryCount;
             if (count == 0)
                 _seenChatVersion = chatVersion;
             else
@@ -503,7 +503,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         if (_combatLog == null || _lastCombatLogVersion == version || !_combatLog.IsFinished())
             return;
 
-        string[] entries = LanCombatLog.GetEntriesSnapshot();
+        var entries = LanCombatLog.VisibleSnapshot();
         UpdateBuffer(_combatLog, _renderedLog, entries,
             "暂无战斗日志。\n这里记录本局游戏可观测到的战斗事件。", static line => line);
         _renderedLog = entries;

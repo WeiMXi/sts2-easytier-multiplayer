@@ -37,32 +37,31 @@ internal sealed partial class EasyTierPlayerCards : ScrollContainer
     internal void ShowRows(IReadOnlyList<Row> rows, float viewportHeight)
     {
         if (_rows is null) return;
-        bool rebuild = _cards.Count != rows.Count
-            || !_cards.Select(x => x.Value.Key).SequenceEqual(rows.Select(x => x.Key));
-        if (rebuild)
+        // Keep slots and scroll position when a peer leaves or returns.
+        while (_cards.Count > rows.Count)
         {
-            foreach (Node old in _rows.GetChildren()) { _rows.RemoveChild(old); old.QueueFree(); }
-            _cards.Clear();
-            foreach (Row row in rows) _cards.Add(Create(row));
-            ScrollVertical = 0;
+            int index = _cards.Count - 1;
+            var old = _rows.GetChild(index);
+            _rows.RemoveChild(old);
+            old.QueueFree();
+            _cards.RemoveAt(index);
         }
-        else
+        for (int i = 0; i < rows.Count; ++i)
         {
-            for (int i = 0; i < rows.Count; ++i)
-            {
-                var card = _cards[i];
-                var row = rows[i];
-                if (card.Value == row) continue;
-                Update(row, card.Icon, card.Name, card.Metrics);
-                _cards[i] = (row, card.Icon, card.Name, card.Metrics);
-            }
+            var row = rows[i];
+            if (i == _cards.Count) { _cards.Add(Create(row)); continue; }
+            var card = _cards[i];
+            if (card.Value == row) continue;
+            Update(row, card.Icon, card.Name, card.Metrics);
+            _cards[i] = (row, card.Icon, card.Name, card.Metrics);
         }
+        if (rows.Count == 0) ScrollVertical = 0;
         Fit(viewportHeight);
     }
 
     internal void Fit(float viewportHeight)
     {
-        int visible = Math.Min(_cards.Count, VisibleRows);
+        int visible = Math.Min(_cards.Count, _cards.Count > 8 ? VisibleRows + 2 : VisibleRows);
         float height = Math.Min(visible * (Height + Gap) - Gap, Math.Max(Height, viewportHeight * 0.29f));
         Vector2 size = new(Width, Math.Max(0, height));
         if (Size != size) Size = size;
@@ -113,7 +112,8 @@ internal sealed partial class EasyTierPlayerCards : ScrollContainer
 
     private static void Update(Row row, TextureRect icon, Label name, Label metrics)
     {
-        icon.Texture = EasyTierHudCharacterIcons.Get(row.Character);
+        var texture = EasyTierHudCharacterIcons.Get(row.Character);
+        if (icon.Texture != texture) icon.Texture = texture;
         EasyTierNetworkHud.UpdateText(name, row.Name);
         EasyTierNetworkHud.UpdateText(metrics, $"{row.Delay} · 丢包 {row.Loss} · {row.Link}");
         metrics.AddThemeColorOverride("font_color", row.QualityColor);
