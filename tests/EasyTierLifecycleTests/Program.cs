@@ -448,3 +448,5 @@ encoder25.Push(odd25,1);
 Check(encoder25.Push(even25,400)==null,"sparse game traffic never waits for a parity group");
 
 WeakLinkChecks.Run();
+
+RelaySoakChecks.Run();
