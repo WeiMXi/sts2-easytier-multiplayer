@@ -155,10 +155,6 @@ internal static class EasyTierSession
         internal EasyTierDiagnostics.Attempt? Diagnostic { get; set; }
         internal EasyTierConnectProgress.Operation? Progress { get; set; }
     }
-    static EasyTierSession()
-    {
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
-    }
 
     internal static bool IsRunning
     {
@@ -698,18 +694,26 @@ internal static class EasyTierSession
         var startup = _startup;
         _startup = null;
         _ = startup?.CancelAsync();
-        DetachGameService();
-        _hudEndpoint = null;
-        _quickHold = null;
-        _guestLobbyQuitDrainUntil = 0;
-        var child = _process;
-        if (child is not null) _lastHistory = child.Bond?.Histories().ToArray() ?? [];
-        _process = null;
-        if (lease.Diagnostic is { } attempt) EasyTierDiagnostics.End(attempt, child?.Completion.IsFaulted == true ? 1 : 0);
-        Lifecycle.Clear();
-        lease.EnetPath?.Dispose();
-        lease.EnetPath = null;
-        child?.Stop();
+        var transport = _process;
+        try
+        {
+            DetachGameService();
+            if (transport is not null) _lastHistory = transport.Bond?.Histories().ToArray() ?? [];
+            if (lease.Diagnostic is { } attempt)
+                EasyTierDiagnostics.End(attempt, transport?.Completion.IsFaulted == true ? 1 : 0);
+        }
+        finally
+        {
+            _hudEndpoint = null;
+            _quickHold = null;
+            _guestLobbyQuitDrainUntil = 0;
+            _process = null;
+            Lifecycle.Clear();
+            var path = lease.EnetPath;
+            lease.EnetPath = null;
+            try { path?.Dispose(); }
+            finally { transport?.Stop(); }
+        }
     }
 
     private static ushort ReserveUdpPort()

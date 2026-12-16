@@ -36,12 +36,19 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
 
     public override void _ExitTree()
     {
-        LanLobbyCharacterAssignmentUi.Clear();
-        EasyTierLobbyRoomCode.Clear();
-        EasyTierGameQuality.Clear();
-        EasyTierSteamInvites.Reset();
-        EasyTierRunRecovery.Clear();
-        EasyTierSession.Stop();
+        // Tear down on the game thread, even if a UI callback fails during shutdown.
+        try
+        {
+            LanLobbyCharacterAssignmentUi.Clear();
+            EasyTierLobbyRoomCode.Clear();
+            EasyTierGameQuality.Clear();
+            EasyTierSteamInvites.Reset();
+            EasyTierRunRecovery.Clear();
+        }
+        finally
+        {
+            EasyTierSession.Stop();
+        }
     }
 
     public override void _Process(double delta)

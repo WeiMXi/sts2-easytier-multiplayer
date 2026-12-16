@@ -24,6 +24,7 @@ string[] notices = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party/GPL-3.0.tx
 foreach (string file in notices)
     if (new FileInfo(file).Length == 0) throw new InvalidDataException(file);
 Console.WriteLine($"PASS version {version}, manifest and notices");
+ProcessPolicy.SelfTest();
 if (args.Length == 0) return;
 
 string folder = Path.GetFullPath(args[0]);
@@ -38,6 +39,7 @@ if (!manifest.SequenceEqual(File.ReadAllBytes(Mod("json"))) ||
 using (var pe = new PEReader(File.OpenRead(Mod("dll"))))
 {
     var metadata = pe.GetMetadataReader();
+    ProcessPolicy.Check(metadata);
     if (pe.PEHeaders.CorHeader is not { } header || !header.Flags.HasFlag(CorFlags.ILOnly)
         || header.ManagedNativeHeaderDirectory.Size != 0 || metadata.ManifestResources.Count != 0)
         throw new InvalidDataException("Unexpected native or embedded payload");

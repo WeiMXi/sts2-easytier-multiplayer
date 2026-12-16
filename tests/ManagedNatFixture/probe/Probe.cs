@@ -851,7 +851,19 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(!Seats(_=>false).Contains("可申请接手"), "returning seat is no longer offered");
         Signal("done");
         await Wait(()=>Seen("guest-done"),"guest teardown");
-        Static("DisconnectAndStop",new object?[]{fresh});
+        if (Env("FIX_MONITOR_EXIT") == "1")
+        {
+            var monitor = GetTree().Root.GetNode<Node>("Sts2LanConnectRuntimeMonitor");
+            var completion = (Task)transport!.GetType().GetProperty("Completion",F)!.GetValue(transport)!;
+            Check(!completion.IsCompleted, "transport active before monitor removal");
+            GetTree().Root.RemoveChild(monitor);
+            monitor.QueueFree();
+            await Wait(()=>completion.IsCompleted, "transport stopped after monitor removal", 5000);
+            Check(_session.GetField("_process",F)!.GetValue(null) is null,
+                "monitor exit releases transport without application shutdown");
+            Static("Stop");
+        }
+        else Static("DisconnectAndStop",new object?[]{fresh});
         Check(!(bool)_session.GetProperty("IsRunning",F)!.GetValue(null)!,"host stops transport");
     }
 
