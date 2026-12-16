@@ -155,59 +155,13 @@ internal static partial class EasyTierNodeSettings
         PacketPolicy Policy() => (PacketPolicy)packets.GetSelectedId();
         advanced.AddChild(packets);
 
-        var rememberRooms = new CheckBox
+        var privacy = new Label
         {
-            Text = "用口令加密保存房间码（默认关闭）",
-            ButtonPressed = selection.StoreRoomCodes,
-            TooltipText = "每次重启后在这里解锁。口令不保存；关闭只会停止保存并锁定保险箱，不影响游戏存档。"
+            Text = "工坊版仅在本次游戏中记住房间码。重启后，请房主继续存档，再邀请好友或分享新码。",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
-        root.AddChild(rememberRooms);
-        var vaultPassword = new LineEdit
-        {
-            Secret = true,
-            MaxLength = 160,
-            PlaceholderText = "房间码口令（至少 12 字符）",
-            Visible = rememberRooms.ButtonPressed && EasyTierRememberedRooms.PersistenceLocked
-        };
-        root.AddChild(vaultPassword);
-        var confirmPassword = new LineEdit
-        {
-            Secret = true,
-            MaxLength = 160,
-            PlaceholderText = "再输入一次新口令",
-            Visible = false
-        };
-        root.AddChild(confirmPassword);
-        bool existingVault = EasyTierRoomStore.HasVault;
-        var vaultState = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        vaultState.AddThemeFontSizeOverride("font_size", 14);
-        vaultState.AddThemeColorOverride("font_color", MutedInk);
-        root.AddChild(vaultState);
-        void RefreshVaultState()
-        {
-            vaultState.Visible = rememberRooms.ButtonPressed;
-            vaultState.Text = !EasyTierRememberedRooms.PersistenceLocked ? "保险箱已解锁"
-                : !existingVault ? "设置新口令并确认，保存后创建保险箱。"
-                : selection.StoreRoomCodes ? "保险箱已锁定。输入原口令解锁，留空只保存节点设置。"
-                : "已找到保险箱。输入原口令以重新启用保存。";
-        }
-        RefreshVaultState();
-        var deleteRecords = new CheckBox
-        {
-            Text = "确认删除本机房间码记录（保存后不可恢复）",
-            Visible = !rememberRooms.ButtonPressed && EasyTierRoomStore.HasRecords,
-            TooltipText = "只删除磁盘上的房间码记录，不影响游戏存档。"
-        };
-        root.AddChild(deleteRecords);
-        if (rememberRooms.ButtonPressed) confirmPassword.Visible = !existingVault && vaultPassword.Visible;
-        rememberRooms.Toggled += enabled =>
-        {
-            RefreshVaultState();
-            deleteRecords.ButtonPressed = false;
-            deleteRecords.Visible = !enabled && EasyTierRoomStore.HasRecords;
-            vaultPassword.Visible = enabled && EasyTierRememberedRooms.PersistenceLocked;
-            confirmPassword.Visible = vaultPassword.Visible && !existingVault;
-        };
+        privacy.AddThemeFontSizeOverride("font_size", 14);
+        root.AddChild(privacy);
 
         var rows = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         rows.AddThemeConstantOverride("separation", 5);
@@ -650,25 +604,15 @@ internal static partial class EasyTierNodeSettings
                 string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
                 var mode = (RoutingMode)strategy.GetSelectedId();
-                EasyTierRememberedRooms.SaveSettings(selection, new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
-                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, rememberRooms.ButtonPressed, direct.ButtonPressed, mode, Policy()),
-                    vaultPassword.Text, confirmPassword.Text, EasyTierPeerCatalog.SaveCurrent);
-                vaultPassword.Text = confirmPassword.Text = "";
-                if (!rememberRooms.ButtonPressed && deleteRecords.ButtonPressed)
-                    EasyTierRememberedRooms.DeleteRecords();
+                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
+                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy()));
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
-                Status(ex is InvalidOperationException ? ex.Message : "未能保存节点设置，请检查用户目录权限。");
+                Status(ex is InvalidOperationException ? ex.Message : "未能保存节点设置，请检查模组存储空间。");
             }
         };
-        vaultPassword.TextSubmitted += _ =>
-        {
-            if (confirmPassword.Visible) confirmPassword.GrabFocus();
-            else save.EmitSignal(BaseButton.SignalName.Pressed);
-        };
-        confirmPassword.TextSubmitted += _ => save.EmitSignal(BaseButton.SignalName.Pressed);
         cancel.Pressed += layer.QueueFree;
         layer.TreeExiting += () => CancelActiveProbe(closing: true);
         RefreshRows();

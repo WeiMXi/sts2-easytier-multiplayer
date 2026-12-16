@@ -19,7 +19,7 @@
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRoom.cs" Link="EasyTierRoom.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierInviteWire.cs" Link="EasyTierInviteWire.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRoomStore.cs" Link="EasyTierRoomStore.cs"/>
-    <Compile Include="../../sts2-lan-connect/Scripts/RoomCodeEnvelope.cs" Link="RoomCodeEnvelope.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/WorkshopStorage.cs" Link="WorkshopStorage.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectLane.cs" Link="ManagedDirectLane.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectPath.cs" Link="ManagedDirectPath.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedStun.cs" Link="ManagedStun.cs"/>

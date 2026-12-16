@@ -3,6 +3,8 @@
   <ItemGroup>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierResumeAutoPolicy.cs" />
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierResumeSeats.cs" />
+    <Compile Include="../EasyTierLifecycleTests/GameStubs.cs" Link="GameStubs.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/WorkshopStorage.cs" Link="WorkshopStorage.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/LiveRejoinAdmission.cs" />
   </ItemGroup>
 </Project>

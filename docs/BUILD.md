@@ -35,11 +35,12 @@ dotnet run --project tests/PackageChecks -c Release -- "$mod"
 
 回环脚本使用临时项目，分别验证发布版的角色分配、头像、双发、体检、地址变化、六人大厅、重拨、断流和快速 SL，以及测试版的直连恢复、仅一个共同节点和 12 条线路故障切换。测试目录位于忽略的 dist/.qa，含本地程序集及临时房间信息，请勿上传。最后一条命令检查清单和程序集版本、测试专用类型、PCK 文件头、目录白名单，并校验压缩内容，生成 ZIP 和 SHA256 文件。脚本不会发布版本。
 
-## 单一源码与双渠道打包
+## 统一构建
 
-只维护 main 和 dev。main 保存已通过验证的稳定版本，日常开发提交到 dev。运行 `bash scripts/build-pair.sh --portable`，从同一个 HEAD 导出两个独立目录并运行测试。工坊目录自动应用 `scripts/workshop.patch`，隔离存储接口、诊断导出及资源路径差异。修改涉及渠道差异的文件后请同步更新补丁并验证两个渠道。
+日常开发提交至 dev，通过验证后合入 main。两种安装方式共用游戏的 ModStorage。无需渠道分支或补丁。
 
-Linux 本地使用 `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/game`。需要 Python 3、Git、GNU coreutils、tar、.NET 9 和 Godot 4.5。检查共用代码差异、清单、程序集、PCK 和回归用例。仅全部通过后从输出目录的 packages 获取两个 ZIP。不要分发 source 或测试目录。两个包 ID 相同，不能同时安装。静态检查不代表工坊批准。
+- `bash scripts/build-pair.sh --portable` 在当前目录运行无需游戏的检查。
+- `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/game` 从 HEAD 导出临时目录，编译一次，校验后运行完整回归。输出目录 packages 中有 GitHub 手动安装包和 Steam 上传包。两者的 DLL、PCK 和清单逐字节相同，只安装一份。静态检查不代表工坊批准。
 
 大房间探针在隔离的测试网络运行，设置 FIX_MANY=1 和 FIX_PLAYERS=8、12 或 16，FIX_REJOIN=1 追加两名玩家同时重进。记录房主中继累计流量及开房后经过的时间，不能直接当作公网带宽。
 

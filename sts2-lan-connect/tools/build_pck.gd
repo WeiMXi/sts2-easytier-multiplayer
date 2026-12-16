@@ -82,7 +82,7 @@ func _add_dir_recursive(packer: PCKPacker, dir_path: String) -> void:
 	dir.list_dir_end()
 
 func _add_file(packer: PCKPacker, file_path: String) -> void:
-	var add_ok := packer.add_file(file_path, file_path)
+	var add_ok := packer.add_file(file_path.replace("res://assets/sts2_lan_connect/", "res://sts2_lan_connect/"), file_path)
 	if add_ok != OK:
 		push_error("add_file failed: %s %s" % [file_path, add_ok])
 		quit(1)

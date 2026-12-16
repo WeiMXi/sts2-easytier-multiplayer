@@ -16,7 +16,6 @@ public static class Entry
         InPlaceNativeReload.Install();
         LiveRejoinSession.Install();
         LanConnectConfig.Load();
-        EasyTierRememberedRooms.Load();
         LanExpandedLobby.Install();
         MultiplayerSubmenuPatches.InstallNativeLoadGuard();
         LanChatSync.Reset();

@@ -102,8 +102,11 @@ internal static partial class EasyTierNodeSettings
         more.Toggled += on => { details.Visible = on; more.Text = on ? "收起明细" : "查看检查明细"; };
         Result? finished = null;
         var saved = Line("");
-        var export = new Button { Name = "ExportHealth", Text = "导出脱敏报告 · 含当前或最近一次连接摘要", Disabled = true };
+        saved.Name = "HealthReport";
+        var export = new Button { Name = "ExportHealth", Text = "复制脱敏报告 · 含当前或最近一次连接摘要", Disabled = true };
+        var save = new Button { Name = "SaveHealth", Text = "保存脱敏报告和近期日志到游戏存储", Disabled = true };
         box.AddChild(export);
+        box.AddChild(save);
         var back = new Button { Text = "返回节点设置", Name = "HealthBack",
             Shortcut = new Shortcut { Events = [new InputEventKey { Keycode = Key.Escape }] } };
         box.AddChild(back);
@@ -115,7 +118,7 @@ internal static partial class EasyTierNodeSettings
         void Reset()
         {
             finished = null;
-            export.Disabled = true;
+            export.Disabled = save.Disabled = true;
             more.ButtonPressed = more.Visible = false;
             details.Text = saved.Text = summary.Text = "";
         }
@@ -141,7 +144,7 @@ internal static partial class EasyTierNodeSettings
                 Callable.From(() =>
                 {
                     if (token.IsCancellationRequested || !GodotObject.IsInstanceValid(box)) return;
-                    run.Disabled = export.Disabled = false;
+                    run.Disabled = export.Disabled = save.Disabled = false;
                     stun.Disabled = !direct;
                     code.Editable = more.Visible = true;
                     summary.Text = result.Summary;
@@ -150,14 +153,13 @@ internal static partial class EasyTierNodeSettings
                 }).CallDeferred();
             });
         };
-        export.Pressed += () =>
+        export.Pressed += () => Export(false);
+        save.Pressed += () => Export(true);
+        void Export(bool persist)
         {
             try
             {
-                string dir = ProjectSettings.GlobalizePath("user://logs");
-                Directory.CreateDirectory(dir);
-                string path = Path.Combine(dir, $"lan-health-{DateTime.Now:yyyyMMdd-HHmmss-fff}.txt");
-                using var file = new StreamWriter(path);
+                using var file = new System.IO.StringWriter();
                 file.WriteLine($"Mod {typeof(EasyTierNodeSettings).Assembly.GetName().Version} · 游戏程序集 {typeof(MegaCrit.Sts2.Core.Nodes.NGame).Assembly.GetName().Version} · {System.Environment.OSVersion.Platform}");
                 file.WriteLine($"当前勾选 {strategy} · P2P {direct}");
                 if (EasyTierSession.DiagnosticsBond is { } bond)
@@ -174,10 +176,19 @@ internal static partial class EasyTierNodeSettings
                     file.WriteLine(h.Summary);
                     foreach (string entry in h.Events) file.WriteLine(entry);
                 }
-                saved.Text = "已保存在本机\n" + path;
+                if (persist)
+                {
+                    EasyTierDiagnostics.SaveReport(file.ToString());
+                    saved.Text = "已保存到游戏模组存储 " + EasyTierDiagnostics.ReportName + "，下次保存将覆盖。";
+                }
+                else
+                {
+                    saved.Text = file.ToString();
+                    DisplayServer.ClipboardSet(saved.Text);
+                }
                 scroll.SetDeferred("scroll_vertical", int.MaxValue);
             }
-            catch (Exception) { saved.Text = "导出失败，请检查用户目录的写入权限。"; }
-        };
+            catch (Exception) { saved.Text = persist ? "保存失败，请改用复制脱敏报告。" : "复制失败，请查看游戏内体检详情。"; }
+        }
     }
 }

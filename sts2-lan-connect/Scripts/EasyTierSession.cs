@@ -155,9 +155,6 @@ internal static class EasyTierSession
         internal EasyTierDiagnostics.Attempt? Diagnostic { get; set; }
         internal EasyTierConnectProgress.Operation? Progress { get; set; }
     }
-    private static readonly string ModDirectory =
-        Path.GetDirectoryName(typeof(EasyTierSession).Assembly.Location) ?? AppContext.BaseDirectory;
-
     static EasyTierSession()
     {
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
@@ -484,7 +481,7 @@ internal static class EasyTierSession
         CancellationToken token = progress?.Token ?? CancellationToken.None;
         token.ThrowIfCancellationRequested();
         if (quickReload && AdoptQuickReload(room, host) is { } held) return held;
-        var selection = EasyTierPeerCatalog.LoadCurrent(ModDirectory);
+        var selection = EasyTierPeerCatalog.LoadCurrent();
         ushort port = host ? LanConnectConstants.DefaultPort : ReserveUdpPort();
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(token);
         token = startup.Token;

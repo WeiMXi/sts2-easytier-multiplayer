@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
-      - name: Test both channels without game files
+      - name: Test unified mod without game files
         run: bash scripts/build-pair.sh --portable
       - name: Replay deterministic weak-link matrix
         run: bash scripts/test-all.sh stress

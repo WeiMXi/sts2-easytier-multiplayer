@@ -164,8 +164,8 @@ internal static class LanConnectConfig
     {
         try
         {
-            ModStorage.For("sts2_lan_connect").WriteText(ConfigFileName,
-                JsonSerializer.Serialize(_data,new JsonSerializerOptions{WriteIndented=true}));
+            WorkshopStorage.Write(ConfigFileName,
+                JsonSerializer.Serialize(_data,new JsonSerializerOptions{WriteIndented=true}), 65536);
         }
         catch(Exception ex)
         {

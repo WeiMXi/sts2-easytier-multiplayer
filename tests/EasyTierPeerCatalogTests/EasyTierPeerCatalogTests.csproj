@@ -10,5 +10,7 @@
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RelayDiscovery.cs" Link="RelayDiscovery.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/PathSelection.cs" Link="PathSelection.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RouteHistory.cs" Link="RouteHistory.cs"/>
+    <Compile Include="../EasyTierLifecycleTests/GameStubs.cs" Link="GameStubs.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/WorkshopStorage.cs" Link="WorkshopStorage.cs"/>
   </ItemGroup>
 </Project>

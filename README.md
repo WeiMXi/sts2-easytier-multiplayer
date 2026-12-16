@@ -7,20 +7,20 @@
 
 💬 队内聊天　📜 战斗日志　🔄 快速 SL　👻 夺舍重生
 
-[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 完整版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.51) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
+[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 手动安装版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.52) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
 
 SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非官方联机 Mod，支持最多 **16 人**（含房主）。同一局域网可以直接输入 IP 加入。异地联机可以用 Steam 邀请、好友房间列表或房间码。无需另开 EasyTier 客户端，也无需安装虚拟网卡。
 
 在队内聊天里商量路线，或切到战斗日志查看队友出牌、伤害与格挡。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。
 
-**v0.2.51** 修复重连凭证提前失效问题，加强战斗回放与读档同步检查。联机前请全员升级到同一版本。
+**v0.2.52** 两种安装方式使用相同的 DLL、PCK 和清单。全队请一起升级，房间码仅在本次游戏运行期间保留。
 
 ## 选择一种安装方式
 
 | 版本 | 安装方法 | 房间码与诊断 |
 | --- | --- | --- |
-| Steam 创意工坊版 | 点击上方订阅链接，下载完成后在游戏中启用 | 房间码只在本次运行中保留，可在游戏内复制脱敏体检报告 |
-| GitHub 完整版 | 下载 `sts2-lan-connect-v0.2.51-managed.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 | 可选用口令加密保存房间码，可导出本地体检报告 |
+| Steam 创意工坊版 | 点击上方订阅链接，下载完成后在游戏中启用 | 房间码只在本次运行中保留，支持复制和保存脱敏报告 |
+| GitHub 手动安装版 | 下载 `sts2-lan-connect-v0.2.52-github.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 | 房间码只在本次运行中保留，支持复制和保存脱敏报告 |
 
 全队请使用相同的游戏构建和同一版 Mod。游戏需支持 ModStorage。升级前备份存档和配置，移走手动安装的旧版，避免同时加载两份或叠加其他扩容 Mod。
 
@@ -49,7 +49,7 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 - 远程联机默认启用五个社区节点。双方至少需要一个共同可用的中继。可在节点设置中替换节点或关闭 P2P 直连。中继运营者和直连队友可能看到你的来源 IP。
 - 无法入房时，先核对版本和完整房间码，再运行「四海联机设置 → 联机体检」。端口检查通过仍需实际入房验证。可选的 STUN 检查会向公共服务发送请求，对方可见来源 IP。
 - 反馈时请附双方版本、发生时间、操作步骤和脱敏体检报告。请勿公开房间码、存档或完整游戏日志。
-- 完整版的口令只保护本机房间码记录。关闭加密保存并保存设置后，已有记录仍在磁盘上。要删除记录，请另行勾选「确认删除本机房间码记录」并保存。此操作不可撤销，游戏存档不受影响。
+- 在「四海联机设置 → 联机体检」完成检查后，点击「保存脱敏报告和近期日志到游戏存储」。报告存放在游戏提供的模组存储中，文件名为 `network-report.txt`，每次覆盖上一份。日志只包含近期分类事件和统计，不含完整游戏日志。旧保险箱文件不会自动读取或删除。
 
 [详细网络说明](docs/NETWORK.md) · [更新日志](CHANGELOG.md) · [本地构建](docs/BUILD.md) · [托管版说明](docs/MANAGED-CANDIDATE.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
@@ -59,14 +59,14 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 
 💬 Team chat · 📜 Combat log · 🔄 Quick Reload · 👻 Character takeover
 
-SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [managed ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.51). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the managed ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [managed ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.52). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the managed ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
-**v0.2.51** fixes premature rejoin ticket expiry and checks incomplete battle replay and reload messages. All players should update together.
+**v0.2.52** Both installation methods use identical game files. Update all players together.
 
 ### Install and play
 
 1. Use a game build with ModStorage. Back up saves and settings. Remove old manual installs and avoid other lobby expansion mods.
-2. Subscribe on Steam or download `sts2-lan-connect-v0.2.51-managed.zip` from the release above. Install only one copy. Workshop room codes last for the current session. The managed build can save them locally with a passphrase.
+2. Subscribe on Steam or download `sts2-lan-connect-v0.2.52-github.zip` from the release above. Install only one copy. Room codes last for the current session only.
 3. Host a remote room from Multiplayer. Accept an invite, pick a friend’s room or enter the full code privately. The ten-digit reference number is for troubleshooting only. For LAN play, connect by IP without a relay.
 4. Plan moves in chat or switch to the combat log for cards played, damage and block. Quick Reload in the pause menu returns the group to the last autosave and shows who has rejoined.
 5. To resume a save, the original host opens it and checks characters, HP and seat status. With approval, a Steam friend can take over an unbound empty seat. If changing relays, share the new code privately.
@@ -87,8 +87,8 @@ Copies and parity consume additional data. If a relay is congested, try another 
 ### Privacy and troubleshooting
 
 - Five community nodes are enabled by default. Remote players need a working relay in common. Change nodes or disable P2P in node settings. Optional STUN checks expose the source IP to the discovery service.
-- Check versions and the full code, then run the network health check in node settings. A successful port check alone does not guarantee entry. Copy the redacted report in the Workshop build or export it in the managed build.
+- Check versions and the full code, then run the network health check in node settings. A successful port check alone does not guarantee entry. Copy the redacted report or save it with recent mod events to game storage.
 - [Report issues](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues) with versions, time, steps and the redacted report. Keep room codes, saves and full logs private.
-- In the managed build, disabling encrypted history and saving locks the local vault. To erase stored codes, separately confirm deletion and save. This is permanent and leaves game saves intact.
+- Saving replaces `network-report.txt` in ModStorage. Old encrypted room history is neither read nor deleted.
 
 Based on [STS2 LAN Connect by Yang LIU](https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod) under MIT. Unaffiliated with Mega Crit or Valve.

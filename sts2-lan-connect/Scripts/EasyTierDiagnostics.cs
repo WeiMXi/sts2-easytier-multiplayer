@@ -12,18 +12,57 @@ namespace Sts2LanConnect.Scripts;
 // Godot messages, room credentials, endpoints, peer identifiers or packet contents.
 internal static class EasyTierDiagnostics
 {
-    internal const string FileName = "sts2-lan-connect-debug.log";
-    private static readonly DiagnosticQueue<LogEntry> LogQueue = new();
-    private static readonly Lazy<Task> LogWorker = new(() => Task.Run(WriteLogAsync));
-    private sealed record LogEntry(string Path, string Line, TaskCompletionSource? Flush = null);
+    private static readonly DiagnosticQueue<string> Pending = new();
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
-    private const long FileLimit = 256 * 1024;
-    private static string? _path;
     private static int _run;
-    private static int _opened;
     private static Attempt? _active;
+    private static long _nextFlush;
 
-    internal static void Initialize(string path) => _path = path;
+    private static string? retry;
+    private static readonly Queue<string> recent = new();
+    private static int recentBytes;
+    private const int RecentLimit = 16 * 1024;
+    internal const string ReportName = "network-report.txt";
+
+    // The UI and Tick both run on the main thread. Retain complete batches only.
+    internal static void SaveReport(string redacted)
+    {
+        if (string.IsNullOrWhiteSpace(redacted)) throw new IOException("Empty report");
+        FlushBatch();
+        var snapshot = redacted + "\n--- Recent Mod events (UTC) ---\n" + string.Join("\n", recent);
+        WorkshopStorage.Write(ReportName, snapshot, 64 * 1024);
+    }
+
+    // Only the main thread touches the game storage API. Bound both queue and write rate.
+    internal static void Tick()
+    {
+        if (Clock.ElapsedMilliseconds < _nextFlush) return;
+        _nextFlush = Clock.ElapsedMilliseconds + 2000;
+        FlushBatch();
+    }
+
+    private static void FlushBatch()
+    {
+        if (retry is null)
+        {
+            var dropped = Pending.TakeDropped();
+            if (dropped == 0 && !Pending.Reader.TryPeek(out _)) return;
+            var batch = new System.Text.StringBuilder();
+            if (dropped > 0) batch.Append(DiagnosticQueue<string>.Summary(dropped));
+            while (batch.Length < 4096 && Pending.Reader.TryRead(out var line))
+            {
+                if (batch.Length > 0) batch.AppendLine();
+                batch.Append(line);
+            }
+            retry = batch.ToString();
+            recent.Enqueue(retry);
+            recentBytes += System.Text.Encoding.UTF8.GetByteCount(retry) + 1;
+            while (recentBytes > RecentLimit)
+                recentBytes -= System.Text.Encoding.UTF8.GetByteCount(recent.Dequeue()) + 1;
+        }
+        try { WorkshopStorage.Data.WriteLog(retry); retry = null; }
+        catch (Exception) { /* Retry this batch before consuming any more events. */ }
+    }
 
     internal sealed class Attempt(bool host)
     {
@@ -184,7 +223,7 @@ internal static class EasyTierDiagnostics
 
     internal static void CoreLine(Attempt a, string? line)
     {
-        if (_path is null || line is null) return;
+        if (line is null) return;
         try
         {
             if (ClassifyCore(line) is not { } stage) return;
@@ -199,7 +238,7 @@ internal static class EasyTierDiagnostics
     // collapsed. We do not send a probe or collect peer addresses or IDs.
     internal static void ObserveGameQuality(EasyTierHudEndpoint endpoint, int players, double? rtt, double? loss)
     {
-        if (_path is null || Volatile.Read(ref _active) is not { } a || !ReferenceEquals(a.Endpoint, endpoint))
+        if (Volatile.Read(ref _active) is not { } a || !ReferenceEquals(a.Endpoint, endpoint))
             return;
         var now = a.Age.ElapsedMilliseconds;
         if (players > 0)
@@ -273,7 +312,7 @@ internal static class EasyTierDiagnostics
     // Additional relays can become ready after the first successful advertisement.
     internal static void ObserveHostBootstrap(Attempt? a)
     {
-        if (_path is null || a is null) return;
+        if (a is null) return;
         _ = Task.Run(async () =>
         {
             for (int i = 0; i < 4; i++)
@@ -289,7 +328,7 @@ internal static class EasyTierDiagnostics
 
     private static bool QueueSnapshot(Attempt a, bool duringRecovery)
     {
-        if (_path is null || a.Endpoint is not { } endpoint ||
+        if (a.Endpoint is not { } endpoint ||
             (!duringRecovery && Volatile.Read(ref a.SnapshotCount) >= 24) ||
             a.Age.ElapsedMilliseconds - Interlocked.Read(ref a.LastSnapshot) < 1500 ||
             Interlocked.CompareExchange(ref a.SnapshotRunning, 1, 0) != 0) return false;
@@ -355,45 +394,8 @@ internal static class EasyTierDiagnostics
     // Called only with fixed event names, primitive numeric/boolean data, or enum names.
     internal static void Note(Attempt? a, string stage)
     {
-        string? file = _path;
-        if (file is null) return;
         var where = a is null ? "attempt=- role=game" : $"attempt={a.Number} role={(a.Host ? "host" : "guest")} age_ms={a.Age.ElapsedMilliseconds}";
-        _ = LogWorker.Value;
-        LogQueue.Note(new(file, $"{DateTime.UtcNow:O} t_ms={Clock.ElapsedMilliseconds} {where} {stage}"));
-    }
-
-    internal static async Task FlushAsync()
-    {
-        if (_path is not { } path) return;
-        _ = LogWorker.Value;
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Ordinary notes remain non-blocking. A flush barrier must never be silently dropped.
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        await LogQueue.BarrierAsync(new(path, "", done), timeout.Token).ConfigureAwait(false);
-        await done.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
-    }
-
-    private static async Task WriteLogAsync()
-    {
-        await foreach (var entry in LogQueue.Reader.ReadAllAsync().ConfigureAwait(false))
-        {
-            long dropped = LogQueue.TakeDropped();
-            try
-            {
-                if (entry.Flush is not null && dropped == 0) continue;
-                string file = entry.Path;
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                if (new FileInfo(file) is { Exists: true, Length: >= FileLimit })
-                    File.Move(file, file + ".1", overwrite: true);
-                using var writer = File.AppendText(file);
-                if (Interlocked.Exchange(ref _opened, 1) == 0)
-                    writer.WriteLine($"{DateTime.UtcNow:O} version={typeof(EasyTierDiagnostics).Assembly.GetName().Version?.ToString(3) ?? "unknown"} diagnostic.begin os={(OperatingSystem.IsWindows() ? "windows" : "linux")} session={Guid.NewGuid():N}");
-                if (dropped > 0) writer.WriteLine(DiagnosticQueue<LogEntry>.Summary(dropped));
-                if (entry.Flush is null) writer.WriteLine(entry.Line);
-            }
-            catch { LogQueue.RestoreDropped(dropped); }
-            finally { entry.Flush?.TrySetResult(); }
-        }
+        Pending.Note($"{DateTime.UtcNow:O} t_ms={Clock.ElapsedMilliseconds} {where} {stage}");
     }
 
 }

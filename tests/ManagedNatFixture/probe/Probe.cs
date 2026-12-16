@@ -733,11 +733,17 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Btn("StartCheck").EmitSignal(Button.SignalName.Pressed);
             await Wait(()=>!Btn("ExportHealth").Disabled,"health result");
             Btn("ExportHealth").EmitSignal(Button.SignalName.Pressed);
-            string report = File.ReadAllText(Directory.GetFiles(ProjectSettings.GlobalizePath("user://logs"),"lan-health-*.txt").Last());
+            string report = ((Label)panel.FindChild("HealthReport",true,false)).Text;
             Check(report.Contains("本次游戏网络就绪") && report.Contains("线路恢复") && report.Contains("共同中继 2") && report.Contains("1 个节点通过") && report.Contains("近 60 秒") &&
                 !report.Contains("127.0.0.1") && !report.Contains((string)Get(_room,"Secret")!) &&
                 !report.Contains((string)Get(_room,"Name")!) && !report.Contains(GuestId.ToString()),
                 "health check identifies surviving relay and exports anonymous history");
+            Btn("SaveHealth").EmitSignal(Button.SignalName.Pressed);
+            string snapshot = ModStorage.For("sts2_lan_connect").ReadText("network-report.txt") ?? "";
+            Check(snapshot.Contains("本次游戏网络就绪") && snapshot.Contains("Recent Mod events") &&
+                snapshot.Contains("t_ms=") && !snapshot.Contains("127.0.0.1") &&
+                !snapshot.Contains((string)Get(_room,"Secret")!) && !snapshot.Contains(GuestId.ToString()),
+                "game storage receives a redacted health report and recent mod events");
             Btn("HealthBack").EmitSignal(Button.SignalName.Pressed);
             Check(shell.Visible, "return restores node settings");
             panel.QueueFree();
@@ -748,47 +754,20 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
 
     Type Resume=>_session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierResumeLobby",true)!;
     Type Rooms=>_session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierRememberedRooms",true)!;
-    async Task Cold(Assembly mod)
+    void Cold()
     {
-        bool host=Env("FIX_ROLE")=="host";
         var stored=Rooms.GetProperty("Current",F)!.GetValue(null)!;
-        if(host)
-        {
-            var run=Checkpoint();
-            var match=Resume.GetMethod("ForCheckpoint",F)!;
-            _room=match.Invoke(null,[run,2]) ?? throw new Exception("restarted host did not recover its matched checkpoint room");
-            Check(match.Invoke(null,[run,3]) is null,"unrelated save profile cannot adopt the room");
-            var lease=await Lease(true);
-            var h=Start(lease);
-            var lobby=new LoadRunLobby(h,this,run);
-            lobby.AddLocalHostPlayer();
-            Check((string)_room.GetType().GetMethod("Encode",F)!.Invoke(_room,null)! ==
-                File.ReadAllText(Path.Combine(_sync,"host-code")),"exact same code after cold restart with primary disabled");
-            Signal("cold-open");
-            await Wait(()=>Seen("cold-client-joined") && lobby.PlayerCount==2,"cold restored load lobby");
-            Check(lobby.PlayerIds.Order().SequenceEqual(new ulong[]{1,GuestId}),"cold restart preserves original save roster");
-            Signal("cold-complete");
-            await Wait(()=>Seen("cold-prune"),"cold guest verified storage removal");
-            Static("DisconnectAndStop",lease);
-        }
-        else
-        {
-            _room=((Array)Get(stored,"Guests")!).GetValue(0) ?? throw new Exception("restarted guest forgotten room code");
-            var storedText=(string)_room.GetType().GetMethod("Encode",F)!.Invoke(_room,null)!;
-            Check(storedText==File.ReadAllText(Path.Combine(_sync,"host-code")),"cold guest has previous code without new invite");
-            await Wait(()=>Seen("cold-open"),"cold host advertised remembered room");
-            var lease=await Lease(false);
-            var resumed=await Join(mod,lease);
-            var message=Find<MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby.ClientLoadJoinResponseMessage>(resumed);
-            Check(message.HasValue && _client!.NetId==GuestId,"guest received native load response with prior seat after restart");
-            Signal("cold-client-joined");
-            await Wait(()=>Seen("cold-complete"),"cold host sees same original seat");
-            Rooms.GetMethod("ChangePersistence",F)!.Invoke(null,[false]);
-            Check(!ModStorage.For("sts2_lan_connect").Exists("remembered-rooms-managed-v1.json"),
-                "turning off persistence deletes saved room code");
-            Signal("cold-prune");
-            Static("DisconnectAndStop",lease);
-        }
+        Check(Get(stored,"Host") is null && Get(stored,"Checkpoint") is null && ((Array)Get(stored,"Guests")!).Length==0,
+            "session room codes absent after process restart");
+        var storage=ModStorage.For("sts2_lan_connect");
+        Check(!storage.Exists("remembered-rooms-managed-v1.json") && !storage.Exists("remembered-rooms-managed-vault-v1.txt"),
+            "no plaintext or encrypted room store");
+        var catalog=_session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierPeerCatalog")!;
+        var selected=catalog.GetMethod("LoadCurrent",F)!.Invoke(null,null)!;
+        Check(((string[])Get(selected,"Enabled")!).Length==2, "node preferences survive restart");
+        var seats=_session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierResumeSeats")!;
+        Check((ulong)seats.GetMethod("Find",F)!.Invoke(seats.GetMethod("Local",F)!.Invoke(null,[false]),["fixture",42UL])! == 23UL,
+            "seat survives process restart");
     }
 
     private int _otherSeatsControlFrames;
@@ -857,8 +836,8 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         if(Env("FIX_COLD")=="1")
         {
             Resume.GetMethod("RememberHostedRoom",F)!.Invoke(null,[_room,run,2]);
-            Check(ModStorage.For("sts2_lan_connect").Exists("remembered-rooms-managed-v1.json"),
-                "host checkpoint room persisted with explicit opt-in");
+            var state=Rooms.GetProperty("Current",F)!.GetValue(null)!;
+            Check(Get(state,"Host") != null,"host room remembered during session");
         }
         var loaded=new LoadRunLobby(h,this,run);
         loaded.AddLocalHostPlayer();
@@ -1306,8 +1285,8 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         if(Env("FIX_COLD")=="1")
         {
             Rooms.GetMethod("RememberGuest",F)!.Invoke(null,[_room]);
-            Check(ModStorage.For("sts2_lan_connect").Exists("remembered-rooms-managed-v1.json"),
-                "guest room persisted with explicit opt-in");
+            var state=Rooms.GetProperty("Current",F)!.GetValue(null)!;
+            Check(((Array)Get(state,"Guests")!).Length>0,"guest room remembered during session");
         }
         Signal("resumed");
         await Wait(()=>Seen("done"),"host confirms restore");
@@ -1453,26 +1432,36 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             }
             _session=T("EasyTierSession");
             if(Env("FIX_QUICK_READY_UI")=="1") CheckQuickReadyVisibility();
+            if (Env("FIX_PHASE")=="cold") { Cold(); GetTree().Quit(0); return; }
             var catalog=T("EasyTierPeerCatalog");
-            string settingsPath=(string)catalog.GetMethod("PreferencesPath",F)!.Invoke(null,null)!;
-            if (!Path.GetFullPath(settingsPath).StartsWith(Path.GetFullPath(_sync)+Path.DirectorySeparatorChar,StringComparison.Ordinal))
-                throw new InvalidOperationException("Refusing to use node settings outside fixture profile");
-            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
-            File.WriteAllText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
+            var initial=catalog.GetMethod("LoadCurrent",F)!.Invoke(null,null)!;
+            Check(((string[])Get(initial,"Enabled")!).Length==5,"five default relays on clean install");
+            catalog.GetMethod("SaveCurrent",F)!.Invoke(null,[initial]);
+            var workshop=ModStorage.For("sts2_lan_connect");
+            const string settingsPath="workshop-nodes.json";
+            Check(T("EasyTierFriendRoomBrowser").GetMethod("CreateIcon",F)!.Invoke(null,null)!=null,"raw PCK icon through ModStorage");
+            Check(workshop.ReadPackBytes("easytier-spire-art.webp") is { Length: > 0 }, "raw PCK portrait through ModStorage");
+            Check(mod.GetType("Sts2LanConnect.Scripts.RoomCodeEnvelope")==null,"no vault in workshop assembly");
+            var seats=T("EasyTierResumeSeats");
+            object Local()=>seats.GetMethod("Local",F)!.Invoke(null,[false])!;
+            Check((bool)seats.GetMethod("TryBind",F)!.Invoke(Local(),["fixture",42UL,23UL])!
+                && (ulong)seats.GetMethod("Find",F)!.Invoke(Local(),["fixture",42UL])! == 23UL,
+                "seat survives fresh store through ModStorage");
+            workshop.WriteText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
                 Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,DirectEnabled=Env("FIX_BOND")!="steam-backup" && Env("FIX_ADDRESS")!="1" && Env("FIX_TRI_POLICY")!="1",
                 Mode=Env("FIX_BOND")=="managed-direct" && Env("FIX_ONE_NODE")!="1" && Env("FIX_MAPPING")!="slow-direct" ? "PreferDirect" : (string?)null,
                 LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",Packets=Env("FIX_TRI_POLICY") == "1" ? (Env("FIX_ROLE") == "host" ? "Economy120" : Env("FIX_LADDER") ?? "Stable225") :
-                    string.IsNullOrEmpty(Env("FIX_PACKETS")) ? null : Env("FIX_PACKETS"),StoreRoomCodes=Env("FIX_COLD")=="1"
+                    string.IsNullOrEmpty(Env("FIX_PACKETS")) ? null : Env("FIX_PACKETS")
             }));
             if (Env("FIX_CONSENT")=="guest" && Env("FIX_ROLE")=="host")
             {
-                var cfg=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(settingsPath))!.AsObject();
+                var cfg=System.Text.Json.Nodes.JsonNode.Parse(workshop.ReadText(settingsPath)!)!.AsObject();
                 cfg["DirectEnabled"]=false;
-                File.WriteAllText(settingsPath,cfg.ToJsonString());
+                workshop.WriteText(settingsPath,cfg.ToJsonString());
             }
             _room=T("EasyTierRoom").GetMethod("Decode",F)!.Invoke(null,[Env("FIX_ROOM")])!;
             if (Env("FIX_ROLE")=="observer") await Observer(mod);
-            else if (Env("FIX_PHASE")=="cold") await Cold(mod);
+
             else if (Env("FIX_MANY")=="1")
             { if(Env("FIX_ROLE")=="host") await ManyHost(); else await ManyGuest(mod); }
             else if (Env("FIX_ROLE")=="host") await Host(); else await Guest(mod);

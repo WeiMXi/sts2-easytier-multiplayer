@@ -72,9 +72,9 @@ internal static class RunNetworkAwardIcons
     {
         try
         {
-            const string path = "res://assets/sts2_lan_connect/network-awards.png";
-            if (!Godot.FileAccess.FileExists(path)) return null;
-            byte[] bytes=Godot.FileAccess.GetFileAsBytes(path);
+            const string path = "network-awards.png";
+            if (!WorkshopStorage.Data.PackFileExists(path)) return null;
+            if (WorkshopStorage.Data.ReadPackBytes(path) is not { } bytes) return null;
             using var image = new Image();
             return image.LoadPngFromBuffer(bytes) == Error.Ok &&
                 image.GetWidth() == 6*Cell && image.GetHeight() == 2*Cell

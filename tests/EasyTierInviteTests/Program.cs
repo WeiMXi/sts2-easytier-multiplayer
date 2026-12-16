@@ -172,14 +172,12 @@ foreach (int n in new[] { 5, 12, 192 })
     Assert(!EasyTierInviteWire.ValidRoomCode(longCode + ".0000000000000001"), "duplicate relay keys rejected");
 }
 Assert(!EasyTierInviteWire.ValidRoomCode("sts2et6" + fixtureCode[7..] + ".0000000000000001"), "short malformed v6 code rejected");
-string storePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sts2-seat-test-" + Guid.NewGuid().ToString("N"));
-try
 {
-    var firstStore = new EasyTierResumeSeats(storePath);
+    var firstStore = EasyTierResumeSeats.Local();
     string oldRun = "hostA:profile0:runA", nextRun = "hostA:profile0:runB", otherHost = "hostB:profile0:runA";
     Assert(firstStore.Find(oldRun, invited) == null, "unbound Steam account cannot claim an old seat on its own");
     Assert(firstStore.TryBind(oldRun, invited, ulong.MaxValue), "explicit host decision persists a one-to-one old-seat binding");
-    var restartedHost = new EasyTierResumeSeats(storePath);
+    var restartedHost = EasyTierResumeSeats.Local();
     Assert(restartedHost.Find(oldRun, invited) == ulong.MaxValue && restartedHost.Find(oldRun, uninvited) == null,
         "new guest device using the same Steam account recovers the old seat after host restart with no guest config");
     Assert(!restartedHost.TryBind(oldRun, uninvited, ulong.MaxValue) && !restartedHost.TryBind(oldRun, invited, 2)
@@ -188,14 +186,13 @@ try
     Assert(restartedHost.Find(nextRun, invited) == null && restartedHost.Find(otherHost, invited) == null
         && restartedHost.TryBind(nextRun, uninvited, ulong.MaxValue),
         "bindings are scoped to the original run and host account");
-    var path = System.IO.Path.Combine(storePath, "resume-seats-v1.json");
-    System.IO.File.WriteAllText(path, "{}");
+    WorkshopStorage.Data.WriteText("workshop-seats.json", "{}");
     bool closed = false;
-    try { new EasyTierResumeSeats(storePath).Find(oldRun, invited); }
+    try { EasyTierResumeSeats.Local().Find(oldRun, invited); }
     catch (System.Text.Json.JsonException) { closed = true; }
     Assert(closed, "corrupt binding store fails closed rather than reassigning a seat");
 }
-finally { if (System.IO.Directory.Exists(storePath)) System.IO.Directory.Delete(storePath, true); }
+
 
 
 {

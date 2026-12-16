@@ -12,7 +12,6 @@ internal static class EasyTierNativeDiagnostics
     {
         try
         {
-            EasyTierDiagnostics.Initialize(ProjectSettings.GlobalizePath("user://logs/" + EasyTierDiagnostics.FileName));
             InstallHooks();
         }
         catch (Exception)

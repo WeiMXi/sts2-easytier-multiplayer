@@ -1,53 +1,28 @@
 #!/usr/bin/env bash
-# Build only committed snapshots. No installation, network tests or publication.
+# One committed snapshot, one build, two installation layouts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:?Usage: bash scripts/build-pair.sh --portable OR /absolute/game/path [data-dir]}
-version=$(python3 -c 'import json; print(json.load(open("sts2-lan-connect/sts2_lan_connect.json"))["version"])')
+if [[ $mode == --portable ]]; then
+    exec bash scripts/test.sh
+fi
+game=$(realpath "$mode")
+data=$(realpath "${2:-$game/data_sts2_linuxbsd_x86_64}")
+test -f "$data/sts2.dll"
 sha=$(git rev-parse --verify HEAD)
-if [[ $mode != --portable ]]; then
-    game=$(realpath "$mode")
-    data=$(realpath "${2:-$game/data_sts2_linuxbsd_x86_64}")
-    test -f "$data/sts2.dll"
-fi
 mkdir -p dist
-out=$(mktemp -d "$PWD/dist/pair-$version-XXXXXXXX")
+out=$(mktemp -d "$PWD/dist/release-XXXXXXXX")
 echo "$out"
-for channel in managed workshop; do
-    echo "$channel $version $sha" | tee -a "$out/commits.txt"
-    src=$out/$channel/source
-    mkdir -p "$src"
-    git archive "$sha" | tar -x -C "$src"
-    (
-        cd "$src"
-        if [[ $channel == workshop ]]; then
-            git apply --no-index --whitespace=nowarn scripts/workshop.patch
-        fi
-        python3 - "$version" "$channel" <<'VERIFY'
-import json, sys, pathlib
-root = pathlib.Path('sts2-lan-connect')
-manifest = json.loads((root/'sts2_lan_connect.json').read_text())
-if manifest['version'] != sys.argv[1] or (root/'Scripts/WorkshopStorage.cs').exists() != (sys.argv[2]=='workshop'):
-    sys.exit("Wrong channel or version")
-VERIFY
-        if [[ $mode == --portable ]]; then
-            bash scripts/test.sh
-        else
-            stage=$out/$channel/content
-            bash scripts/build.sh "$game" "$stage" "$sha"
-            LC_ALL=C grep -aFq "$version+$sha" "$stage/sts2_lan_connect.dll" || {
-                echo "Unexpected DLL revision for $channel" >&2
-                exit 1
-            }
-            dotnet run --project tests/PackageChecks -c Release -- "$stage"
-            bash scripts/test-all.sh full "$data" "$stage/sts2_lan_connect.dll"
-            (cd "$out/$channel"; sha256sum -c *.zip.sha256)
-        fi
-    )
-done
-if [[ $mode != --portable ]]; then
-    mkdir "$out/packages"
-    cp "$out"/{managed,workshop}/*.zip "$out/packages/"
-    (cd "$out/packages"; sha256sum *.zip >SHA256SUMS)
-fi
-echo "PASS pair $out"
+mkdir "$out/source"
+git archive "$sha" | tar -x -C "$out/source"
+cd "$out/source"
+stage="$out/content"
+bash scripts/build.sh "$game" "$stage" "$sha"
+dotnet run --project tests/PackageChecks -c Release -- "$stage"
+bash scripts/test-all.sh full "$data" "$stage/sts2_lan_connect.dll"
+cd "$out"
+sha256sum -c *.zip.sha256
+mkdir packages
+cp *.zip packages/
+(cd packages; sha256sum *.zip >SHA256SUMS)
+echo "PASS unified release $out/packages"

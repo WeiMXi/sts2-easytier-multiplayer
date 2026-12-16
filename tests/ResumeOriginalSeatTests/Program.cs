@@ -46,15 +46,13 @@ Check(EasyTierResumeAutoPolicy.TryResolveLive(new(),originalAccount,null,17,_=>f
 Check(!EasyTierResumeAutoPolicy.TryResolveLive(liveEvidence,originalAccount,null,23,_=>false,out _),
     "conflicting original proof does not guess");
 
-string root=Path.Combine(Path.GetTempPath(),"spirelink-resume-original-"+Guid.NewGuid().ToString("N"));
-try
 {
-    var originals=new EasyTierResumeSeats(root,"verified-original-seats-v1.json");
-    var binding=new EasyTierResumeSeats(root);
+    var originals=EasyTierResumeSeats.Local(originals:true);
+    var binding=EasyTierResumeSeats.Local();
     Check(originals.TryBind("same-save",originalAccount,17),"verified origin persists without altering manual bindings");
     Check(binding.Find("same-save",originalAccount)==null && !binding.IsAssigned("same-save",17),
         "recording provenance does not itself claim an empty seat");
-    var readAfterRestart=new EasyTierResumeSeats(root,"verified-original-seats-v1.json");
+    var readAfterRestart=EasyTierResumeSeats.Local(originals:true);
     Check(readAfterRestart.Find("same-save",originalAccount)==17,"host restart and same Steam account retains exact seat");
     Check(readAfterRestart.Find("same-save",otherAccount)==null,"different Steam account cannot take the verified original path");
     Check(readAfterRestart.Find("another-save",originalAccount)==null,"provenance does not cross save scopes");
@@ -63,5 +61,4 @@ try
     Check(EasyTierResumeAutoPolicy.Decide(true,readAfterRestart.Find("same-save",originalAccount),Open,
         id=>binding.IsAssigned("same-save",id))==Unavailable,"origin proof cannot bypass an explicit transfer");
 }
-finally { if(Directory.Exists(root)) Directory.Delete(root,true); }
 Console.WriteLine($"{assertions}/{assertions} original-seat checks.");

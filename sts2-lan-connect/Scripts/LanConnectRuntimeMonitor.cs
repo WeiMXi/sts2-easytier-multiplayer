@@ -59,6 +59,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             }
         }
         _lastFrameAt = now;
+        EasyTierDiagnostics.Tick();
         LanChatSync.Tick();
         LanCombatLog.Tick();
         LanPlayerProfileSync.Tick(delta);

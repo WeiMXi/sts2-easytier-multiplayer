@@ -7,7 +7,7 @@ namespace Sts2LanConnect.Scripts;
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
 
 // The optional constructor default also applies when older JSON lacks RecoveryGrace.
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null)
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal PacketPolicy EffectivePackets => Packets == PacketPolicy.Extreme ? PacketPolicy.Smart :
@@ -81,36 +81,6 @@ internal static class EasyTierPeerCatalog
     // Recognize 0.1.17 stock without overriding a saved selection.
     private static readonly string[] Stock017 = [.. Stock013To016, "https://et-public.lctn.top/"];
 
-    // v0.1.18–0.1.36 stock list. A saved JSON choice, even this exact set, is untouched.
-    private static readonly string[] Stock018To036 =
-    [
-        "tcp://easytier.weiai.org.cn:11010",
-        "tcp://183.230.36.171:11010",
-        "tcp://et1.fuis.top:11010",
-        "wss://et.chinokou.cn"
-    ];
-
-    // v0.1.37–0.1.46 shipped this unedited text file. Explicit JSON
-    // selections remain authoritative, even if they match the old defaults.
-    private static readonly string[] Stock037To046 =
-    [
-        "tcp://easytier.weiai.org.cn:11010",
-        "tcp://183.230.36.171:11010",
-        "tcp://et1.fuis.top:11010",
-        "tcp://225284.xyz:11010"
-    ];
-
-    internal static string PreferencesPath()
-    {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(localAppData))
-            localAppData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
-        return Path.Combine(localAppData, "STS2 LAN Connect", "easytier-nodes.json");
-    }
-
-    internal static string ModDirectory =>
-        Path.GetDirectoryName(typeof(EasyTierPeerCatalog).Assembly.Location) ?? AppContext.BaseDirectory;
-
     internal static bool TryEndpoint(string? raw, out string endpoint)
     {
         endpoint = raw?.Trim() ?? "";
@@ -139,59 +109,18 @@ internal static class EasyTierPeerCatalog
         return $"{uri.Scheme}://{uri.IdnHost.ToLowerInvariant()}:{uri.Port}{path}";
     }
 
-    private static bool SupportedLegacyEntry(string raw) =>
-        !Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme != "ws" || uri.IsLoopback;
+    private const string Settings = "workshop-nodes.json";
+    private const int Limit = 128 * 1024;
 
-    internal static EasyTierPeerSelection Load(string preferencesPath, string legacyPath)
+    internal static EasyTierPeerSelection LoadCurrent()
     {
-        if (File.Exists(preferencesPath))
-        {
-            var saved = JsonSerializer.Deserialize<EasyTierPeerSelection>(ReadSmall(preferencesPath))
-                ?? throw new InvalidOperationException("节点设置文件为空。");
-            // Older versions accepted remote WS entries but could never use them.
-            // Keep other nodes and preferences intact, without rewriting the user's file.
-            if (saved.Enabled is null || saved.Custom is null) return Validate(saved);
-            return Validate(saved with
-            {
-                Enabled = saved.Enabled.Where(SupportedLegacyEntry).ToArray(),
-                Custom = saved.Custom.Where(SupportedLegacyEntry).ToArray()
-            });
-        }
-
-        // The old package used an all-or-nothing peers.txt. Upgrade only the exact stock list.
-        // A user's hand-edited list takes priority until they explicitly save settings here.
-        if (!File.Exists(legacyPath)) return new(Defaults, [], Packets: PacketPolicy.Smart);
-        string[] legacy = ValidEndpoints(ReadSmall(legacyPath).Split('\n')
-            .Select(line => line.Trim()).Where(line => line.Length != 0 && !line.StartsWith('#')));
-        var legacyKeys = legacy.Select(Key).ToHashSet(StringComparer.Ordinal);
-        if (legacy.Length == 0 || legacyKeys.SetEquals(LegacyDefaults.Select(Key)) || legacyKeys.SetEquals(Stock012.Select(Key))
-            || legacyKeys.SetEquals(Stock013To016.Select(Key)) || legacyKeys.SetEquals(Stock017.Select(Key))
-            || legacyKeys.SetEquals(Stock018To036.Select(Key)) || legacyKeys.SetEquals(Stock037To046.Select(Key))
-            || legacyKeys.SetEquals(Defaults.Select(Key)))
-            return new(Defaults, [], Packets: PacketPolicy.Smart);
-        return Validate(new(legacy, UnknownNodes(legacy)));
+        var json = WorkshopStorage.Read(Settings, Limit);
+        return json is null ? new(Defaults, [], Packets: PacketPolicy.Smart) : Validate(
+            JsonSerializer.Deserialize<EasyTierPeerSelection>(json) ?? throw new JsonException());
     }
 
-    internal static EasyTierPeerSelection LoadCurrent(string? directory = null) =>
-        Load(PreferencesPath(), Path.Combine(directory ?? ModDirectory, "easytier", "peers.txt"));
-
-    internal static void Save(string preferencesPath, EasyTierPeerSelection selection)
-    {
-        selection = Validate(selection);
-        Directory.CreateDirectory(Path.GetDirectoryName(preferencesPath)!);
-        string temp = preferencesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temp, JsonSerializer.Serialize(selection, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temp, preferencesPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp)) File.Delete(temp);
-        }
-    }
-
-    internal static void SaveCurrent(EasyTierPeerSelection selection) => Save(PreferencesPath(), selection);
+    internal static void SaveCurrent(EasyTierPeerSelection selection) =>
+        WorkshopStorage.Write(Settings, JsonSerializer.Serialize(Validate(selection)), Limit);
 
     internal static EasyTierPeerSelection Validate(EasyTierPeerSelection selection)
     {
@@ -227,11 +156,5 @@ internal static class EasyTierPeerCatalog
         return output.ToArray();
     }
 
-    private static string ReadSmall(string path)
-    {
-        using FileStream stream = File.OpenRead(path);
-        if (stream.Length > 128 * 1024) throw new InvalidOperationException("节点设置文件过大。");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
+
 }

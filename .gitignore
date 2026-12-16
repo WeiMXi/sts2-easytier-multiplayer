@@ -18,3 +18,5 @@ local-release/
 *.import
 *.uid
 **/.mono/
+
+/tests/ManagedNatFixture/run-*/

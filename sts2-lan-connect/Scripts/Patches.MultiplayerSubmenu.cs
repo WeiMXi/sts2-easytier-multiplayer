@@ -20,7 +20,7 @@ internal static class MultiplayerSubmenuPatches
 {
     private const int DuplicateWithoutSignals = 14;
     private const string HookedMetaKey = "sts2_lan_connect_multiplayer_hooks";
-    private const string RemoteArtworkPath = "res://assets/sts2_lan_connect/easytier-spire-art.webp";
+    private const string RemoteArtworkPath = "easytier-spire-art.webp";
     private static Texture2D? _remoteArtwork;
     private static bool _checkedRemoteArtwork;
     private static readonly FieldInfo? LoadingOverlayField = typeof(NMultiplayerSubmenu).GetField("_loadingOverlay", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -245,10 +245,10 @@ internal static class MultiplayerSubmenuPatches
             try
             {
                 // build_pck packs raw assets, so decode directly from the mounted Mod PCK.
-                if (Godot.FileAccess.FileExists(RemoteArtworkPath))
+                if (WorkshopStorage.Data.PackFileExists(RemoteArtworkPath))
                 {
                     using var pixels = new Image();
-                    if (pixels.LoadWebpFromBuffer(Godot.FileAccess.GetFileAsBytes(RemoteArtworkPath)) == Error.Ok)
+                    if (pixels.LoadWebpFromBuffer(WorkshopStorage.Data.ReadPackBytes(RemoteArtworkPath)) == Error.Ok)
                         _remoteArtwork = ImageTexture.CreateFromImage(pixels);
                 }
             }

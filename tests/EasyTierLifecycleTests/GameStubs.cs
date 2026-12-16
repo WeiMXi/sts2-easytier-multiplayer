@@ -22,6 +22,7 @@ namespace MegaCrit.Sts2.Core.Modding
             if (RejectWrite) throw new IOException("simulated write failure");
             files[name] = text;
         }
+        internal void WriteLog(string message) => WriteText("log.txt", message);
         internal void Delete(string name) => files.Remove(name);
     }
 }

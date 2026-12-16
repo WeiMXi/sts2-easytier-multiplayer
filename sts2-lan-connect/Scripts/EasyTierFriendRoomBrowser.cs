@@ -241,10 +241,10 @@ internal sealed class EasyTierFriendRoomBrowser
     private static Texture2D? CreateIcon()
     {
         // The PCK includes raw resources, not Godot's generated import cache.
-        const string path = "res://assets/sts2_lan_connect/easytier-app-icon.png";
-        if (!Godot.FileAccess.FileExists(path)) return null;
+        const string path = "easytier-app-icon.png";
+        if (!WorkshopStorage.Data.PackFileExists(path)) return null;
         using var icon = new Image();
-        return icon.LoadPngFromBuffer(Godot.FileAccess.GetFileAsBytes(path)) == Error.Ok
+        return icon.LoadPngFromBuffer(WorkshopStorage.Data.ReadPackBytes(path)) == Error.Ok
             ? ImageTexture.CreateFromImage(icon) : null;
     }
 }

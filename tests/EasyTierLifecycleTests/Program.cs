@@ -298,51 +298,9 @@ Check(metrics.Quality(6100).Loss == 0 && metrics.Quality(10000).Samples == 0, "o
 
 sampleRoom.RelayKey = "0123456789abcdef";
 sampleRoom.BondSingle = true;
-var store = EasyTierRoomStore.Local();
-EasyTierRememberedRooms.Load(store);
 EasyTierRememberedRooms.RememberGuest(sampleRoom);
-const string passphrase = "synthetic-test-vault";
-EasyTierRememberedRooms.ChangePersistence(true, passphrase);
-EasyTierRememberedRooms.ChangePersistence(false);
-Check(store.Locked && EasyTierRoomStore.HasVault, "disabled or missing settings retain locked vault");
-var restored = store.EnableOrUnlock(passphrase, EasyTierRoomStore.State.Empty);
-Check(restored.Guests.Single() == sampleRoom, "vault remains readable after disabling persistence");
-EasyTierRememberedRooms.DeleteRecords();
-Check(store.Locked && !EasyTierRoomStore.HasRecords, "explicit deletion removes records");
-
-var disabledSettings = new EasyTierPeerSelection([], []);
-var enabledSettings = disabledSettings with { StoreRoomCodes = true };
-var savedSettings = disabledSettings;
-void SaveSettings(EasyTierPeerSelection old, string password, string confirmation = "") =>
-    EasyTierRememberedRooms.SaveSettings(old, enabledSettings, password, confirmation, next => savedSettings = next);
-try { SaveSettings(enabledSettings, ""); throw new Exception("empty new password"); }
-catch (InvalidOperationException) { Check(!EasyTierRoomStore.HasVault, "missing vault needs a new password even with stale preferences"); }
-try { SaveSettings(disabledSettings, passphrase, "different"); throw new Exception("confirmation ignored"); }
-catch (InvalidOperationException) { Check(!savedSettings.StoreRoomCodes, "confirmation precedes settings write"); }
-var fakeStorage = MegaCrit.Sts2.Core.Modding.ModStorage.For("sts2_lan_connect");
-fakeStorage.RejectWrite = true;
-try { SaveSettings(disabledSettings, passphrase, passphrase); throw new Exception("vault failure ignored"); }
-catch (IOException) { Check(!savedSettings.StoreRoomCodes && store.Locked, "failed vault creation restores disabled setting"); }
-finally { fakeStorage.RejectWrite = false; }
-SaveSettings(disabledSettings, passphrase, passphrase);
-EasyTierRememberedRooms.ChangePersistence(false);
-SaveSettings(enabledSettings, "");
-Check(store.Locked && savedSettings.StoreRoomCodes, "node edits preserve an existing locked vault");
-try { SaveSettings(disabledSettings, ""); throw new Exception("reactivation without password"); }
-catch (InvalidOperationException) { Check(store.Locked, "reactivation requires the original password"); }
-var priorRooms = EasyTierRememberedRooms.Current;
-try
-{
-    EasyTierRememberedRooms.SaveSettings(disabledSettings, enabledSettings, passphrase, "", _ => throw new IOException());
-    throw new Exception("save failure ignored");
-}
-catch (IOException)
-{
-    Check(store.Locked && EasyTierRememberedRooms.Current == priorRooms && store.Read() == priorRooms,
-        "failed preference save relocks and restores previous memory state");
-}
-EasyTierRememberedRooms.DeleteRecords();
-
+EasyTierRememberedRooms.RememberGuest(sampleRoom);
+Check(EasyTierRememberedRooms.Current.Guests.Length == 1, "session guest cache deduplicates");
 // A loopback listener that never answers the handshake. No relay or game install required.
 using var silent = new TcpListener(IPAddress.Loopback, 0);
 silent.Start();
@@ -390,26 +348,26 @@ for (int i = 0; i < 20; i++)
 }
 Check(true, "20 concurrent startup and repeated stop cycles complete cleanly");
 
-var logDirectory = Directory.CreateTempSubdirectory("managed-log-");
-try
-{
-    // A regular file cannot be a parent directory, even as an administrator.
-    string file = Path.Combine(logDirectory.FullName, "debug.log");
-    File.WriteAllText(file, "");
-    EasyTierDiagnostics.Initialize(Path.Combine(file,"unwritable.log"));
-    EasyTierDiagnostics.Note(null,"test.blocked");
-    await EasyTierDiagnostics.FlushAsync();
-    EasyTierDiagnostics.Initialize(file);
-    var attempt = EasyTierDiagnostics.Begin(true);
-    EasyTierDiagnostics.Attach(attempt, new EasyTierHudEndpoint(0,"","test","local",0));
-    EasyTierDiagnostics.End(attempt,0);
-    await EasyTierDiagnostics.FlushAsync();
-    string written = File.ReadAllText(file);
-    Check(written.Contains("easy.config") && written.Contains("easy.stop") && !written.Contains("test.blocked"),
-        "diagnostic writer recovers after a failed write and flushes session boundaries");
-}
-finally { logDirectory.Delete(true); }
+var attempt = EasyTierDiagnostics.Begin(true);
+EasyTierDiagnostics.Attach(attempt, new EasyTierHudEndpoint(0,"","test","local",0));
+EasyTierDiagnostics.End(attempt,0);
+for (int i=0; i<530; ++i) EasyTierDiagnostics.Note(null, "test.overflow");
+WorkshopStorage.Data.RejectWrite = true;
+EasyTierDiagnostics.Tick();
+WorkshopStorage.Data.RejectWrite = false;
+EasyTierDiagnostics.SaveReport("health summary");
+var written = WorkshopStorage.Data.ReadText("log.txt") ?? "";
+Check(written.Contains("easy.config") && written.Contains("easy.stop"), "ModStorage receives diagnostic session boundaries");
 
+Check(written.Contains("diagnostic.queue_overflow dropped=21"), "ModStorage reports the exact overflow without losing the first events");
+
+var reportText = WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)!;
+Check(reportText.Contains("health summary") && reportText.Contains("easy.stop"), "failed log batch retried and exported");
+try { EasyTierDiagnostics.SaveReport(new string('测', 24000)); throw new Exception("Expected size rejection"); }
+catch (IOException) { }
+Check(WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)==reportText,"oversize UTF-8 report leaves prior export intact");
+EasyTierDiagnostics.SaveReport("next report");
+Check(!WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)!.Contains("health summary"), "latest report replaces old summary");
 var pressure = new DiagnosticQueue<int>();
 for (int i = 0; i < 512; i++) pressure.Note(i);
 Parallel.For(0, 4096, i => pressure.Note(i));

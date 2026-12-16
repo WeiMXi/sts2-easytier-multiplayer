@@ -14,8 +14,8 @@ var json = JsonDocument.Parse(manifest).RootElement;
 if (json.GetProperty("version").GetString() != version || json.GetProperty("id").GetString() != id ||
     !json.GetProperty("has_pck").GetBoolean() || !json.GetProperty("has_dll").GetBoolean())
     throw new InvalidDataException("Manifest and project disagree");
-bool workshop = File.Exists(source + "Scripts/WorkshopStorage.cs");
-if (workshop == File.Exists(source + "Scripts/RoomCodeEnvelope.cs") ||
+
+if (!File.Exists(source + "Scripts/WorkshopStorage.cs") || File.Exists(source + "Scripts/RoomCodeEnvelope.cs") ||
     json.GetProperty("name").GetString() != "SpireLink · 四海联机" ||
     !json.GetProperty("affects_gameplay").GetBoolean() || json.GetProperty("dependencies").GetArrayLength() != 0 ||
     json.EnumerateObject().Count() != 9 || !json.TryGetProperty("author", out _) || !json.TryGetProperty("description", out _))
@@ -50,11 +50,10 @@ using (var pe = new PEReader(File.OpenRead(Mod("dll"))))
     }
     var types = metadata.TypeReferences.Select(h => metadata.GetString(metadata.GetTypeReference(h).Name)).ToHashSet();
     var defined = metadata.TypeDefinitions.Select(h => metadata.GetString(metadata.GetTypeDefinition(h).Name)).ToHashSet();
-    if (defined.Contains("DirectLaneLab") || defined.Contains("WorkshopStorage") != workshop ||
-        defined.Contains("RoomCodeEnvelope") == workshop || defined.Contains("EasyTierRoomStore") == workshop)
+    if (defined.Contains("DirectLaneLab") || !defined.Contains("WorkshopStorage") ||
+        defined.Contains("RoomCodeEnvelope") || defined.Contains("EasyTierRoomStore"))
         throw new InvalidDataException("Wrong edition or test code in DLL");
     Console.WriteLine($"PASS ILOnly and {bodies} method bodies without native imports or embedded resources");
-    if (workshop)
     {
         foreach (var name in new[] { "File", "FileInfo", "FileStream", "Directory", "DirectoryInfo", "Path",
             "FileAccess", "DirAccess", "Process", "ProcessStartInfo", "NativeLibrary", "DynamicMethod",
@@ -93,7 +92,7 @@ using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
         if (length is < 1 or > 256) throw new InvalidDataException("Invalid path length");
         string path = System.Text.Encoding.UTF8.GetString(pack.ReadBytes(length)).TrimEnd('\0');
         string file = Path.GetFileName(path);
-        if (!assets.Remove(file) || path != (workshop ? "" : "assets/") + id + "/" + file)
+        if (!assets.Remove(file) || path != id + "/" + file)
             throw new InvalidDataException(path);
         byte[] data = File.ReadAllBytes(source + "assets/" + id + "/" + file);
         if (file == "network-awards.png" && (data.Length < 24 ||
@@ -117,33 +116,36 @@ using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
         throw new InvalidDataException("Extra PCK data");
 }
 Console.WriteLine("PASS channel, staged assembly, PCK paths, hashes and exact asset bytes");
-string suffix = workshop ? "workshop" : "managed";
-string output = Path.Combine(folder, "..", $"sts2-lan-connect-v{version}-{suffix}.zip");
-string temp = output + "." + Guid.NewGuid() + ".tmp";
-var contents = expected.Select(Mod).ToDictionary(p => (workshop ? "content/" : id + "/") + Path.GetFileName(p));
-foreach (string file in notices) contents.Add((workshop ? "" : id + "/") + "notices/" + file, file);
-try
+foreach (bool steam in new[] {false,true})
 {
-    using (var archive = ZipFile.Open(temp, ZipArchiveMode.Create))
-        foreach (var entry in contents)
-        {
-            var item = archive.CreateEntry(entry.Key);
-            item.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
-            using var input = File.OpenRead(entry.Value);
-            using var stream = item.Open();
-            input.CopyTo(stream);
-        }
-    using (var archive = ZipFile.OpenRead(temp))
-        foreach (var entry in contents)
-        {
-            using var zipped = archive.GetEntry(entry.Key)!.Open();
-            using var original = File.OpenRead(entry.Value);
-            if (!SHA256.HashData(zipped).SequenceEqual(SHA256.HashData(original)))
-                throw new InvalidDataException(entry.Key);
-        }
-    File.Move(temp, output, true);
+    string suffix = steam ? "workshop" : "github";
+    string output = Path.Combine(folder, "..", $"sts2-lan-connect-v{version}-{suffix}.zip");
+    string temp = output + "." + Guid.NewGuid() + ".tmp";
+    var contents = expected.Select(Mod).ToDictionary(p => (steam ? "content/" : id + "/") + Path.GetFileName(p));
+    foreach (string file in notices) contents.Add((steam ? "" : id + "/") + "notices/" + file, file);
+    try
+    {
+        using (var archive = ZipFile.Open(temp, ZipArchiveMode.Create))
+            foreach (var entry in contents)
+            {
+                var item = archive.CreateEntry(entry.Key);
+                item.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                using var input = File.OpenRead(entry.Value);
+                using var stream = item.Open();
+                input.CopyTo(stream);
+            }
+        using (var archive = ZipFile.OpenRead(temp))
+            foreach (var entry in contents)
+            {
+                using var zipped = archive.GetEntry(entry.Key)!.Open();
+                using var original = File.OpenRead(entry.Value);
+                if (!SHA256.HashData(zipped).SequenceEqual(SHA256.HashData(original)))
+                    throw new InvalidDataException(entry.Key);
+            }
+        File.Move(temp, output, true);
+    }
+    finally { File.Delete(temp); }
+    using var package = File.OpenRead(output);
+    File.WriteAllText(output + ".sha256", $"{Convert.ToHexStringLower(SHA256.HashData(package))}  {Path.GetFileName(output)}\n");
+    Console.WriteLine("PASS verified ZIP contents and generated SHA256");
 }
-finally { File.Delete(temp); }
-using var package = File.OpenRead(output);
-File.WriteAllText(output + ".sha256", $"{Convert.ToHexStringLower(SHA256.HashData(package))}  {Path.GetFileName(output)}\n");
-Console.WriteLine("PASS verified ZIP contents and generated SHA256");
