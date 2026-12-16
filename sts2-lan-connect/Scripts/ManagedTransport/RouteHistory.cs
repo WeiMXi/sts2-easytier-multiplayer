@@ -19,15 +19,28 @@ internal sealed class RouteHistory
     private long second = -1, lastAt;
     private string current = "等待连接", backup = "无";
     private int previous = -1, reserve = -1;
+    private int? awardHops;
+    private string[] relayLabels = [];
+
+    internal void SetRelayLabels(string[] labels)
+    {
+        lock (delay) relayLabels = (string[])labels.Clone();
+    }
+
+    private string Label(int index, int direct) => index < 0 ? "无" : index == direct ? "P2P"
+        : (uint)index < (uint)relayLabels.Length && !string.IsNullOrWhiteSpace(relayLabels[index])
+            ? relayLabels[index] : $"中继 {index + 1}";
     internal void Sent(int size) => Interlocked.Add(ref up, size);
     internal void Received(int size) => Interlocked.Add(ref down, size);
 
     internal void Record(long now, int primary, int alternate, ReadOnlySpan<PathQuality?> paths, RoutingMode mode)
     {
         int direct = paths.Length - 1;
-        string Label(int i) => i < 0 ? "无" : i == direct ? "P2P" : $"中继 {i + 1}";
         lock (delay)
         {
+            // One known direct leg, or a confirmed route with at least the two
+            // member-to-relay and relay-to-host legs. Hidden hops are not invented.
+            awardHops = primary < 0 ? null : primary == direct ? 1 : 2;
             if (previous != primary)
             {
                 if (primary < 0) { interruptions++; outageAt = now; }
@@ -42,12 +55,12 @@ internal sealed class RouteHistory
                     : previous >= paths.Length || paths[previous] is null ? "原线路不可用"
                     : paths[previous] is { Degraded: true } ? "原线路质量下降"
                     : mode == RoutingMode.PreferDirect && primary == direct ? "优先直连" : "线路评分更优";
-                current = Label(primary);
+                current = Label(primary,direct);
                 if (events.Count == 12) events.Dequeue();
-                events.Enqueue($"{DateTime.Now:HH:mm:ss}   {Label(previous)} → {current}   {reason}");
+                events.Enqueue($"{DateTime.Now:HH:mm:ss}   {Label(previous,direct)} → {current}   {reason}");
                 previous = primary;
             }
-            if (reserve != alternate) { reserve = alternate; backup = Label(alternate); }
+            if (reserve != alternate) { reserve = alternate; backup = Label(alternate,direct); }
             long tick = now / 1000;
             if (tick <= second) return;
             for (long i = Math.Max(second + 1, tick - 59); i < tick; i++) delay[i % 60] = null;
@@ -60,6 +73,11 @@ internal sealed class RouteHistory
             }
             (second,lastAt,lastUp,lastDown) = (tick,now,tx,rx);
         }
+    }
+
+    internal (object Identity,long Bytes,long Switches,int? Hops,long Interruptions) AwardCounters()
+    {
+        lock (delay) return (this,Interlocked.Read(ref up)+Interlocked.Read(ref down),switches,awardHops,interruptions);
     }
 
     internal Snapshot Read(long now)

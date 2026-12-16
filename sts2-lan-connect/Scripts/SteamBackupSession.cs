@@ -1,0 +1,238 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using ManagedProof;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Platform.Steam;
+using Steamworks;
+
+namespace Sts2LanConnect.Scripts;
+
+internal static class SteamBackupSession
+{
+    private const int Channel = 13272, MaxPeers = 15;
+    private static readonly IntPtr[] Received = new IntPtr[96];
+    private static readonly Dictionary<ulong, Binding> Peers = new();
+    private static readonly MessageHandlerDelegate<SteamBackupHello> Handler = OnHello;
+    private static INetGameService? service;
+    private static BondTransport? bond;
+    private static ulong me;
+    private static long nextRoster, drainUntil;
+    private static int roundRobin;
+    private static bool notified;
+
+    private sealed class Binding(ulong game)
+    {
+        internal readonly ulong Game = game;
+        internal Guid Local = Guid.NewGuid(), Remote;
+        internal ulong Steam;
+        internal long NextHello;
+        internal BondTransport.SteamBinding? Lane;
+    }
+
+    // Called only on the game thread. The Steam ID in ENet's Hello is not
+    // proof: Ready is set by a fresh challenge ACK authenticated by Valve
+    // and tied to both nonces for this exact, currently live game binding.
+    internal static (ulong Steam, ulong Game)[] VerifiedHostSeats(NetHostGameService host, long now)
+    {
+        if (!ReferenceEquals(service, host) || bond is not { } transport || !host.IsConnected ||
+            !SteamInitializer.Initialized || me == 0 || SteamUser.GetSteamID().m_SteamID != me)
+            return [];
+        return Peers.Values.Where(p => p.Steam != 0 && IsLive(host, p.Game) &&
+                p.Lane is { } lane && transport.SteamBindingCurrent(lane) && lane.Pipe.Ready(now))
+            .Select(p => (p.Steam, p.Game)).ToArray();
+    }
+
+    internal static void DrainGuestQuit()
+    {
+        if (service is not NetClientGameService) { Attach(null,null); return; }
+        service.UnregisterMessageHandler(Handler);
+        service=null;
+        drainUntil=Environment.TickCount64+750;
+    }
+
+    internal static void Attach(INetGameService? candidate, BondTransport? transport)
+    {
+        if (ReferenceEquals(service,candidate) && ReferenceEquals(bond,transport)) return;
+        if (service is { } old) old.UnregisterMessageHandler(Handler);
+        foreach (var p in Peers.Values) Remove(p);
+        Peers.Clear();
+        service = transport is null ? null : candidate;
+        bond = service is null ? null : transport;
+        me = 0; nextRoster = 0; drainUntil = 0; roundRobin = 0; notified = false;
+        service?.RegisterMessageHandler(Handler);
+    }
+
+    private static void Remove(Binding entry)
+    {
+        if (entry.Lane is { } lane) bond?.RemoveSteamBackup(lane);
+        entry.Lane = null;
+        if (entry.Steam != 0 && SteamInitializer.Initialized)
+        {
+            try
+            {
+                var identity = new SteamNetworkingIdentity();
+                identity.SetSteamID64(entry.Steam);
+                SteamNetworkingMessages.CloseChannelWithUser(ref identity,Channel);
+            }
+            catch (Exception) { }
+        }
+    }
+
+    private static bool IsLive(INetGameService s, ulong game) => game != 0 && s switch
+    {
+        NetClientGameService client => client.HostNetId == game,
+        NetHostGameService host => host.ConnectedPeers.Any(p=>p.peerId==game && p.readyForBroadcasting),
+        _ => false,
+    };
+
+    private static Binding? Get(ulong game)
+    {
+        if (Peers.TryGetValue(game,out var entry)) return entry;
+        if (Peers.Count >= MaxPeers) return null;
+        return Peers[game] = new(game);
+    }
+
+    private static void OnHello(SteamBackupHello hello,ulong sender)
+    {
+        if (service is not { IsConnected:true } s || !IsLive(s,sender) || !SteamInitializer.Initialized ||
+            hello.Steam is <76561197960265728UL or >76561202255233023UL ||
+            hello.Steam == SteamUser.GetSteamID().m_SteamID || (hello.A | hello.B) == 0 ||
+            Peers.Values.Any(p=>p.Game!=sender && p.Steam==hello.Steam) || Get(sender) is not { } entry) return;
+        Span<byte> bytes=stackalloc byte[16];
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes,hello.A);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[8..],hello.B);
+        Guid remote=new(bytes);
+        if (entry.Remote == remote && entry.Steam == hello.Steam) return;
+        if (entry.Remote != Guid.Empty)
+        {
+            // A still-connected ENet peer cannot silently replace a verified Steam identity.
+            if (entry.Steam != hello.Steam) return;
+            Remove(entry);
+        }
+        entry.Remote=remote; entry.Steam=hello.Steam; entry.NextHello=0;
+    }
+
+    private static bool Send(ulong steam,byte[] bytes)
+    {
+        var identity=new SteamNetworkingIdentity();
+        identity.SetSteamID64(steam);
+        var pin=GCHandle.Alloc(bytes,GCHandleType.Pinned);
+        try
+        {
+            return SteamNetworkingMessages.SendMessageToUser(ref identity,pin.AddrOfPinnedObject(),
+                (uint)bytes.Length, Constants.k_nSteamNetworkingSend_UnreliableNoNagle |
+                Constants.k_nSteamNetworkingSend_AutoRestartBrokenSession,Channel) == EResult.k_EResultOK;
+        }
+        finally { pin.Free(); }
+    }
+
+    internal static string? HudStatus()
+    {
+        if (service is not { IsConnected:true } || Peers.Count==0 || !SteamInitializer.Initialized) return null;
+        long now=Environment.TickCount64;
+        int ready=Peers.Values.Count(p=>p.Lane?.Pipe.Ready(now)==true);
+        return ready==0 ? "Steam 备用未就绪" : $"Steam 备用 {ready}/{Peers.Count} · 1.2 倍";
+    }
+
+    internal static void Tick()
+    {
+        if (bond is not { } transport) return;
+        if (!SteamInitializer.Initialized)
+        {
+            if (me != 0)
+            {
+                foreach (var p in Peers.Values) Remove(p);
+                Peers.Clear();
+                me=0;
+            }
+            return;
+        }
+        try
+        {
+            long now=Environment.TickCount64;
+            if (service is not { IsConnected:true } s)
+            {
+                if (drainUntil == 0) return;
+                if (now >= drainUntil) { Attach(null,null); return; }
+                // Flush only the existing outbound queue (including native Quit).
+                // Do not accept packets, pair with anyone or probe during teardown.
+                foreach (var p in Peers.Values)
+                    if (p.Lane is { } closing && transport.SteamBindingCurrent(closing))
+                        closing.Pipe.Pump(now,24,pkt=>Send(p.Steam,pkt));
+                return;
+            }
+            ulong local=SteamUser.GetSteamID().m_SteamID;
+            if (local==0) return;
+            if (me!=0 && me!=local)
+            {
+                foreach (var p in Peers.Values) Remove(p);
+                Peers.Clear();
+                nextRoster=0;
+            }
+            me=local;
+            if (now>=nextRoster)
+            {
+                nextRoster=now+250;
+                foreach (ulong id in Peers.Keys.Where(id=>!IsLive(s,id)).ToArray())
+                { Remove(Peers[id]); Peers.Remove(id); }
+                var ids=s is NetHostGameService host ? host.ConnectedPeers.Where(p=>p.readyForBroadcasting)
+                    .Select(p=>p.peerId).Distinct().Take(MaxPeers).ToArray()
+                    : s is NetClientGameService { HostNetId:not 0 } guest ? [guest.HostNetId] : [];
+                var hud=EasyTierSession.GetHudEndpointForService(s);
+                Span<byte> random=stackalloc byte[16];
+                foreach (ulong id in ids)
+                {
+                    if (Get(id) is not { } entry) continue;
+                    if (entry.Lane is { } old && !transport.SteamBindingCurrent(old)) Remove(entry);
+                    if (entry.Lane is null && entry.Steam!=0 && hud is not null)
+                    {
+                        string? token=EasyTierHudRoster.DirectToken(hud,id);
+                        uint target=transport.ResolveDirectTarget(token);
+                        if (target!=0) entry.Lane=transport.AddSteamBackup(target,new(entry.Steam,entry.Local,entry.Remote));
+                    }
+                    if (now<entry.NextHello || entry.Lane?.Pipe.Ready(now)==true) continue;
+                    entry.NextHello=now+1_200;
+                    entry.Local.TryWriteBytes(random);
+                    s.SendMessage(new SteamBackupHello { Steam=me,
+                        A=BinaryPrimitives.ReadUInt64LittleEndian(random), B=BinaryPrimitives.ReadUInt64LittleEndian(random[8..]) },id);
+                }
+            }
+            if (Peers.Count==0) return;
+            int count=SteamNetworkingMessages.ReceiveMessagesOnChannel(Channel,Received,Received.Length);
+            for (int i=0;i<count;i++)
+            {
+                IntPtr pointer=Received[i];
+                try
+                {
+                    var msg=Marshal.PtrToStructure<SteamNetworkingMessage_t>(pointer);
+                    if (msg.m_cbSize is <SteamBackupPipe.Header or >SteamBackupPipe.MaxWire || msg.m_pData==IntPtr.Zero) continue;
+                    ulong sender=msg.m_identityPeer.GetSteamID64();
+                    var entry=Peers.Values.FirstOrDefault(p=>p.Steam==sender);
+                    if (entry?.Lane is not { } lane || !IsLive(s,entry.Game) || !transport.SteamBindingCurrent(lane)) continue;
+                    byte[] bytes=new byte[msg.m_cbSize];
+                    Marshal.Copy(msg.m_pData,bytes,0,bytes.Length);
+                    var (reply,frame)=lane.Pipe.Receive(sender,bytes,now);
+                    if (reply is not null) Send(sender,reply);
+                    if (frame is not null) transport.ReceiveSteamBackup(lane,frame);
+                }
+                catch (Exception) { /* Never interrupt native gameplay on an optional lane. */ }
+                finally { SteamNetworkingMessage_t.Release(pointer); Received[i]=IntPtr.Zero; }
+            }
+            var all=Peers.Values.ToArray();
+            SteamBackupSendBudget.Pump(all.Length, ref roundRobin, (index, allowed) =>
+            {
+                var entry=all[index];
+                if (entry.Lane is not { } lane || !transport.SteamBindingCurrent(lane)) return 0;
+                if (lane.Pipe.Probe(now) is { } probe) Send(entry.Steam,probe);
+                return lane.Pipe.Pump(now,allowed,pkt=>Send(entry.Steam,pkt));
+            });
+        }
+        catch (Exception ex)
+        {
+            if (notified) return;
+            notified=true;
+            MegaCrit.Sts2.Core.Logging.Log.Warn("SpireLink Steam backup unavailable: "+ex.GetType().Name);
+        }
+    }
+}

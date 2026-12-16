@@ -35,9 +35,9 @@ dotnet run --project tests/PackageChecks -c Release -- "$mod"
 
 回环脚本使用临时项目，分别验证发布版的角色分配、头像、双发、体检、地址变化、六人大厅、重拨、断流和快速 SL，以及测试版的直连恢复、仅一个共同节点和 12 条线路故障切换。测试目录位于忽略的 dist/.qa，含本地程序集及临时房间信息，请勿上传。最后一条命令检查清单和程序集版本、测试专用类型、PCK 文件头、目录白名单，并校验压缩内容，生成 ZIP 和 SHA256 文件。脚本不会发布版本。
 
-## 双版本回归
+## 单一源码与双渠道打包
 
-在仓库根目录运行 `bash scripts/build-pair.sh --portable`，按当前清单版本读取本地 managed 与 workshop 分支的已提交快照。可用 MANAGED_REF 和 WORKSHOP_REF 指定引用。远端两个分支齐全时可手动勾选 Actions 的 paired。默认单分支检查不依赖其他分支。
+只维护 main 和 dev。main 保存已通过验证的稳定版本，日常开发提交到 dev。运行 `bash scripts/build-pair.sh --portable`，从同一个 HEAD 导出两个独立目录并运行测试。工坊目录自动应用 `scripts/workshop.patch`，隔离存储接口、诊断导出及资源路径差异。修改涉及渠道差异的文件后请同步更新补丁并验证两个渠道。
 
 Linux 本地使用 `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/game`。需要 Python 3、Git、GNU coreutils、tar、.NET 9 和 Godot 4.5。检查共用代码差异、清单、程序集、PCK 和回归用例。仅全部通过后从输出目录的 packages 获取两个 ZIP。不要分发 source 或测试目录。两个包 ID 相同，不能同时安装。静态检查不代表工坊批准。
 
@@ -45,13 +45,11 @@ Linux 本地使用 `GODOT=/path/to/godot bash scripts/build-pair.sh /path/to/gam
 
 ### 0.2.22 ENet 离场回归
 
-在两个本地修复分支上构建时明确指定 `MANAGED_REF=managed/0.2.22-enet WORKSHOP_REF=workshop/0.2.22-enet bash scripts/build-pair.sh /path/to/game`。默认引用仍指向原版。
 
 在隔离网络运行 ManagedNatFixture 时设置 `FIX_MANY=1 FIX_PLAYERS=12 FIX_REJOIN=1 FIX_BURST=1`。两名玩家重进后，房主逐人核对回复，再让除一名队友外的所有客人同时退出。检查房主和留下的队友仍能双向聊天、原生名单和连接数一致、发送保护已加载。跳过次数受事件调度影响，可能为零。脚本会检查所有进程日志，出现 ENet 通道发送错误即失败。
 
 ### 0.2.22 角色分配与诊断回归
 
-本地修复分支为 managed/0.2.22-enet-review 和 workshop/0.2.22-enet-review。运行 build-pair.sh 时用 MANAGED_REF 与 WORKSHOP_REF 显式传入双分支的构建提交。测试提交只修正探针及本说明，构建提交见候选目录 commits.txt。
 
 在已有隔离环境中运行 ManagedNatFixture 时加上 `FIX_MANY=1 FIX_PLAYERS=8 FIX_REJOIN=1 FIX_BURST=1 FIX_TARGET=1`。该场景通过原生大厅收取选角消息，使用实际 Godot 控件。探针没有主菜单，选角期间由探针手动驱动面板刷新，原生 ENet 大厅持续运行。断开目标和另一人后试发过时点击，再明确重选。双路径回归参数为 `FIX_DUP=1 FIX_BOND=both`，单路径对照为 `FIX_DUP=1 FIX_BOND=primary-only`。
 

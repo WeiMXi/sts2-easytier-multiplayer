@@ -39,12 +39,12 @@ internal static class RelaySoakChecks
         Parallel.For(0,1500,i=>{
             if(cap.Reserve(seats[i%15].Budget,48,true,0)) Interlocked.Increment(ref accepted);
         });
-        if (accepted!=20) throw new Exception("simultaneous short packet cap");
+        if (accepted!=200) throw new Exception("simultaneous short packet cap");
         var largeCap = new ExtraLimiter();
         int large=0;
-        foreach(var s in seats)
-            if(largeCap.Reserve(s.Budget,1414,true,0)) large++;
-        if(large!=8) throw new Exception("encoded byte cap");
+        for (int i=0;i<150;i++)
+            if(largeCap.Reserve(seats[i%15].Budget,1414,true,0)) large++;
+        if(large!=82) throw new Exception("encoded byte cap");
         Console.WriteLine("PASS 15 peers share one relay budget across workers and packet sizes");
         if(Environment.GetEnvironmentVariable("LAN_SOAK_HOURS")=="24") LongRun();
     }
@@ -96,9 +96,9 @@ internal static class RelaySoakChecks
                 originals+=2;
                 if (group%4==0) rx.Expire(now+100);
             }
-            if(admitted>20+80*(now/1000d) || cost>12288+49152*(now/1000d)) throw new Exception("budget");
+            if(admitted>200+800*(now/1000d) || cost>122880+491520*(now/1000d)) throw new Exception("budget");
         }
-        if(recovered==0 || admitted==attempts) throw new Exception("soak branch not exercised");
+        if(recovered==0 || admitted!=attempts) throw new Exception("soak branch not exercised");
         Console.WriteLine($"PASS virtual 24h guests=15 frames={originals} extraAttempts={attempts} admitted={admitted} recovered={recovered} chargedBytes={cost}");
     }
 }

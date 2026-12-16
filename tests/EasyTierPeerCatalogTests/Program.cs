@@ -157,6 +157,6 @@ foreach (var policy26 in Enum.GetValues<ManagedProof.PacketPolicy>())
 {
     var selection26 = new EasyTierPeerSelection([],[],Packets:policy26);
     string json26=System.Text.Json.JsonSerializer.Serialize(selection26);
-    Check(System.Text.Json.JsonSerializer.Deserialize<EasyTierPeerSelection>(json26)?.EffectivePackets==policy26,
-        $"settings round trip for {policy26}");
+    Check(System.Text.Json.JsonSerializer.Deserialize<EasyTierPeerSelection>(json26)?.EffectivePackets==(policy26 == ManagedProof.PacketPolicy.Extreme ? ManagedProof.PacketPolicy.Smart : policy26),
+        $"settings round trip or legacy migration for {policy26}");
 }

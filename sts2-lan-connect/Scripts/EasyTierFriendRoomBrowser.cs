@@ -137,7 +137,10 @@ internal sealed class EasyTierFriendRoomBrowser
             }
         }
 
-        _resumeStatus.Visible = EasyTierSteamInvites.WaitingResume(_screen);
+        bool live = EasyTierSteamInvites.WaitingLiveRejoin(_screen);
+        _resumeStatus.Visible = live || EasyTierSteamInvites.WaitingResume(_screen);
+        if (_resumeStatus.Visible)
+            _resumeStatus.Text = live ? "正在核对原角色的 Steam 席位…" : "正在确认原存档席位…（首次由房主绑定）";
         if (_busy == busy) return;
         _busy = busy;
         foreach (var card in _cards.Values)
@@ -176,9 +179,9 @@ internal sealed class EasyTierFriendRoomBrowser
     private NJoinFriendButton CreateCard(EasyTierSteamInvites.FriendRoom room)
     {
         var button = NJoinFriendButton.Create(room.Host);
-        string badge = "EasyTier" + (room.Resume ? " · 续局" : room.Dread ? " · 恐惧" : "")
+        string badge = "四海联机" + (room.Live ? " · 对局重连" : room.Resume ? " · 续局" : room.Dread ? " · 恐惧" : "")
             + (room.ViaMember ? " · 经好友加入" : "");
-        button.TooltipText = $"{room.Name} · {badge}" + (room.Resume && !room.ViaMember && room.ResumeRequest is not null
+        button.TooltipText = $"{room.Name} · {badge}" + (room.Live ? "（仅原队员）" : room.Resume && !room.ViaMember && room.ResumeRequest is not null
             ? "（首次由房主绑定原存档席位）" : "");
         button.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ =>
         {

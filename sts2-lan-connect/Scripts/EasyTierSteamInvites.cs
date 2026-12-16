@@ -34,21 +34,21 @@ internal static partial class EasyTierSteamInvites
         "_isBeginningRun", BindingFlags.Instance | BindingFlags.NonPublic);
     private static string? _discoveryMarker;
     private static long _refreshPresenceAt;
-    internal sealed record FriendRoom(ulong Host, string Name, string Marker, bool Resume = false, bool Dread = false, bool ViaMember = false, string? ResumeRequest = null);
+    internal sealed record FriendRoom(ulong Host, string Name, string Marker, bool Resume = false, bool Dread = false, bool ViaMember = false, string? ResumeRequest = null, bool Live = false);
     private static (EasyTierRoom Room, NSubmenu Screen, NetHostGameService Host)? _resumeHost;
     private static string? _resumeMarker;
     private static string? _resumeRequestToken;
     private sealed record ResumeApproval(ulong Sender, string Token, string Nonce, ulong NetId, long Expires);
     private static ResumeApproval? _pendingResume;
     private static ConfirmationDialog? _resumeDialog;
-    private static readonly Lazy<EasyTierResumeSeats> SeatBindings = new(EasyTierResumeSeats.Local);
-    private static readonly Dictionary<ulong, (ResumeApproval Request, ulong Seat)> ResumeReplies = new();
+    private static readonly Lazy<EasyTierResumeSeats> SeatBindings = new(() => EasyTierResumeSeats.Local());
+    private static readonly Dictionary<ulong, (ResumeApproval Request, ulong Seat, bool Automatic)> ResumeReplies = new();
     private static long _refreshResumeAt;
     private static EasyTierRoom? _memberResumeRoom;
     private static string? _memberResumeMarker;
     private static ulong _memberResumeIdentity;
     private static long _refreshMemberResumeAt;
-    internal static bool IsBusy => _guest is not null || _joining;
+    internal static bool IsBusy => _guest is not null || _joining || _liveAsk is not null;
     internal static bool WaitingResume(NJoinFriendScreen screen) =>
         _guest is { ResumeRequest: not null } pending && ReferenceEquals(pending.DiscoveryScreen, screen);
     internal static bool SteamAvailable => SteamInitializer.Initialized && SteamUser.BLoggedOn();
@@ -152,8 +152,13 @@ internal static partial class EasyTierSteamInvites
     internal static void BindResume(EasyTierRoom room, NSubmenu screen, NetHostGameService host)
     {
         ClearHost();
+        ClearOriginalLobby();
         _resumeHost = (room, screen, host);
-        try { AttachSeatPanel(screen, host); }
+        try
+        {
+            AttachSeatPanel(screen, host);
+            EasyTierResumeAutoOriginalUi.Attach(screen, host);
+        }
         catch (Exception ex) { Log.Warn($"Resume panel unavailable: {ex.GetType().Name}"); }
     }
 
@@ -231,6 +236,10 @@ internal static partial class EasyTierSteamInvites
                 lobby.Run.StartTime, seed, lobby.Run.Players.Select(p => p.NetId));
     }
 
+    private static bool ReservedForAnother(ulong seat, ulong sender, long now) =>
+        ResumeReplies.Values.Any(reply => reply.Seat == seat && reply.Request.Sender != sender &&
+            now < reply.Request.Expires);
+
     private static void HandleResumeRequest(ulong sender, string message, long now)
     {
         if (!EasyTierResumeDiscovery.TryRead(message, out string token, out string nonce, out ulong netId)
@@ -240,9 +249,12 @@ internal static partial class EasyTierSteamInvites
         var request = new ResumeApproval(sender, token, nonce, netId, now + 45_000);
         EasyTierResumeSeats seats;
         ulong[] available;
+        bool verifiedOriginal = false;
         try
         {
             seats = SeatBindings.Value;
+            var owner = (NetHostGameService)lobby.NetService;
+            bool autoEnabled = EasyTierResumeAutoOriginalUi.IsEnabled(owner,lobby);
             if (seats.Find(scope, sender) is { } bound)
             {
                 ReplyResume(request, bound, now);
@@ -250,7 +262,7 @@ internal static partial class EasyTierSteamInvites
             }
             if (ResumeReplies.TryGetValue(sender, out var prior) && now < prior.Request.Expires)
             {
-                if (prior.Request.Nonce == nonce && prior.Request.NetId == netId)
+                if (prior.Request.Nonce == nonce && prior.Request.NetId == netId && (!prior.Automatic || autoEnabled))
                 {
                     ReplyResume(prior.Request, prior.Seat, now);
                     return;
@@ -263,8 +275,31 @@ internal static partial class EasyTierSteamInvites
                 }
                 ResumeReplies.Remove(sender);
             }
-            available = lobby.Run.Players.Select(p => p.NetId).Where(id => HasOpenSeat(lobby, id) &&
-                !seats.IsAssigned(scope, id)).ToArray();
+            ulong? original = ReadOriginalSeat(scope, sender);
+            var route = EasyTierResumeAutoPolicy.Decide(autoEnabled,
+                original, id=>HasOpenSeat(lobby,id) && !ReservedForAnother(id,sender,now), id=>seats.IsAssigned(scope,id));
+            if(route is EasyTierResumeAutoPolicy.Result.Unavailable)
+            {
+                Send(sender, EasyTierResumeDiscovery.Deny + nonce + " seat");
+                return;
+            }
+            if(route is EasyTierResumeAutoPolicy.Result.Auto && original is ulong originalSeat)
+            {
+                // Automatic recognition isn't an explicit transfer. Hold
+                // the seat only for this lobby/request, never save it as a binding.
+                if(ResumeReplies.Count >= 32)
+                    Send(sender,EasyTierResumeDiscovery.Deny + nonce + " busy");
+                else
+                {
+                    ResumeReplies[sender] = (request,originalSeat,true);
+                    ReplyResume(request,originalSeat,now);
+                }
+                return;
+            }
+            verifiedOriginal=route is EasyTierResumeAutoPolicy.Result.ConfirmOriginal;
+            available = verifiedOriginal && original.HasValue ? [original.Value] :
+                lobby.Run.Players.Select(p => p.NetId).Where(id => HasOpenSeat(lobby, id) &&
+                    !seats.IsAssigned(scope, id) && !ReservedForAnother(id,sender,now)).ToArray();
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
@@ -273,7 +308,7 @@ internal static partial class EasyTierSteamInvites
         }
         if (available.Length == 0)
         {
-            if (ResumeReplies.Count < 32) ResumeReplies[sender] = (request, 1);
+            if (ResumeReplies.Count < 32) ResumeReplies[sender] = (request, 1, false);
             Send(sender, EasyTierResumeDiscovery.Deny + nonce + " seat");
             return;
         }
@@ -289,12 +324,14 @@ internal static partial class EasyTierSteamInvites
         string name = EasyTierHudIdentity.Clean(SteamFriends.GetFriendPersonaName(new CSteamID(sender)) ?? "", 50);
         var dialog = new ConfirmationDialog
         {
-            Title = "绑定原存档席位",
-            DialogText = $"Steam 好友「{(name.Length == 0 ? "未知昵称" : name)}」请求续局。请核对好友身份。可认回原角色，也可接手尚未绑定的空位，保留该角色与进度。绑定后只认此 Steam 账号，换电脑仍可认回。",
-            DialogAutowrap = true, OkButtonText = "确认绑定并允许", CancelButtonText = "拒绝"
+            Title = verifiedOriginal ? "允许原队友归队" : "核对续局席位",
+            DialogText = verifiedOriginal
+                ? $"「{(name.Length == 0 ? "未知昵称" : name)}」是已验证的原队友。此大厅关闭了自动绑定，只能确认他认回自己的角色。"
+                : $"Steam 好友「{(name.Length == 0 ? "未知昵称" : name)}」请求续局，但房主没有此局的已验证原席位记录。请先核对他原来的角色；要让他接手别人的空位，再明确选中该角色。绑定后只认此 Steam 账号。",
+            DialogAutowrap = true, OkButtonText = verifiedOriginal ? "允许归队" : "确认绑定并允许", CancelButtonText = "拒绝"
         };
         var selection = new OptionButton { CustomMinimumSize = new Vector2(400, 38) };
-        selection.AddItem("请选择允许认回或接手的空位");
+        selection.AddItem(verifiedOriginal ? "请确认原角色" : "请选择允许认回或接手的空位");
         for (int i = 0; i < available.Length; i++)
         {
             ulong id = available[i];
@@ -310,7 +347,7 @@ internal static partial class EasyTierSteamInvites
         selection.ItemSelected += index =>
         {
             ok.Disabled = index <= 0;
-            ok.Text = index <= 0 ? "确认绑定并允许" : "确认绑定 · " + selection.GetItemText((int)index).Split(" · ")[0];
+            ok.Text = verifiedOriginal ? "允许归队" : index <= 0 ? "确认绑定并允许" : "确认绑定 · " + selection.GetItemText((int)index).Split(" · ")[0];
         };
         dialog.AddChild(selection);
         _resumeDialog = dialog;
@@ -323,9 +360,17 @@ internal static partial class EasyTierSteamInvites
             if (current >= request.Expires || _resumeRequestToken != token ||
                 !ReferenceEquals(OpenResumeLobby(), lobby) || SeatScope(lobby) != scope || !IsDiscoveryRequester(sender)) return;
             ulong seat = 0;
-            if (approve && selected >= 0 && selected < available.Length && HasOpenSeat(lobby, available[selected]))
+            if (approve && selected >= 0 && selected < available.Length && HasOpenSeat(lobby, available[selected]) &&
+                !ReservedForAnother(available[selected],sender,current))
             {
-                try { if (seats.TryBind(scope, sender, available[selected])) seat = available[selected]; }
+                try
+                {
+                    ulong chosen = available[selected];
+                    if (verifiedOriginal
+                        ? ReadOriginalSeat(scope,sender) == chosen && !seats.IsAssigned(scope,chosen)
+                        : seats.TryBind(scope,sender,chosen))
+                        seat = chosen;
+                }
                 catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
                 {
                     Send(sender, EasyTierResumeDiscovery.Deny + nonce + " store");
@@ -333,7 +378,7 @@ internal static partial class EasyTierSteamInvites
                     return;
                 }
             }
-            ResumeReplies[sender] = (request, seat);
+            ResumeReplies[sender] = (request, seat, false);
             ReplyResume(request, seat, current);
         }
         dialog.Confirmed += () => Finish(true);
@@ -498,6 +543,11 @@ internal static partial class EasyTierSteamInvites
             else if (FriendMemberMarker(friend.m_SteamID) is { } via)
                 rooms.Add(new FriendRoom(friend.m_SteamID, name, via, ViaMember: true, Dread:
                     SteamFriends.GetFriendRichPresence(friend, EasyTierMemberDiscoveryWire.ModeKey) == "dread"));
+            if (LiveFriendMarker(friend) is { } live)
+            {
+                rooms.Add(new FriendRoom(friend.m_SteamID, name, live, Resume: true, Live: true));
+                continue;
+            }
             string resume = SteamFriends.GetFriendRichPresence(friend, EasyTierResumeLobby.PresenceKey);
             string requestToken = SteamFriends.GetFriendRichPresence(friend, EasyTierResumeDiscovery.RequestKey);
             if (EasyTierResumeDiscovery.Visible(true, resume, requestToken,
@@ -523,6 +573,7 @@ internal static partial class EasyTierSteamInvites
     {
         if (IsBusy || !SteamAvailable || EasyTierSession.IsRunning || !DiscoveryScreenCurrent(screen))
             return false;
+        if (room.Live) return BeginLiveRequest(screen, room);
         if (room.Resume)
         {
             var friend = new CSteamID(room.Host);
@@ -552,6 +603,7 @@ internal static partial class EasyTierSteamInvites
 
     internal static void CancelFriendRoom(NJoinFriendScreen screen)
     {
+        if (_liveAsk is { } live && ReferenceEquals(live.Screen, screen)) _liveAsk = null;
         if (ReferenceEquals(_guest?.DiscoveryScreen, screen)) _guest = null;
         if (_connectingFriendRoom is { } connecting && ReferenceEquals(connecting.DiscoveryScreen, screen))
             connecting.Cancelled = true;
@@ -566,6 +618,7 @@ internal static partial class EasyTierSteamInvites
         ClearHost();
         _hostRoom = room;
         _hostScreen = screen;
+        NoteOriginalLobby(room, StartLobby(screen)?.NetService as NetHostGameService);
         SetLobbyService(HostLobby());
     }
 
@@ -582,6 +635,10 @@ internal static partial class EasyTierSteamInvites
 
     internal static void Reset()
     {
+        _liveAsk = null;
+        ClearOriginalLobby();
+        ClearVerifiedLiveSeats();
+        ClearLiveHostPresence();
         ClearHost();
         ClearMemberPresence();
         ClearMemberResumePresence();
@@ -765,6 +822,8 @@ internal static partial class EasyTierSteamInvites
             UpdateResumePresence(now);
             UpdateMemberResumePresence(now);
             UpdateMemberPresence(now);
+            TickOriginalLobby(now);
+            TickLiveSteam(now);
             SetLobbyService((INetGameService?)HostLobby() ?? ClientLobby());
             if (_pendingInvite is { } pending && pending.ExpiresAt <= now)
             {
@@ -846,7 +905,7 @@ internal static partial class EasyTierSteamInvites
                 && (g.DiscoveryScreen is null || DiscoveryScreenCurrent(g.DiscoveryScreen)))
             || (CanHostInvite && ((Grants.TryGetValue(sender, out var grant) && grant.CanAccept(sender, now))
                 || DelegatedGrants.CanAccept(sender, now, IsCurrentLobbyPeer)))
-            || MayAcceptDiscoverySession(sender))
+            || MayAcceptDiscoverySession(sender) || AcceptLiveSteamSession(sender, now))
             SteamNetworkingMessages.AcceptSessionWithUser(ref identity);
     }
 
@@ -887,12 +946,14 @@ internal static partial class EasyTierSteamInvites
             try
             {
                 var message = Marshal.PtrToStructure<SteamNetworkingMessage_t>(pointer);
-                if (message.m_cbSize is <= 0 or > EasyTierInviteWire.MaxPacket || message.m_pData == IntPtr.Zero) continue;
+                if (message.m_cbSize is <= 0 or > LiveMaxPacket || message.m_pData == IntPtr.Zero) continue;
                 ulong sender = message.m_identityPeer.GetSteamID64();
                 if (sender == 0) continue;
                 byte[] bytes = new byte[message.m_cbSize];
                 Marshal.Copy(message.m_pData, bytes, 0, bytes.Length);
-                HandleMessage(sender, Encoding.ASCII.GetString(bytes), now);
+                string payload = Encoding.ASCII.GetString(bytes);
+                if (HandleLiveSteam(sender, payload, now)) continue;
+                if (bytes.Length <= EasyTierInviteWire.MaxPacket) HandleMessage(sender, payload, now);
             }
             catch (Exception)
             {

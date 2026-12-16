@@ -50,7 +50,7 @@ static void Run(Assembly mod)
     var links = Array.CreateInstance(parameters[4].ParameterType.GetElementType()!, 0);
     var mode = Activator.CreateInstance(parameters[7].ParameterType);
     var process = constructor.Invoke([room, true, 0u, (ushort)0, links, false, false,
-        mode, (Action<string>)(_ => { }), false, parameters[10].DefaultValue]);
+        mode, (Action<string>)(_ => { }), false, parameters[10].DefaultValue, parameters[11].DefaultValue]);
     session.GetField("_process", flags)!.SetValue(null, process);
     session.GetField("_hudEndpoint", flags)!.SetValue(null, endpoint);
     session.GetField("_hudService", flags)!.SetValue(null, service);

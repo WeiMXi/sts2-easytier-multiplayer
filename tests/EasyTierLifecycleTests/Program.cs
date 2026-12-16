@@ -9,6 +9,14 @@ static void Check(bool ok, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+if (args is ["--stress", var seedText, var secondsText])
+{
+    int seed = int.Parse(seedText);
+    var duration = TimeSpan.FromSeconds(int.Parse(secondsText));
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    do { LocalStress.Run(seed++); } while (timer.Elapsed < duration);
+    return;
+}
 SessionChecks.Run(Check);
 DiscoveryChecks.Run(Check);
 var timeline = new PathSelection();
@@ -21,20 +29,21 @@ var rates = timeline.History.Read(1000);
 Check(rates.UpRate == 120 && rates.DownRate == 80 && rates.Events.Length == 1, "logical traffic rates and stable route");
 routes215[1] = new PathQuality(18, 1, 0, 4);
 timeline.Update(routes215, RoutingMode.Automatic, 2000);
-var switched = timeline.History.Read(2000);
+timeline.Update(routes215, RoutingMode.Automatic, 10000);
+var switched = timeline.History.Read(10000);
 Check(switched.Backup == "中继 1" && switched.Current == "P2P" && switched.Events[0].Contains("评分"), "selected and backup routes with switch reason");
 routes215[1] = null;
-timeline.Update(routes215, RoutingMode.Automatic, 3000);
-Check(timeline.History.Read(3000).Events[0].Contains("不可用"), "unavailable direct route classified separately");
-timeline.Update(routes215, RoutingMode.Automatic, 70000);
-var gap = timeline.History.Read(70000);
+timeline.Update(routes215, RoutingMode.Automatic, 11000);
+Check(timeline.History.Read(11000).Events[0].Contains("不可用"), "unavailable direct route classified separately");
+timeline.Update(routes215, RoutingMode.Automatic, 80000);
+var gap = timeline.History.Read(80000);
 Check(gap.Delay.Length == 60 && gap.Delay.Count(x => x != null) == 1 && gap.Up == 120 && gap.UpRate == 0, "gap clears stale samples but retains cumulative traffic");
 for (int i = 0; i < 30; i++)
 {
     routes215[0] = i % 2 == 0 ? null : new PathQuality(i, 1, 0, 3);
-    timeline.Update(routes215, RoutingMode.Automatic, 71000 + 1000 * i);
+    timeline.Update(routes215, RoutingMode.Automatic, 81000 + 1000 * i);
 }
-Check(timeline.History.Read(100000).Events.Length == 12 && gap.Events.Length == 3, "event ring bounded and snapshots independent");
+Check(timeline.History.Read(110000).Events.Length == 12 && gap.Events.Length == 3, "event ring bounded and snapshots independent");
 
 var sampleRoom = EasyTierRoom.Create();
 string checkTag = sampleRoom.CheckTag();
@@ -195,12 +204,16 @@ var choice = new PathSelection();
 Check(choice.Update([slow, null], auto, 0) == 0, "only a verified relay is used");
 Check(choice.Update([slow, fast], auto, 1599) == 0, "hold prevents an immediate switch");
 Check(choice.Update([slow, fast with { Samples = 2 }], auto, 1600) == 0, "challenger needs three samples");
-Check(choice.Update([slow, fast], auto, 1700) == 1, "better P2P wins");
-Check(choice.Update([fast with { Rtt = 15 }, fast], auto, 4000) == 1, "small change does not flap");
-Check(choice.Update([slow, lossy], auto, 4100) == 0, "stable relay beats lossy P2P");
-Check(choice.Update([null, slow], auto, 4101) == 1, "failure bypasses hold");
-Check(choice.Update([null, null], auto, 4102) == -1, "no path available");
-Check(choice.Update([slow, fast, lossy], auto, 4103) == 1, "recover onto best verified path");
+Check(choice.Update([slow, fast], auto, 1700) == 0, "better P2P must sustain the lead");
+Check(choice.Update([slow, fast], auto, 10000) == 1, "sustained better P2P wins after healthy hold");
+Check(choice.Update([fast with { Rtt = 15 }, fast], auto, 11000) == 1, "small change does not flap");
+Check(choice.Update([slow, lossy], auto, 14000) == 1, "temporary loss does not cause oscillation");
+Check(choice.Update([slow, fast], auto, 14500) == 1, "recovery cancels pending quality switch");
+Check(choice.Update([slow, lossy], auto, 21000) == 1 &&
+      choice.Update([slow, lossy], auto, 27000) == 0, "sustained stable relay wins after lead");
+Check(choice.Update([null, slow], auto, 27001) == 1, "failure bypasses hold");
+Check(choice.Update([null, null], auto, 27002) == -1, "no path available");
+Check(choice.Update([slow, fast, lossy], auto, 27003) == 1, "recover onto best verified path");
 Check(new PathSelection().Update([fast, slow], RoutingMode.PreferDirect, 0) == 1, "explicit P2P preference");
 Check(new PathSelection().Update([slow, fast, null], RoutingMode.PreferDirect, 0) == 1, "relay only still ranks relays");
 Check(new PathSelection().Update([slow, noisy], RoutingMode.Stable, 0) == 0 &&
@@ -221,23 +234,30 @@ Check(Peer.RemainingRetry(1100, 8, true, false) == 6900 &&
 Check(!Peer.KeepaliveExpired(5000, 1000, 500) && Peer.KeepaliveExpired(5000, 1000, 1100) &&
     !Peer.KeepaliveExpired(5000, 2500, 2000) && Peer.KeepaliveExpired(7600, 1000, 0),
     "address change shortens silent-link timeout only until a new pong");
+var oscillation = new PathSelection();
+oscillation.Update([fast, slow, null], auto, 0);
+for (int i=1; i<=1200; i++)
+    oscillation.Update(i%2 == 0 ? [fast, slow, null] : [slow, fast, null], auto, i*500L);
+Check(oscillation.History.Read(600000).Switches == 0 &&
+    oscillation.Update([null, slow, null], auto, 600001) == 1,
+    "ten minutes of alternating scores causes no switching, but hard failure still switches immediately");
 var weak = new PathSelection();
 var prefer = RoutingMode.PreferDirect;
 var bad = fast with { Loss = .35 };
 Check(weak.Update([slow, fast], prefer, 0) == 1 && weak.Update([slow, bad], prefer, 500) == 0,
     "degraded direct gives way to verified relay even in prefer-direct mode");
-Check(weak.Update([slow, fast], prefer, 3500) == 0 && weak.Update([slow, fast], prefer, 4500) == 1,
-    "cooldown avoids immediate P2P rebound");
-Check(weak.Update([null,bad], prefer, 5000) == 1 && weak.Update([null,null], prefer, 5200) == -1,
+Check(weak.Update([slow, fast], prefer, 3500) == 0 && weak.Update([slow, fast], prefer, 4500) == 0 &&
+    weak.Update([slow, fast], prefer, 10500) == 1, "cooldown avoids immediate P2P rebound");
+Check(weak.Update([null,bad], prefer, 11000) == 1 && weak.Update([null,null], prefer, 11200) == -1,
     "degraded last path remains usable until unavailable");
-Check(weak.History.Read(6200).WaitingMs == 1000 && weak.Update([slow,null], prefer, 7000) == 0 &&
-    weak.History.Read(7000) is { Interruptions:1, Recoveries:1, Switches:2, LastRecoveryMs:1800, WaitingMs:-1 },
+Check(weak.History.Read(12200).WaitingMs == 1000 && weak.Update([slow,null], prefer, 13000) == 0 &&
+    weak.History.Read(13000) is { Interruptions:1, Recoveries:1, Switches:2, LastRecoveryMs:1800, WaitingMs:-1 },
     "complete outage and direct switches counted separately");
 var unaffected = new PathSelection();
 for (int n = 0; n < 21600; n++)
 {
     unaffected.Update([slow,fast], prefer, n * 500L);
-    weak.Update([slow, n%2 == 0 ? bad : null], prefer, n * 500L + 8000);
+    weak.Update([slow, n%2 == 0 ? bad : null], prefer, n * 500L + 14000);
 }
 Check(unaffected.History.Read(10800000) is { Switches:0, Interruptions:0, Delay.Length:60 } &&
     unaffected.Current == 1 && weak.Current == 0, "three simulated hours isolate one weak peer from a healthy peer");
@@ -433,15 +453,112 @@ var medium=q32 with {Loss=.1};
 Check(!adapt.UseParity(PacketPolicy.Smart,q32,0) && adapt.UseParity(PacketPolicy.Smart,medium,100)
     && !adapt.UseParity(PacketPolicy.Smart,medium,8300),"smart FEC stops unproductive trials");
 adapt.Repaired();
-Check(adapt.FeedbackDue(9000) && !adapt.FeedbackDue(9001),"one bounded recovery report");
+Check(adapt.FeedbackDue(9000) && adapt.FeedbackDue(9500),"retry after unavailable relay");
+for (int reportAttempt = 0; reportAttempt < 3; reportAttempt++)
+{
+    Check(adapt.BeginFeedback(9500) && !adapt.FeedbackDue(9500) && !adapt.BeginFeedback(9500),
+        "only one queued report per peer");
+    adapt.FinishFeedback(false, 9500);
+}
+Check(adapt.BeginFeedback(9600), "failed attempts leave report pending without cooldown");
+adapt.Repaired();
+adapt.FinishFeedback(true, 9700);
+Check(!adapt.FeedbackDue(19699) && adapt.BeginFeedback(19700),"repair during send survives exact cooldown");
+adapt.FinishFeedback(true, 19700);
+Check(!adapt.FeedbackDue(29700),"successful delivery consumes pending report");
+var blockedReport = new PacketPacing();
+var reportLimiter = new ExtraLimiter();
+blockedReport.Repaired();
+for (int nReport = 0; nReport < 50; nReport++)
+    if (!reportLimiter.Reserve(blockedReport.Budget,1,true,0)) throw new Exception("report budget setup");
+Check(blockedReport.FeedbackDue(0) && !reportLimiter.Reserve(blockedReport.Budget,1,true,0)
+    && blockedReport.FeedbackDue(500) && reportLimiter.Reserve(blockedReport.Budget,1,true,500),
+    "exhausted packet budget refills without another repair");
+int reportWinners = 0;
+Parallel.For(0,64,_ => { if (blockedReport.BeginFeedback(500)) Interlocked.Increment(ref reportWinners); });
+Check(reportWinners==1, "concurrent report claims have one winner");
+blockedReport.FinishFeedback(true,501);
+var smartRepair = new PacketPacing();
+var firstRepair = BondTransport.Frame([1,2],1);
+var nextRepair = BondTransport.Frame([3],2);
+Check(smartRepair.SmartRepeat(firstRepair,medium,0,false)==firstRepair &&
+    PacketRepair.IsParity(smartRepair.SmartRepeat(nextRepair,medium,1,false)), "smart repeat produces parity on moderate loss");
+smartRepair.SmartRepeat(BondTransport.Frame(new byte[1200],3),medium,2,true);
+var fullPair = BondTransport.Frame([4],4);
+Check(smartRepair.SmartRepeat(fullPair,medium,3,true)==fullPair,"oversized parity preserves direct repeat");
+Check(smartRepair.SmartRepeat(firstRepair,medium,9000,false)==firstRepair &&
+    smartRepair.SmartRepeat(nextRepair,medium,9001,false)==nextRepair,"unproductive trial backs off");
+smartRepair.Benefit(9002);
+smartRepair.SmartRepeat(firstRepair,medium,9003,false);
+Check(PacketRepair.IsParity(smartRepair.SmartRepeat(nextRepair,medium,9004,false)), "feedback renews smart repair");
 adapt.Benefit(9001);
 Check(adapt.UseParity(PacketPolicy.Smart,medium,9500) && !adapt.UseParity(PacketPolicy.Smart,q32,9600)
     && adapt.UseParity(PacketPolicy.Smart,medium,40000) && !adapt.UseParity(PacketPolicy.Smart,medium,49000),"smart FEC renews after real benefit and backs off");
 Check(TransportSession.RelayTitle(new Uri("tcp://et1.fuis.top:11010"),0)=="上海中继 · 火山云" &&
     TransportSession.RelayTitle(new Uri("tcp://127.0.0.1:10101"),2)=="自定义中继 3","relay title from catalog, never invent custom location");
+var smarter = new AdaptiveAvailability();
+smarter.Observe(false, 20);
+smarter.Observe(true, 1000);
+Check(smarter.Tier == 8 && smarter.Interval == 300000, "adaptive starts at 2x without charging initial join");
+smarter.Observe(true, 300999);
+Check(smarter.Tier == 8, "adaptive waits five connected minutes");
+smarter.Observe(true, 301000);
+Check(smarter.Tier == 7, "adaptive steps down to 1.75x");
+smarter.Observe(true, 601000);
+Check(smarter.Tier == 6, "adaptive steps down to 1.5x");
+smarter.Observe(true, 901000);
+Check(smarter.Tier == 5, "adaptive steps from 1.5x into two-path 1.2x");
+smarter.Observe(true, 1201000);
+Check(smarter.Tier == 4, "adaptive steps into one-path 1.2x");
+smarter.Observe(false, 1205000);
+smarter.Observe(true, 1206000);
+Check(smarter.Tier == 4 && smarter.Interval == 300000, "short route transition does not double timer");
+smarter.Observe(false, 1210000);
+smarter.Observe(false, 1212000);
+smarter.Observe(true, 1220000);
+Check(smarter.Tier == 8 && smarter.Interval == 600000, "restored outage resets to 2x and doubles subsequent interval once");
+smarter.Observe(true, 1819999);
+Check(smarter.Tier == 8, "doubled ten-minute timer holds 2x");
+smarter.Observe(true, 1820000);
+Check(smarter.Tier == 7, "next reduction after ten connected minutes");
+smarter.MarkDisconnected(1820001);
+smarter.Observe(false, 1820002);
+smarter.Observe(true, 1820020);
+Check(smarter.Tier == 8 && smarter.Interval == 1200000, "native disconnect held across reconnect doubles to twenty minutes");
+smarter.MarkDisconnected(1820030);
+smarter.Observe(true,1821030);
+Check(smarter.Tier == 9 && smarter.Interval == 2400000 && smarter.Snapshot(1821030) == (9,2400000L,false),
+    "outage at 2x raises rather than resets the active tier");
+for (long time=1822030;time<1827030;time+=1000)
+{
+    smarter.MarkDisconnected(time);
+    smarter.Observe(true,time+1);
+}
+Check(smarter.Tier == 12, "repeated outages raise a quarter step up to 3x, never beyond");
+RelayNamingChecks.Run();
+for (int q=6;q<=12;q++)
+{
+    var fixedPolicy = (PacketPolicy)((int)PacketPolicy.Stable150+q-6);
+    Check(AdaptiveAvailability.FixedQuarters(fixedPolicy) == q &&
+        Enumerable.Range(0,3).All(lane => Enumerable.Range(0,4)
+            .Sum(seq => AdaptiveAvailability.TargetCopies(q,(ulong)seq,lane)) == q),
+        $"quarter-step target across each of three lanes: {q}/4");
+}
+Check(Enumerable.Range(0,2).All(lane => Enumerable.Range(0,5)
+    .Sum(seq => AdaptiveAvailability.LightCopies((ulong)seq,lane)) == 6),
+    "1.2x sends six copies per five originals on each participating lane");
+var unlimitedHost = new ExtraLimiter(applyAggregate:false);
+var hostPeers = Enumerable.Range(0,15).Select(_ => new ExtraLimiter.Share()).ToArray();
+Check(hostPeers.Sum(s => Enumerable.Range(0,60).Count(_ => unlimitedHost.Reserve(s,48,true,0))) == 750,
+    "host accepts 750 extras in the burst without bypassing its per-peer 50-packet burst");
+var hostBytes = new ExtraLimiter(applyAggregate:false);
+Check(Enumerable.Range(0,15).Sum(_ => {
+    var s = new ExtraLimiter.Share();
+    return Enumerable.Range(0,16).Count(_ => hostBytes.Reserve(s,1400,true,0));
+}) == 195, "host retains each peer byte cap without applying any aggregate cap");
 var limit26 = new ExtraLimiter();
 var share26 = new ExtraLimiter.Share();
-Check(limit26.Reserve(share26,1400,true,0) && !limit26.Reserve(share26,500,true,0) &&
+Check(Enumerable.Range(0,13).All(_ => limit26.Reserve(share26,1400,true,0)) && !limit26.Reserve(share26,1400,true,0) &&
     limit26.Reserve(share26,500,true,100), "count encapsulation when limiting relay extras");
 Check(limit26.Reserve(share26,1400,false,100), "relay byte cap does not consume direct budget");
 

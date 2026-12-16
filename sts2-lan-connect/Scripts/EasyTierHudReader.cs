@@ -40,6 +40,7 @@ internal sealed record EasyTierHudPeer(
     internal string? Tunnel { get; init; }
     internal double? LinkLoss { get; init; }
     internal string? ManagedDetail { get; init; }
+    internal string? PacketStrategy { get; init; }
     internal bool ManagedFirstHop { get; init; }
     internal string Received => Traffic(RxPackets, RxBytes);
     internal string Sent => Traffic(TxPackets, TxBytes);

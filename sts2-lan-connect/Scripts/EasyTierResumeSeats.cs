@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed class EasyTierResumeSeats(string directory)
+internal sealed class EasyTierResumeSeats(string directory, string filename = "resume-seats-v1.json")
 {
     public sealed record Entry(string Scope, ulong Account, ulong Seat);
     private const int MaxEntries = 2048;
@@ -14,13 +14,14 @@ internal sealed class EasyTierResumeSeats(string directory)
     private const UnixFileMode OwnerFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const UnixFileMode OwnerDirectory = OwnerFile | UnixFileMode.UserExecute;
     private List<Entry>? _entries;
-    private string FilePath => Path.Combine(directory, "resume-seats-v1.json");
+    private string FilePath => Path.Combine(directory, filename);
 
-    internal static EasyTierResumeSeats Local()
+    internal static EasyTierResumeSeats Local(bool originals = false)
     {
         string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrEmpty(baseDir)) throw new IOException("Local application data unavailable.");
-        return new(Path.Combine(baseDir, "sts2-lan-connect", "seat-bindings"));
+        return new(Path.Combine(baseDir, "sts2-lan-connect", "seat-bindings"),
+            originals ? "verified-original-seats-v1.json" : "resume-seats-v1.json");
     }
 
     private List<Entry> Read()

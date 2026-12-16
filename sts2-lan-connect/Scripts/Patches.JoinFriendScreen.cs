@@ -188,7 +188,7 @@ internal static class JoinFriendScreenPatches
         Button remoteJoin = new()
         {
             Text = "用房间码加入",
-            TooltipText = "直接通过 EasyTier 连接，不需要切换 Steam 隐身状态。请向房主私下索取房间码。",
+            TooltipText = "直接通过四海联机连接，不需要切换 Steam 隐身状态。请向房主私下索取房间码。",
             CustomMinimumSize = new Vector2(0, 32)
         };
         var paste = new Button { Text = "粘贴", TooltipText = "从剪贴板读取房主发来的完整房间码", CustomMinimumSize = new Vector2(0, 32) };
@@ -234,7 +234,7 @@ internal static class JoinFriendScreenPatches
         var narrowButton = new Button
         {
             Name = NarrowSidebarButton,
-            Text = "EasyTier / LAN",
+            Text = "四海联机 / 局域网",
             CustomMinimumSize = new Vector2(0, 32),
             Visible = false
         };
@@ -361,6 +361,11 @@ internal static class JoinFriendScreenPatches
             {
                 EasyTierDiagnostics.Note(null, "easy.room.input_invalid");
                 throw;
+            }
+            if (!quickReload && EasyTierSteamInvites.TryJoinLiveByKnownRoom(screen, room))
+            {
+                if (input is not null) input.Text = "";
+                return;
             }
             SaveCurrentPlayerName(screen);
             lease = await EasyTierSession.StartAsync(room, host: false, quickReload: quickReload, progress: progress);

@@ -3,24 +3,24 @@
 **四海之内，皆可爬塔。**\
 *Across the world, up the Spire together.*
 
-🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ 弱网纠错
+🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ 多路冗余
 
 💬 队内聊天　📜 战斗日志　🔄 快速 SL　👻 夺舍重生
 
-[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 完整版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.32) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
+[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 完整版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.51) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
 
 SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非官方联机 Mod，支持最多 **16 人**（含房主）。同一局域网可以直接输入 IP 加入。异地联机可以用 Steam 邀请、好友房间列表或房间码。无需另开 EasyTier 客户端，也无需安装虚拟网卡。
 
 在队内聊天里商量路线，或切到战斗日志查看队友出牌、伤害与格挡。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。
 
-**v0.2.32 测试版**优化多线路切换与自适应纠错，修复战斗昵称和直连退房占位问题，原有工坊订阅、Mod ID 和配置路径保持不变。
+**v0.2.51** 修复重连凭证提前失效问题，加强战斗回放与读档同步检查。联机前请全员升级到同一版本。
 
 ## 选择一种安装方式
 
 | 版本 | 安装方法 | 房间码与诊断 |
 | --- | --- | --- |
 | Steam 创意工坊版 | 点击上方订阅链接，下载完成后在游戏中启用 | 房间码只在本次运行中保留，可在游戏内复制脱敏体检报告 |
-| GitHub 完整版 | 下载 `sts2-lan-connect-v0.2.32-managed.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 | 可选用口令加密保存房间码，可导出本地体检报告 |
+| GitHub 完整版 | 下载 `sts2-lan-connect-v0.2.51-managed.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 | 可选用口令加密保存房间码，可导出本地体检报告 |
 
 全队请使用相同的游戏构建和同一版 Mod。游戏需支持 ModStorage。升级前备份存档和配置，移走手动安装的旧版，避免同时加载两份或叠加其他扩容 Mod。
 
@@ -37,11 +37,10 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 
 | 发包策略 | 适用情况 |
 | --- | --- |
-| 节省流量（新装默认） | 网络稳定或流量有限时，每包只发一次 |
-| 智能加速 | 偶尔丢包时先试这一档。根据探测结果发送 1 至 3 份，拥堵时减少副本 |
-| 高可用 | 频繁丢包时尝试。优先使用两条线路，只有一条时可延后补发 |
-| 极端弱网 | 实验性纠错。相邻两包中丢了一包，收到另一包和校验包时可恢复。两包都丢时无法恢复 |
-| 仅主备双发（旧版） | 只在有两条已验证线路时双发 |
+| 节省流量 | 每 5 个原包在主路额外补发 1 次，单路 1.2 倍 |
+| 智能加速（默认） | 每路 2 倍起步，稳定后每 5 分钟降档。断流恢复后升一级（最低 2 倍、最高 3 倍），降档间隔翻倍 |
+| 高可用 | 优先使用三条已验证线路，每路 1.5–3 倍，步长 0.25 倍 |
+| 主备双发 | 用两条已验证线路，各发 1.2 倍；只有一条时按单路 1.2 倍 |
 
 额外副本和校验包会增加流量。中继拥堵时建议先换节点。直连中断时，若游戏仍在线且中继可用，可切回中继。游戏已提示掉线时请重新入房。
 
@@ -60,14 +59,14 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 
 💬 Team chat · 📜 Combat log · 🔄 Quick Reload · 👻 Character takeover
 
-SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [managed ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.32). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the managed ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [managed ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.51). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the managed ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
-**v0.2.32 beta** improves failover, adaptive error correction and combat nameplates. The Workshop subscription, mod ID and configuration paths stay the same. No separate EasyTier client or virtual adapter is required.
+**v0.2.51** fixes premature rejoin ticket expiry and checks incomplete battle replay and reload messages. All players should update together.
 
 ### Install and play
 
 1. Use a game build with ModStorage. Back up saves and settings. Remove old manual installs and avoid other lobby expansion mods.
-2. Subscribe on Steam or download `sts2-lan-connect-v0.2.32-managed.zip` from the release above. Install only one copy. Workshop room codes last for the current session. The managed build can save them locally with a passphrase.
+2. Subscribe on Steam or download `sts2-lan-connect-v0.2.51-managed.zip` from the release above. Install only one copy. Workshop room codes last for the current session. The managed build can save them locally with a passphrase.
 3. Host a remote room from Multiplayer. Accept an invite, pick a friend’s room or enter the full code privately. The ten-digit reference number is for troubleshooting only. For LAN play, connect by IP without a relay.
 4. Plan moves in chat or switch to the combat log for cards played, damage and block. Quick Reload in the pause menu returns the group to the last autosave and shows who has rejoined.
 5. To resume a save, the original host opens it and checks characters, HP and seat status. With approval, a Steam friend can take over an unbound empty seat. If changing relays, share the new code privately.
@@ -78,11 +77,10 @@ Press **F9** to inspect latency, packet loss and route changes. Before joining a
 
 | Policy | When to use it |
 | --- | --- |
-| Single send (default) | Good connections or limited data |
-| Smart | Occasional loss. Sends one to three copies based on probes and backs off during congestion |
-| High availability | Frequent drops. Uses two paths when possible or sends a delayed copy on one path |
-| Extreme | Experimental parity can recover one lost packet in a pair if the other packet and parity arrive. It cannot recover both |
-| Legacy dual path | Duplicates only across two verified paths |
+| Single send | One path; 1.2× on average |
+| Smart (default) | Starts at 2× per path and steps down after each stable five-minute interval; after an outage, steps up at least one tier (2× minimum, 3× maximum) and doubles the interval |
+| High availability | Uses up to three verified paths, at a selectable target of 1.5×–3× per path in 0.25× increments |
+| Dual path | Up to two verified paths, 1.2× per path |
 
 Copies and parity consume additional data. If a relay is congested, try another node. The connection may fall back to a relay if a direct route fails. Rejoin if the game has already disconnected.
 

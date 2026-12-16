@@ -3,7 +3,7 @@ using ManagedProof;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, ushort port, (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] links,bool bond,bool redundant,RoutingMode mode,Action<string> linkEvent,bool directEnabled = true, PacketPolicy? packets = null)
+internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, ushort port, (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] links,bool bond,bool redundant,RoutingMode mode,Action<string> linkEvent,bool directEnabled = true, PacketPolicy? packets = null, AdaptiveAvailability? guestAvailability = null)
 {
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -20,7 +20,41 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         var key=EasyTierPeerCatalog.Key(uri.AbsoluteUri);
         if (!CatalogTitles.TryGetValue(key,out var label)) return $"自定义中继 {lane+1}";
         var parts=label.Split('·',StringSplitOptions.TrimEntries);
-        return parts[0]+"中继"+(parts.Length>1?" · "+parts[1]:"");
+        return parts[0] switch
+        {
+            "此前随包的公共入口（附加备选）" => "EasyTier 公共中继",
+            "社区备选" => "社区中继" + (parts.Length > 1 ? " · " + parts[1] : ""),
+            _ => parts[0] + "中继" + (parts.Length > 1 ? " · " + parts[1] : ""),
+        };
+    }
+
+    // These names are public display labels only. The relay source need not be in
+    // the same city as its discovered endpoints, so never infer endpoint geography
+    // or append any endpoint authority here.
+    internal static string RelayDisplayTitle(RelayDiscovery.Endpoint endpoint, int lane)
+    {
+        string actual = RelayTitle(endpoint.Uri, lane);
+        if (endpoint.Source is null || CatalogTitles.ContainsKey(EasyTierPeerCatalog.Key(endpoint.Uri.AbsoluteUri)))
+            return actual;
+        var source = endpoint.Source;
+        var key = EasyTierPeerCatalog.Key(source.AbsoluteUri);
+        return CatalogTitles.TryGetValue(key,out var label)
+            ? $"发现中继 {lane+1} · 来源 {label.Split('·',StringSplitOptions.TrimEntries)[0]}"
+            : actual;
+    }
+
+    private string[]? _relayDisplayLabels;
+    private string[] RelayDisplayLabels => _relayDisplayLabels ??= BuildRelayDisplayLabels();
+
+    private string[] BuildRelayDisplayLabels()
+    {
+        string[] names = links.Select(link => RelayDisplayTitle(link.Endpoint,link.Lane)).ToArray();
+        var duplicateTitles = names.GroupBy(name => name,StringComparer.Ordinal)
+                                   .Where(group => group.Count() > 1).Select(group => group.Key)
+                                   .ToHashSet(StringComparer.Ordinal);
+        for (int i = 0; i < names.Length; ++i)
+            if (duplicateTitles.Contains(names[i])) names[i] += $" · 线路 {links[i].Lane+1}";
+        return names;
     }
 
     internal Uri Relay => links[0].Endpoint.Uri;
@@ -66,7 +100,8 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         {
             if(bond)
             {
-                Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,mode);
+                Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,mode,guestAvailability);
+                Bond.SetRelayLabels(RelayDisplayLabels);
                 var work=Bond.Run(redundant,_lifetime.Token,packets);
                 if(await Task.WhenAny(Bond.Ready,work)==work) {await work;return;}
                 _ready.TrySetResult();
@@ -91,9 +126,13 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         var active=physical.Where(x=>x.Peer.LinkReady && x.Peer.RelayId!=0).ToArray();
         string Title(Uri uri)
         {
-            var link=links.First(l=>l.Endpoint.Uri==uri);
-            var title=RelayTitle(link.Endpoint.Source ?? uri,link.Lane);
-            return link.Endpoint.Source is null ? title : $"{title} · {link.Lane+1}";
+            int index=Array.FindIndex(links, link => link.Endpoint.Uri == uri);
+            return index >= 0 ? RelayDisplayLabels[index] : "未知中继";
+        }
+        string LaneTitle(int lane)
+        {
+            int index=Array.FindIndex(links, link => link.Lane == lane);
+            return index >= 0 ? RelayDisplayLabels[index] : $"未知中继 {lane+1}";
         }
         var names=active.GroupBy(x=>x.Peer.RelayId).ToDictionary(g=>g.Key,g=>Title(g.First().Uri));
         var rows = new List<EasyTierHudPeer>
@@ -101,7 +140,8 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             new(peer.Id,endpoint.Hostname,endpoint.SteamId,0,endpoint.Token,Ip(peer.VirtualIp),true,false,0,0,null,
                 (ulong)physical.Sum(x=>(long)x.Peer.Rx),(ulong)physical.Sum(x=>(long)x.Peer.Tx),
                 (ulong)physical.Sum(x=>x.Peer.RxBytes),(ulong)physical.Sum(x=>x.Peer.TxBytes))
-            { ManagedDetail=Bond is null?null:$"双发 {Bond.RedundantPackets} · 去重 {Bond.DuplicatesBeforeEnet} · 本地队列丢弃 {Bond.Drops}" }
+            { ManagedDetail=Bond is null?null:$"额外副本 {Bond.RedundantPackets} · 去重 {Bond.DuplicatesBeforeEnet} · 本地队列丢弃 {Bond.Drops}",
+              PacketStrategy=Bond?.PacketStrategy(0) }
         };
         foreach(var (uri,link) in active.DistinctBy(x=>x.Peer.RelayId))
             rows.Add(new(link.RelayId,names[link.RelayId],0,0,null,null,false,true,link.RelayId,1,
@@ -116,7 +156,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             string? token=EasyTierHudIdentity.IsToken(display)?display:null;
             var lanes=Bond?.Observe(route.Ip)??[];
             bool directSelected=Bond?.DirectSelected(route.Ip)==true;
-            string? details=lanes.Length==0?null:string.Join("；",lanes.Select((l,index)=>
+            string? details=lanes.Length==0?null:string.Join("；",lanes.Select(l=>
             {
                 var seen = paths.FirstOrDefault(p => p.RelayId == l.Id).Route;
                 string state = !l.Ready ? "未验证" : (l.Selected ? "选用 " : "就绪 ") + l.Quality.Describe();
@@ -124,7 +164,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
                 string traffic = seen is null ? "" : $" · 通告 {Math.Max(0,now-seen.AdvertisedAt)/1000}s 前 · 收 {seen.Rx} 包/{seen.RxBytes} B · 发 {seen.Tx} 包/{seen.TxBytes} B"
                     +(seen.PacketAt>0?$" · 最近收包 {Math.Max(0,now-seen.PacketAt)/1000}s 前":"");
 
-                return $"中继 {index+1} " + (names.TryGetValue(l.Id,out var n) ? n+" " : "") + state + traffic;
+                return LaneTitle(l.Lane) + " · " + state + traffic;
             }));
             int verified=lanes.Count(x=>x.Ready)+(Bond?.IsDirectReady(route.Ip)==true?1:0);
             if(Bond is not null) details=$"可用线路 {verified} · "+details;
@@ -136,7 +176,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
                 directRtt>=0?directRtt:null,
                 (ulong)paths.Sum(x=>x.Route.Rx),(ulong)paths.Sum(x=>x.Route.Tx),
                 (ulong)paths.Sum(x=>x.Route.RxBytes),(ulong)paths.Sum(x=>x.Route.TxBytes))
-                {ManagedFirstHop=!directSelected,ManagedDetail=details,Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directSelected?Bond?.DirectFamily(route.Ip):null});
+                {ManagedFirstHop=!directSelected,ManagedDetail=details,PacketStrategy=Bond?.PacketStrategy(route.Ip),Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directSelected?Bond?.DirectFamily(route.Ip):null});
         }
         // Local identity wins a collision, followed by the verified relay.
         return new(rows.DistinctBy(row => row.Id).ToArray());

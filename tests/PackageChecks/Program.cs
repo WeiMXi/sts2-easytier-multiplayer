@@ -84,7 +84,7 @@ using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
     if (start != 128 || directory < start || directory >= pack.BaseStream.Length)
         throw new InvalidDataException("Unexpected PCK layout");
     pack.BaseStream.Position = directory;
-    var assets = new HashSet<string> { "easytier-app-icon.png", "easytier-spire-art.webp" };
+    var assets = new HashSet<string> { "easytier-app-icon.png", "easytier-spire-art.webp", "network-awards.png" };
     if (pack.ReadUInt32() != assets.Count) throw new InvalidDataException("Unexpected asset count");
     long next = start;
     while (assets.Count > 0)
@@ -96,6 +96,12 @@ using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
         if (!assets.Remove(file) || path != (workshop ? "" : "assets/") + id + "/" + file)
             throw new InvalidDataException(path);
         byte[] data = File.ReadAllBytes(source + "assets/" + id + "/" + file);
+        if (file == "network-awards.png" && (data.Length < 24 ||
+            !data.AsSpan(0,8).SequenceEqual(new byte[] {137,80,78,71,13,10,26,10}) ||
+            !data.AsSpan(12,4).SequenceEqual("IHDR"u8) ||
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(16,4)) != 432 ||
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(20,4)) != 144))
+            throw new InvalidDataException("Expected 6×2 grid of 72 px award icons");
         if (pack.ReadInt64() != next - start || pack.ReadInt64() != data.Length ||
             !pack.ReadBytes(16).SequenceEqual(MD5.HashData(data)) || pack.ReadUInt32() != 0)
             throw new InvalidDataException("Unexpected PCK entry " + path);
@@ -111,7 +117,7 @@ using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
         throw new InvalidDataException("Extra PCK data");
 }
 Console.WriteLine("PASS channel, staged assembly, PCK paths, hashes and exact asset bytes");
-string suffix = workshop ? "workshop-rc1" : "managed";
+string suffix = workshop ? "workshop" : "managed";
 string output = Path.Combine(folder, "..", $"sts2-lan-connect-v{version}-{suffix}.zip");
 string temp = output + "." + Guid.NewGuid() + ".tmp";
 var contents = expected.Select(Mod).ToDictionary(p => (workshop ? "content/" : id + "/") + Path.GetFileName(p));

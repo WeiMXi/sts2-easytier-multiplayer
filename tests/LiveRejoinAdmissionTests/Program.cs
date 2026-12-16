@@ -1,0 +1,97 @@
+using Sts2LanConnect.Scripts;
+
+int passed = 0;
+void Check(bool value, string name)
+{
+    if (!value) throw new Exception("FAIL " + name);
+    Console.WriteLine("PASS " + name);
+    passed++;
+}
+
+const ulong alice = 76561197960265755, bob = 76561197960265766, oldSeat = 492, otherSeat = 493;
+var run = new LiveRejoinAdmission();
+var otherRun = new LiveRejoinAdmission();
+Check(!run.TryIssue(0, oldSeat, 0, out _), "missing authenticated account rejected");
+Check(!run.TryIssue(alice, 1, 0, out _), "host seat rejected");
+Check(!run.TryConsume(oldSeat, null, 0, out _), "room admission without proof rejected");
+Check(run.TryIssue(alice, oldSeat, 100, out var ticket) && LiveRejoinAdmission.IsToken(ticket), "host can issue typed short-lived proof");
+Check(run.TryIssue(alice, oldSeat, 110, out var repeated) && repeated == ticket, "same owner request is idempotent without extending expiry");
+Check(!run.TryIssue(bob, oldSeat, 120, out _), "second account cannot replace original seat grant");
+Check(!run.TryIssue(alice, otherSeat, 120, out _), "account cannot hold two seats");
+Check(!run.TryConsume(otherSeat, ticket, 125, out _), "wrong connection seat cannot consume proof");
+Check(!otherRun.TryConsume(oldSeat, ticket, 125, out _), "grant rejected by independent room/run authority");
+Check(!run.TryConsume(oldSeat, ticket + " ", 126, out _) && !run.TryConsume(oldSeat, ticket.Replace('=', '?'), 127, out _), "malformed admission text rejected");
+Check(!run.TryConsume(oldSeat, "a" + (ticket[0]=='a' ? "b" : "a") + ticket[2..], 130, out _), "tampered proof rejected");
+Check(run.TryConsume(oldSeat, ticket, 150, out var account) && account == alice, "only exact seat gets true Valve identity");
+Check(!run.TryConsume(oldSeat, ticket, 151, out _), "replay rejected");
+Check(run.TryIssue(alice, oldSeat, 200, out var next) && next != ticket, "later rejoin has new proof");
+Check(run.TryIssue(alice, oldSeat, 200+LiveRejoinAdmission.LifetimeMs-1, out repeated) && next == repeated, "grant can be resent right before original expiry");
+Check(!run.TryConsume(oldSeat, next, 200+LiveRejoinAdmission.LifetimeMs, out _), "expiration boundary remains fixed");
+Check(run.TryIssue(alice, oldSeat, 50_000, out var stale) && stale != next, "expired seat grant is replaceable");
+run.Clear();
+Check(!run.TryConsume(oldSeat, stale, 50_001, out _), "detaching run revokes outstanding grant");
+for (ulong i = 0; i < 15; i++)
+    if (!run.TryIssue(alice+i, 90+i, 55_000, out _)) throw new Exception("Capacity too small.");
+Check(!run.TryIssue(alice+15, 105, 55_000, out _), "maximum fifteen guest grants");
+Check(run.TryIssue(alice, 90, 90_000, out var race), "expiry releases bounds");
+int wins = 0;
+Parallel.For(0, 64, _ => { if (run.TryConsume(90, race, 90_001, out ulong actual) && actual == alice) Interlocked.Increment(ref wins); });
+Check(wins == 1, "exactly one simultaneous consume");
+
+var proven = new LiveRejoinVerifiedSeats();
+Check(!proven.TryResolve(alice, null, out _), "no proof means no authorized seat; no trust in claimed ID");
+Check(proven.TryResolve(alice, oldSeat, out ulong mapped) && mapped == oldSeat, "host-confirmed stored binding accepted");
+proven.Observe(alice, oldSeat);
+Check(proven.TryResolve(alice, null, out mapped) && mapped == oldSeat, "verified Steam account can claim original seat on a new device");
+Check(proven.TryResolve(alice, oldSeat, out mapped) && mapped == oldSeat, "consistent evidence accepted");
+Check(!proven.TryResolve(alice, otherSeat, out _), "same account with conflicting live and stored seats denied");
+Check(!proven.TryResolve(bob, oldSeat, out _), "stored claimant denied when Valve proved a different occupant");
+proven.Observe(bob, oldSeat);
+Check(!proven.TryResolve(alice, oldSeat, out _) && !proven.TryResolve(bob, oldSeat, out _), "two proven accounts on one seat deny both");
+proven.Clear();
+Check(!proven.TryResolve(alice, null, out _), "verified evidence does not leave current run");
+proven.Observe(alice, oldSeat);
+proven.Observe(alice, otherSeat);
+Check(!proven.TryResolve(alice, otherSeat, out _), "one account with two live seats cannot retake either");
+proven.Clear();
+proven.Observe(alice, oldSeat);
+proven.Observe(bob, otherSeat);
+proven.KeepOnlySeats(new HashSet<ulong>{ oldSeat });
+Check(proven.TryResolve(alice, null, out _) && !proven.TryResolve(bob, null, out _), "pre-run identities are filtered against the actual roster");
+
+const string roomName = "spirea7d", roomSecret = "d45e3a521420756a1c6e7a7d5e3b8c99", relay = "tcp:a";
+string marker = LiveRejoinAdmission.RoomMarker(roomName, roomSecret, relay);
+Check(marker.Length == 32 && marker != roomSecret && !marker.Contains(roomName, StringComparison.Ordinal), "Steam presence contains only a 128-bit room index, not the code");
+Check(marker == LiveRejoinAdmission.RoomMarker(roomName, roomSecret, relay), "known room lookups deterministic");
+Check(marker != LiveRejoinAdmission.RoomMarker(roomName+"x", roomSecret, relay) &&
+      marker != LiveRejoinAdmission.RoomMarker(roomName, roomSecret+"x", relay) &&
+      marker != LiveRejoinAdmission.RoomMarker(roomName, roomSecret, relay+"x"), "marker bound to exact room name, secret and relay");
+// A caller can sample time before another thread issues a newer grant.
+var reordered = new LiveRejoinAdmission();
+Check(reordered.TryIssue(alice,oldSeat,200,out var newer) &&
+    reordered.TryIssue(bob,otherSeat,199,out _) &&
+    !reordered.TryIssue(alice,oldSeat,198,out _) &&
+    !reordered.TryConsume(oldSeat,newer,199,out _) &&
+    reordered.TryConsume(oldSeat,newer,201,out var owner251) && owner251==alice,
+    "late callbacks cannot erase or consume a newer seat grant");
+for(int cycle=0;cycle<100;cycle++)
+{
+    var grants = new LiveRejoinAdmission();
+    var proofs = new string[15];
+    Parallel.For(0,15,i=>{
+        if(!grants.TryIssue(alice+(ulong)i,oldSeat+(ulong)i,1000,out proofs[i]))
+            throw new Exception("Full room grant failed");
+    });
+    var seatWins = new int[15];
+    Parallel.For(0,60,j=>{
+        int i=j%15;
+        if(grants.TryConsume(oldSeat+(ulong)i,proofs[i],1001,out var id))
+        {
+            if(id!=alice+(ulong)i) throw new Exception("Wrong owner");
+            Interlocked.Increment(ref seatWins[i]);
+        }
+    });
+    if(seatWins.Any(x=>x!=1)) throw new Exception($"Grant contention failed in cycle {cycle}");
+}
+Check(true,"100 full-room rejoin cycles, exactly one winner per seat");
+Console.WriteLine($"{passed}/{passed} checks.");

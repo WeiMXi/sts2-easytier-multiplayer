@@ -94,6 +94,16 @@ internal static class LanQuickReload
             dialog.QueueFree();
             TaskHelper.RunSafely(ReloadAsync(menu, host));
         };
+        if (InPlaceReloadSession.CanTry(host))
+        {
+            var retained = dialog.AddButton("原地读档（实验）", true, "in-place");
+            retained.TooltipText = "不退房，保留原联机连接。需要原队伍全员在线。";
+            retained.Pressed += () =>
+            {
+                dialog.QueueFree();
+                TaskHelper.RunSafely(ReloadWithoutLeavingAsync(menu,host));
+            };
+        }
         dialog.Canceled += dialog.QueueFree;
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(dialog);
@@ -104,6 +114,33 @@ internal static class LanQuickReload
     internal static bool IsCurrentCheckpoint(SerializableRun save, long start, string seed, IEnumerable<ulong> playerIds) =>
         save.StartTime == start && save.SerializableRng?.Seed == seed
         && save.Players.Select(player => player.NetId).Order().SequenceEqual(playerIds.Order());
+
+    internal static bool HasSameActiveCheckpoint(SerializableRun save,RunManager manager,RunState run)
+        => StartTime?.GetValue(manager) is long start &&
+            IsCurrentCheckpoint(save,start,run.Rng.StringSeed,run.Players.Select(p=>p.NetId));
+
+    private static async Task ReloadWithoutLeavingAsync(NPauseMenu menu,NetHostGameService host)
+    {
+        if (_busy || !GodotObject.IsInstanceValid(menu) || !menu.IsVisibleInTree()
+            || !ReferenceEquals(host,ActiveHost()))return;
+        _busy=true;
+        try
+        {
+            if (RunManager.Instance.IsChangingRooms ||
+                SaveManager.Instance.CurrentRunSaveTask is { IsCompletedSuccessfully:false })
+            { LanConnectPopupUtil.ShowInfo("当前正在切换房间或保存，请稍后再试。"); return; }
+            var saved=SaveManager.Instance.LoadAndCanonicalizeMultiplayerRunSave(host.NetId);
+            if (!saved.Success || saved.SaveData is not { } checkpoint)
+            { LanConnectPopupUtil.ShowInfo("找不到本局有效存档，当前联机没有退出。"); return; }
+            await InPlaceReloadSession.Start(host,checkpoint);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("SpireLink could not start in-place Quick SL: "+ex.GetType().Name);
+            LanConnectPopupUtil.ShowInfo("无法开始原地读档。可以继续本局，或使用普通快速 SL。");
+        }
+        finally { _busy=false; }
+    }
 
     private static async Task ReloadAsync(NPauseMenu menu, NetHostGameService host)
     {

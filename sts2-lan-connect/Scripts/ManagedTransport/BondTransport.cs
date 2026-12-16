@@ -9,12 +9,93 @@ namespace ManagedProof;
 // Standard EasyTier foreign networks, one game UDP socket. On-wire
 // sequence and path-health payloads are room-private (protected by EasyTier).
 internal sealed class BondTransport(bool host,int port,string name,string secret,string token,
-    (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] endpoints, Func<int> allowed,Action<string> report,RoutingMode mode)
+    (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] endpoints, Func<int> allowed,Action<string> report,RoutingMode mode,AdaptiveAvailability? guestAvailability = null)
 {
     private const ushort Game=LoopbackTransport.GamePort, ProbePort=33772, GuestPort=44001;
     private const uint HostIp=LoopbackTransport.HostIp;
     private const int Header=12, FreshMs=1800;
+    private string[] relayLabels = [];
+    internal void SetRelayLabels(string[] labels)
+    {
+        relayLabels = (string[])labels.Clone();
+        _guestChoice.History.SetRelayLabels(relayLabels);
+    }
+
+    private sealed record StrategyReport(RoutingMode Mode, PacketPolicy Policy, int Tier, uint Seconds, bool Waiting, long At);
+
+    private static string RouteLabel(RoutingMode value) => value switch
+    {
+        RoutingMode.PreferDirect => "优先直连",
+        RoutingMode.LowLatency => "优先低延迟",
+        RoutingMode.Stable => "优先稳定",
+        _ => "自动选路",
+    };
+
+    private static string DescribeTier(int tier) => tier switch
+    {
+        4 => "节省流量 · 单路 1.2 倍",
+        5 => "主备双发 · 每路 1.2 倍",
+        _ => $"高可用 · 每路 {(tier / 4.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} 倍",
+    };
+
+    private static string PolicyLabel(PacketPolicy policy, int tier, long seconds, bool waiting)
+    {
+        if (policy == PacketPolicy.Smart)
+        {
+            string timing = waiting ? " · 等待恢复" : seconds < 0 ? "" :
+                seconds >= 3600 ? $" · 约 {(seconds + 3599) / 3600} 小时后降档" :
+                seconds >= 60 ? $" · {(seconds + 59) / 60} 分钟内降档" : $" · {seconds} 秒后降档";
+            return "智能加速 → " + DescribeTier(tier) + timing;
+        }
+        int fixedTier = AdaptiveAvailability.FixedQuarters(policy);
+        return fixedTier > 0 ? DescribeTier(fixedTier) : policy switch
+        {
+            PacketPolicy.Economy120 => DescribeTier(4),
+            PacketPolicy.Dual120 => DescribeTier(5),
+            PacketPolicy.DualPath => "旧版主备双发",
+            PacketPolicy.Extreme => "旧版双发纠错",
+            _ => "单发",
+        };
+    }
+
+    private static long SecondsLeft(long ms) => ms < 0 ? -1 : ms / 1000 + (ms % 1000 == 0 ? 0 : 1);
+
+    internal string PacketStrategy(uint target)
+    {
+        string route = RouteLabel(mode);
+        if (host && target == 0) return route + " · 发包按成员设置";
+        Guest? guest = null;
+        if (host && !guests.TryGetValue(target, out guest)) return "";
+        if (!host && target != 0 && target != HostIp) return "";
+        long now = Environment.TickCount64;
+        var state = (guest?.Pacing ?? localPacing).Availability.Snapshot(now);
+        string own = route + " · " + PolicyLabel(guest?.Policy ?? localPolicy, state.Tier, SecondsLeft(state.RemainingMs), state.Waiting);
+        if (!host) return own;
+        if (guest!.ReportedStrategy is not { } remote || now - remote.At > 12_000) return "房主发往成员 · " + own;
+        long seconds = remote.Seconds == uint.MaxValue ? -1 : Math.Max(0, remote.Seconds - (now-remote.At)/1000);
+        return "成员发送 · " + RouteLabel(remote.Mode) + " · " + PolicyLabel(remote.Policy,remote.Tier,seconds,remote.Waiting)
+            + "\n房主发往成员 · " + own;
+    }
+
+    private byte[] StrategyFrame(long now)
+    {
+        var s = localPacing.Availability.Snapshot(now);
+        byte[] body = [10,(byte)mode,(byte)localPolicy,(byte)s.Tier,(byte)(s.Waiting ? 1 : 0),0,0,0,0];
+        long seconds = SecondsLeft(s.RemainingMs);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(5), seconds < 0 ? uint.MaxValue : (uint)Math.Min(seconds, uint.MaxValue-1L));
+        return body;
+    }
+
+    private static StrategyReport? DecodeStrategy(byte[] data,long now)
+    {
+        if (data.Length != 9 || data[0] != 10 || data[3] is < 4 or > 12 || data[4] > 1 ||
+            !Enum.IsDefined((RoutingMode)data[1]) || !Enum.IsDefined((PacketPolicy)data[2])) return null;
+        return new((RoutingMode)data[1],(PacketPolicy)data[2],data[3],
+            BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(5)),data[4] != 0,now);
+    }
     private long seq, redundant, duplicates;
+    private int peakAvailabilityLanes;
+    internal int PeakAvailabilityLanes => Volatile.Read(ref peakAvailabilityLanes);
     private readonly TaskCompletionSource ready=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentDictionary<uint,Guest> guests=new();
     private Path[] paths=[];
@@ -25,6 +106,48 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     internal long DuplicatesBeforeEnet=>Interlocked.Read(ref duplicates);
     internal int ReadyPaths=>paths.Count(p=>p.Peer.LinkReady && (host ?
         guests.Values.Any(g=>g.Valid(p.Index)) : p.Valid));
+    internal sealed record SteamBinding(uint Target, object Endpoint, SteamBackupPipe Pipe);
+    private readonly ConcurrentDictionary<uint, SteamBinding> steamBackup = new();
+    private object? SteamEndpoint(uint target) => host
+        ? guests.GetValueOrDefault(target)
+        : target == HostIp && _directGuestSocket is not null ? this : null;
+    internal SteamBinding? AddSteamBackup(uint target, SteamBackupPipe pipe)
+    {
+        if (_directStop.IsCancellationRequested || SteamEndpoint(target) is not { } endpoint) return null;
+        var binding = new SteamBinding(target,endpoint,pipe);
+        return steamBackup.TryAdd(target,binding) ? binding : null;
+    }
+
+    internal bool SteamBindingCurrent(SteamBinding binding) =>
+        !_directStop.IsCancellationRequested && ReferenceEquals(steamBackup.GetValueOrDefault(binding.Target),binding) &&
+        ReferenceEquals(SteamEndpoint(binding.Target),binding.Endpoint);
+
+    internal void RemoveSteamBackup(SteamBinding binding)
+    {
+        binding.Pipe.Close();
+        steamBackup.TryRemove(new KeyValuePair<uint,SteamBinding>(binding.Target,binding));
+    }
+
+    private bool SteamReady(uint target) => steamBackup.TryGetValue(target,out var lane) &&
+        SteamBindingCurrent(lane) && lane.Pipe.Ready(Environment.TickCount64);
+
+    internal bool ReceiveSteamBackup(SteamBinding lane,byte[] frame)
+    {
+        if (!SteamBindingCurrent(lane) || !lane.Pipe.Ready(Environment.TickCount64)) return false;
+        int local=host?0:allowed();
+        if (!host && (local is <=0 or >65535 || _directGuestSocket is null)) return false;
+        var peer=lane.Endpoint as Guest;
+        // Deliver() uses exactly the same receive window as all existing overlay paths.
+        _=ObserveSteamDelivery(lane,frame,peer,peer?.Socket ?? _directGuestSocket!,local);
+        return true;
+    }
+
+    private async Task ObserveSteamDelivery(SteamBinding lane,byte[] frame,Guest? peer,UdpClient socket,int local)
+    {
+        try { if (SteamBindingCurrent(lane)) await Deliver(frame,peer,socket,local,_directStop); }
+        catch (Exception e) when (e is SocketException or ObjectDisposedException or OperationCanceledException) { }
+    }
+
     private readonly ConcurrentDictionary<uint,ManagedDirectLane> _direct = new();
     private readonly object _directGate=new();
     private UdpClient? _directGuestSocket;
@@ -142,6 +265,23 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             ? _guestChoice.History.Read(Environment.TickCount64) : null;
     }
 
+    internal Dictionary<string,uint> AwardTargets(IEnumerable<string> rosterTokens)
+    {
+        var wanted = rosterTokens.ToHashSet(StringComparer.Ordinal);
+        var found = new Dictionary<string,uint>(StringComparer.Ordinal);
+        if (!host || wanted.Count == 0) return found;
+        foreach (var lane in paths)
+            foreach (var route in lane.Peer.Routes)
+                if (route.Name is { } token && wanted.Contains(token) && guests.ContainsKey(route.Ip))
+                    // An ambiguous/malicious claim never inherits someone else's numbers.
+                    found[token] = found.TryGetValue(token,out uint prior) && prior != route.Ip
+                        ? 0 : route.Ip;
+        return found;
+    }
+
+    internal (object Identity,long Bytes,long Switches,int? Hops,long Interruptions)? TryAwardCounters(uint target)
+        => host && guests.TryGetValue(target,out var guest) ? guest.Choice.History.AwardCounters() : null;
+
     internal IEnumerable<RouteHistory.Snapshot> Histories() => host
         ? guests.Values.Select(g => g.Choice.History.Read(Environment.TickCount64))
         : [_guestChoice.History.Read(Environment.TickCount64)];
@@ -185,15 +325,23 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     private void RefreshChoice(uint target, Guest? guest)
     {
         Span<PathQuality?> candidates = stackalloc PathQuality?[paths.Length + 1];
-        Select(target, guest, candidates);
+        int selected = Select(target, guest, candidates);
         var pacing=guest?.Pacing ?? localPacing;
         long now=Environment.TickCount64;
+        if ((guest?.Policy ?? localPolicy) == PacketPolicy.Smart)
+            pacing.Availability.Observe(selected >= 0 || SteamReady(target), now);
         if(!pacing.FeedbackDue(now)) return;
         // Advisory only. Never feed feedback through ENet or the direct game-frame channel.
         candidates[^1]=null;
-        int index=PathSelection.TakeBest(candidates,mode);
-        if(index<0 || Busy(index,target) || !limiter.Reserve(pacing.Budget,1,true,now)) return;
-        Enqueue(index,target,host?ProbePort:GuestPort,host?GuestPort:ProbePort,[8],guest,now+100);
+        int index;
+        do
+        {
+            index = PathSelection.TakeBest(candidates, mode);
+            if (index < 0) return;
+        } while (Busy(index, target));
+        if (!limiter.Reserve(pacing.Budget, 1, true, now) || !pacing.BeginFeedback(now)) return;
+        if (!Enqueue(index,target,host?ProbePort:GuestPort,host?GuestPort:ProbePort,[8],guest,now+100,pacing))
+            pacing.FinishFeedback(false, now);
     }
 
     internal bool DirectSelected(uint target) => IsDirectReady(target) &&
@@ -234,8 +382,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         internal readonly int Index=index, Lane=lane;
         internal readonly RelayDiscovery.Endpoint Endpoint=ep;
         internal readonly Peer Peer=peer;
-        internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes,uint Owner,long? Expiry)> Queue=
-            Channel.CreateBounded<(uint,ushort,ushort,byte[],uint,long?)>(new BoundedChannelOptions(64)
+        internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes,uint Owner,long? Expiry,PacketPacing? Feedback)> Queue=
+            Channel.CreateBounded<(uint,ushort,ushort,byte[],uint,long?,PacketPacing?)>(new BoundedChannelOptions(64)
                { SingleReader=true, FullMode=BoundedChannelFullMode.Wait });
         internal long Echo, Drops;
         internal readonly ProbeWindow<long> Probes = new(FreshMs, static (a, b) => a == b);
@@ -247,7 +395,12 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         internal readonly uint Owner = owner;
         internal Task Pump = Task.CompletedTask;
         internal readonly UdpClient Socket=socket;
-        internal readonly PacketPolicy Policy=policy;
+        private int advertisedPolicy = (int)policy;
+        internal PacketPolicy Policy => (PacketPolicy)Volatile.Read(ref advertisedPolicy);
+        internal void SetFixedPolicy(PacketPolicy next) => Volatile.Write(ref advertisedPolicy, (int)next);
+        private StrategyReport? reportedStrategy;
+        internal StrategyReport? ReportedStrategy => Volatile.Read(ref reportedStrategy);
+        internal void NoteStrategy(StrategyReport report) => Volatile.Write(ref reportedStrategy, report);
         // Each path has a single relay reader. Only allocate windows for common paths.
         internal readonly ProbeWindow<long>?[] Probes = new ProbeWindow<long>?[pathCount];
         internal readonly long[] Confirm=Unconfirmed(pathCount);
@@ -363,6 +516,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         finally
         {
             await life.CancelAsync();
+            foreach(var steamLane in steamBackup.Values) RemoveSteamBackup(steamLane);
             foreach(uint target in _direct.Keys) await StopManagedDirect(target);
 #if STS2_DIRECT_LAB
             DirectLaneLab? lane;
@@ -378,6 +532,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private bool OtherRelayAvailable(Path failed)
     {
+        if (host ? steamBackup.Keys.Any(SteamReady) : SteamReady(HostIp)) return true;
         foreach (var path in paths)
         {
             if (path == failed || !path.Peer.LinkReady) continue;
@@ -407,7 +562,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private async Task Watch(Peer.PeerIdentity identity, CancellationToken ct)
     {
-        long nextSweep = 0;
+        long nextSweep = 0, nextStrategy = 0;
         int tick = 0;
         while(!ct.IsCancellationRequested)
         {
@@ -424,14 +579,28 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 {
                     if (!ShouldProbe(paths.Length, p.Index, tick, p.Valid, primary, backup, reserve)) continue;
                     byte[] probe=new byte[17];
-                    probe[0]=(byte)localPolicy;
+                    int fixedQuarters = AdaptiveAvailability.FixedQuarters(localPolicy);
+                    probe[0]=(byte)(fixedQuarters > 0 ? PacketPolicy.Stable : localPolicy switch
+                    {
+                        PacketPolicy.Dual120 => PacketPolicy.DualPath,
+                        PacketPolicy.Economy120 => PacketPolicy.Single,
+                        _ => localPolicy,
+                    });
+                    byte feature = localPolicy switch
+                    {
+                        PacketPolicy.Dual120 => 13,
+                        PacketPolicy.Economy120 => 14,
+                        _ => localPolicy == PacketPolicy.Stable ? (byte)0 : (byte)fixedQuarters,
+                    };
+                    if (p.Valid && feature != 0 && !Busy(p.Index,HostIp))
+                        p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,[9,feature],0,null,null));
                     long challenge=Wire.Random64Signed();
                     // Initial route discovery is not a loss sample. The host may still
                     // be waiting for the guest advertisement on this particular relay.
                     p.Probes.Issue(challenge, Environment.TickCount64, Interlocked.Read(ref p.LastConfirm) >= 0);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(1),challenge);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(9),Interlocked.Read(ref p.Echo));
-                    p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe,0,null));
+                    p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe,0,null,null));
                     if(p.Valid) ready.TrySetResult();
                 }
             }
@@ -441,7 +610,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 if (now >= nextSweep)
                 {
                     lock (_directGate)
-                        identity.Sweep(now, address => _direct.ContainsKey(address), Retire);
+                        identity.Sweep(now, address => _direct.ContainsKey(address) || SteamReady(address), Retire);
                     nextSweep = now + 5000;
                 }
                 foreach (var pair in guests)
@@ -457,6 +626,13 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             }
             else
             {
+                long now = Environment.TickCount64;
+                if (now >= nextStrategy)
+                {
+                    int route = paths.FirstOrDefault(p => Viable(p,HostIp,null) && !Busy(p.Index,HostIp))?.Index ?? -1;
+                    if (route >= 0 && Enqueue(route,HostIp,GuestPort,ProbePort,StrategyFrame(now),null,now+500))
+                        nextStrategy = now + 4_000;
+                }
                 if (localPolicy is PacketPolicy.Extreme or PacketPolicy.Smart)
                 {
                     hostSeen.Expire(Environment.TickCount64);
@@ -472,12 +648,20 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         await foreach(var datagram in p.Queue.Reader.ReadAllAsync(ct))
         {
-            if (datagram.Expiry is long until && Environment.TickCount64 > until)
+            bool sent = false;
+            try
             {
-                Interlocked.Increment(ref expired);
-                continue;
+                if (datagram.Expiry is long until && Environment.TickCount64 > until)
+                {
+                    Interlocked.Increment(ref expired);
+                    continue;
+                }
+                sent = await p.Peer.SendUdp(datagram.Destination,datagram.From,datagram.To,datagram.Bytes,ct,datagram.Owner);
             }
-            bool sent = await p.Peer.SendUdp(datagram.Destination,datagram.From,datagram.To,datagram.Bytes,ct,datagram.Owner);
+            finally
+            {
+                datagram.Feedback?.FinishFeedback(sent, Environment.TickCount64);
+            }
             if (datagram.Expiry.HasValue && sent)
             {
                 Interlocked.Increment(ref relayExtras);
@@ -485,14 +669,14 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             }
         }
     }
-    private bool Enqueue(int index, uint dest, ushort from, ushort to, byte[] frame, Guest? guest, long? expiry=null)
+    private bool Enqueue(int index, uint dest, ushort from, ushort to, byte[] frame, Guest? guest, long? expiry=null, PacketPacing? feedback=null)
     {
         if (index < 0) return false;
         if (index == paths.Length)
             return _direct.TryGetValue(dest, out var lane) && lane.TrySend(frame);
         var path = paths[index];
         if (!Viable(path, dest, guest)) return false;
-        if (path.Queue.Writer.TryWrite((dest, from, to, frame, guest?.Owner ?? 0,expiry))) return true;
+        if (path.Queue.Writer.TryWrite((dest, from, to, frame, guest?.Owner ?? 0,expiry,feedback))) return true;
         Interlocked.Increment(ref path.Drops);
         return false;
     }
@@ -500,7 +684,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     private void Send(uint dest,ushort from,ushort to,byte[] bytes,Guest? g)
     {
         if(bytes.Length>1400 || paths.Length==0) return;
-        var frame=Frame(bytes,(ulong)(g is null?Interlocked.Increment(ref seq):Interlocked.Increment(ref g.TxSequence)));
+        ulong number = (ulong)(g is null?Interlocked.Increment(ref seq):Interlocked.Increment(ref g.TxSequence));
+        var frame=Frame(bytes,number);
 #if STS2_DIRECT_LAB
         if(dest==_labRemote && Volatile.Read(ref _lab) is {} labLane)
         {
@@ -511,14 +696,30 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         var choice = g?.Choice ?? _guestChoice;
         var (primary, backup, reserve) = choice.Plan;
         var policy = g?.Policy ?? localPolicy;
+        bool steam = steamBackup.TryGetValue(dest,out var steamLane) && SteamBindingCurrent(steamLane) &&
+            steamLane.Pipe.Offer(frame,Environment.TickCount64);
         int used = FirstAvailable(dest, from, to, frame, g, primary, backup);
-        if (used < 0) return;
+        if (used < 0 && !steam) return;
         choice.History.Sent(bytes.Length);
-        if (policy == PacketPolicy.Single) return;
+        if (used < 0 || policy == PacketPolicy.Single) return;
         var pacing = g?.Pacing ?? localPacing;
         long now = Environment.TickCount64;
         var quality = used < paths.Length ? Quality(paths[used],g,now) :
             _direct.TryGetValue(dest,out var direct) ? direct.Quality(now) : default;
+        int tier = policy == PacketPolicy.Smart ? pacing.Availability.Tier : policy switch
+        {
+            PacketPolicy.Economy120 => 4,
+            PacketPolicy.Dual120 => 5,
+            _ => AdaptiveAvailability.FixedQuarters(policy),
+        };
+        if (tier > 0)
+        {
+            bool busy = Busy(used,dest);
+            pacing.Budget.Update(policy,quality,now,busy);
+            if (!busy)
+                SendAvailability(dest, from, to, frame, g, used, backup, reserve, tier, number, now, policy == PacketPolicy.Smart ? pacing : null, quality);
+            return;
+        }
         int copies = pacing.Copies(policy,quality,now,Busy(used,dest));
         if (copies < 2) return;
         // A second proof may arrive between watchdog updates. Refresh on demand
@@ -556,6 +757,47 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if (copies >= 3 && !late.Writer.TryWrite(third>=0 ? item with { Lane=third } : item)) Interlocked.Increment(ref suppressed);
     }
 
+    private void SendAvailability(uint dest, ushort from, ushort to, byte[] frame, Guest? guest,
+        int used, int backup, int reserve, int tier, ulong number, long now, PacketPacing? smart, PathQuality quality)
+    {
+        Span<int> lanes = stackalloc int[3];
+        lanes[0] = used;
+        int count = 1;
+        bool Usable(int lane) => lane >= 0 && lane != used &&
+            (lane == paths.Length ? IsDirectReady(dest) : Viable(paths[lane], dest, guest)) &&
+            !Busy(lane,dest);
+        int laneLimit = tier >= 6 ? 3 : tier == 5 ? 2 : 1;
+        if (count < laneLimit && Usable(backup)) lanes[count++] = backup;
+        if (count < laneLimit && reserve != backup && Usable(reserve)) lanes[count++] = reserve;
+        if (count < laneLimit)
+        {
+            for (int i=0; i<=paths.Length && count<laneLimit; i++)
+                if (Usable(i) && !lanes[..count].Contains(i)) lanes[count++] = i;
+        }
+        // Give each additional lane its first copy before spending capacity
+        // on repeats. Reuse existing expiry checks and queues.
+        int admitted = 1;
+        for (int i=1; i<count; i++)
+            if (Extra(new Repeat(now,dest,from,to,frame,guest,lanes[i]),lanes[i])) admitted++;
+        int peak;
+        do { peak = PeakAvailabilityLanes; }
+        while (admitted > peak && Interlocked.CompareExchange(ref peakAvailabilityLanes,admitted,peak) != peak);
+        for (int i=0; i<count; i++)
+        {
+            int copies = tier >= 6 ? AdaptiveAvailability.TargetCopies(tier,number,i)
+                : AdaptiveAvailability.LightCopies(number,i);
+            var repeat = new Repeat(now,dest,from,to,frame,guest,lanes[i]);
+            if (copies >= 2)
+            {
+                var extra = i == 0 && smart != null
+                    ? repeat with { Frame = smart.SmartRepeat(frame, quality, now, used == paths.Length) }
+                    : repeat;
+                if (!early.Writer.TryWrite(extra)) Interlocked.Increment(ref suppressed);
+            }
+            if (copies >= 3 && !late.Writer.TryWrite(repeat)) Interlocked.Increment(ref suppressed);
+        }
+    }
+
     private int FirstAvailable(uint dest, ushort from, ushort to, byte[] frame, Guest? g, int primary, int backup)
     {
         if (Enqueue(primary,dest,from,to,frame,g)) return primary;
@@ -577,8 +819,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     private readonly Channel<Repeat> early = RepeatQueue();
 
     private readonly Channel<Repeat> late = RepeatQueue();
-    private readonly PacketPacing localPacing = new();
-    private readonly ExtraLimiter limiter = new();
+    private readonly PacketPacing localPacing = new(guestAvailability);
+    private readonly ExtraLimiter limiter = new(applyAggregate: !host);
     private long relayExtras, relayCost, expired, limited;
     internal long RelayExtras => Interlocked.Read(ref relayExtras);
     internal long RelayCost => Interlocked.Read(ref relayCost);
@@ -661,14 +903,31 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 Interlocked.Exchange(ref path.LastConfirm,now);
                 var ack=new byte[17]; ack[0]=4;
                 BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(9),echo);
-                path.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,ack,0,null));
+                path.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,ack,0,null,null));
             }
             else if(sp==Game && allowed() is int destination && destination is >0 and <=65535)
                 await Deliver(data,null,udp!,destination,ct);
             return;
         }
         if(sp!=GuestPort || source<0x0a000040 || source>0x0a0000f7) return;
-        if(dp==ProbePort && data is [8] && guests.TryGetValue(source,out var sender) &&
+        if(dp==ProbePort && data.Length==9 && data[0]==10 &&
+            guests.TryGetValue(source,out var strategyGuest) && strategyGuest.Valid(path.Index) &&
+            path.Peer.Route(source,out var strategyOwner) && strategyOwner==strategyGuest.Owner)
+        {
+            if (DecodeStrategy(data,Environment.TickCount64) is {} strategy)
+                strategyGuest.NoteStrategy(strategy);
+        }
+        else if(dp==ProbePort && data is [9, >= 6 and <= 14] &&
+            guests.TryGetValue(source,out var fixedGuest) && fixedGuest.Valid(path.Index))
+        {
+            if (data[1] <= 12 && AdaptiveAvailability.FixedQuarters(fixedGuest.Policy) > 0)
+                fixedGuest.SetFixedPolicy((PacketPolicy)((int)PacketPolicy.Stable150 + data[1] - 6));
+            else if(data[1] == 13 && fixedGuest.Policy is PacketPolicy.DualPath or PacketPolicy.Dual120)
+                fixedGuest.SetFixedPolicy(PacketPolicy.Dual120);
+            else if(data[1] == 14 && fixedGuest.Policy is PacketPolicy.Single or PacketPolicy.Economy120)
+                fixedGuest.SetFixedPolicy(PacketPolicy.Economy120);
+        }
+        else if(dp==ProbePort && data is [8] && guests.TryGetValue(source,out var sender) &&
             sender.Policy==PacketPolicy.Smart && sender.Valid(path.Index))
             sender.Pacing.Benefit(Environment.TickCount64);
         else if(dp==ProbePort && data.Length==17 && data[0]==4 && guests.TryGetValue(source,out var acked))
@@ -693,6 +952,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                     outgoing.Connect(IPAddress.Loopback,port);
                     if (!path.Peer.Route(source, out var owner)) { outgoing.Dispose(); return; }
                     guests[source]=g=new Guest(outgoing,(PacketPolicy)data[0],paths.Length,owner);
+                    g.Choice.History.SetRelayLabels(relayLabels);
                     g.Pump = ReceiveHost(g,source,ct);
                 }
             }
@@ -707,7 +967,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             probes.Issue(challenge, now);
             var response=(byte[])data.Clone();response[0]=3;
             BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(9),challenge);
-            path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner,null));
+            path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner,null,null));
         }
         else if(dp==Game && guests.TryGetValue(source,out var peer))
             await Deliver(data,peer,peer.Socket,0,ct);

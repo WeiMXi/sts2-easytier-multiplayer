@@ -37,6 +37,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
     public override void _ExitTree()
     {
         LanLobbyCharacterAssignmentUi.Clear();
+        EasyTierLobbyRoomCode.Clear();
         EasyTierGameQuality.Clear();
         EasyTierSteamInvites.Reset();
         EasyTierRunRecovery.Clear();
@@ -61,6 +62,9 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         LanChatSync.Tick();
         LanCombatLog.Tick();
         LanPlayerProfileSync.Tick(delta);
+        SteamBackupSession.Tick();
+        InPlaceReloadSession.Tick();
+        LiveRejoinSession.Tick();
 
         _timeUntilScan -= delta;
         if (_timeUntilScan > 0d)
@@ -74,9 +78,11 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         EasyTierRunRecovery.Tick();
         EasyTierResumeLobby.Tick();
         LanLobbyCharacterAssignmentUi.Tick();
+        EasyTierLobbyRoomCode.Tick();
         EasyTierConnectProgress.Tick();
         EasyTierSteamInvites.Tick();
         EasyTierGameQuality.Refresh();
+        RunNetworkAwards.Tick();
         ScanTree();
     }
 

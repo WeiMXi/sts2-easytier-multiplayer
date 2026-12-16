@@ -158,6 +158,48 @@ public partial class Probe : Node
             Check(HasLitPixels(await Screen(), button.GetGlobalRect()), "restored network button renders again");
             hud._UnhandledKeyInput(new InputEventKey { Keycode = Key.F9, Pressed = true });
             Check(!Local<bool>(hud, "_open"), "F9 key resumes normal control after transition");
+            hud._UnhandledKeyInput(new InputEventKey { Keycode = Key.F9, Pressed = true });
+            await Frames();
+            var panel = Local<Control>(hud, "_panel");
+            var close = panel.FindChild("EasyTierNetworkClose", recursive: true, owned: false) as Button;
+            Check(close is not null && close.IsVisibleInTree() && close.GetGlobalRect().End.X <= panel.GetGlobalRect().End.X,
+                "explicit mouse close lives inside the panel header");
+            var nativeMark = close!.GetNodeOrNull<TextureRect>("NativeCloseMark");
+            Check(close.Size.X >= 48 && close.Size.Y >= 40 && close.Text == "" &&
+                nativeMark?.Texture?.ResourcePath.EndsWith("/back_button_x.tres") == true,
+                "large hit area uses the actual native close mark without a separate tile");
+            using (var shot = await Screen())
+            {
+                Check(HasLitPixels(shot, close.GetGlobalRect()), "native close visually renders");
+                if (System.Environment.GetEnvironmentVariable("QUALITY_PANEL_SCREEN") is { } preview)
+                    Check(shot.SavePng(preview) == Error.Ok, "network panel preview saved");
+            }
+            // Click through Godot's GUI hit testing, not an artificial Pressed() call.
+            var at = close!.GetGlobalRect().GetCenter();
+            GetViewport().WarpMouse(at);
+            Input.ParseInputEvent(new InputEventMouseMotion { Position=at, GlobalPosition=at });
+            await Frames(2);
+            foreach (bool pressed in new[] { true, false })
+            {
+                Input.ParseInputEvent(new InputEventMouseButton { Position=at, GlobalPosition=at, ButtonIndex=MouseButton.Left,
+                    ButtonMask=pressed ? MouseButtonMask.Left : 0, Pressed=pressed });
+                await Frames(2);
+            }
+            await Frames();
+            Check(!Local<bool>(hud, "_open") && !panel.IsVisibleInTree() && button.IsVisibleInTree(),
+                "close collapses the panel but keeps the F9 launcher");
+            hud._UnhandledKeyInput(new InputEventKey { Keycode = Key.F9, Pressed = true });
+            Check(Local<bool>(hud, "_open") && Local<int>(hud, "_tab") == 1 &&
+                Local<Vector2?>(hud, "_dockPlacement") == placement, "opening again preserves the tab and position");
+            Invoke(hud, "SetView", 2);
+            Set(hud, "_wantsMini", true); Set(hud, "_miniBlend", 1f);
+            Invoke(hud, "UpdateCompactPresentation", 0d);
+            var miniClose = Local<Button>(hud, "_closeMini");
+            Check(miniClose.IsVisibleInTree() && !panel.IsVisibleInTree(), "compact mode also exposes a close button");
+            Check(miniClose.Size.X >= 48 && miniClose.GetNode<TextureRect>("NativeCloseMark").Texture == nativeMark!.Texture,
+                "compact close uses the same native close mark");
+            miniClose.EmitSignal(BaseButton.SignalName.Pressed);
+            Check(!Local<bool>(hud, "_open") && !miniClose.IsVisibleInTree(), "compact close really closes instead of reopening");
             typeof(NTransition).GetProperty("InTransition", F)!.SetValue(transition, true);
             transition.Visible = false; // Native instant mode may skip drawing a mask.
             hud._Process(0d);

@@ -6,7 +6,12 @@ namespace ManagedProof;
 internal enum RoutingMode { Automatic, Stable, PreferDirect, LowLatency }
 
 [JsonConverter(typeof(JsonStringEnumConverter<PacketPolicy>))]
-internal enum PacketPolicy { Single = 1, DualPath = 2, Stable = 5, Smart = 6, Extreme = 7 }
+internal enum PacketPolicy
+{
+    Single = 1, DualPath = 2, Stable = 5, Smart = 6, Extreme = 7,
+    Stable150 = 16, Stable175, Stable200, Stable225, Stable250, Stable275, Stable300,
+    Dual120, Economy120
+}
 
 // Timings are in ms. Loss is the fraction of completed probes that expired,
 // not ENet game packet loss. A verified route without timing is still a fallback.
@@ -37,7 +42,9 @@ internal sealed class PathSelection
 {
     private int current = -1;
     internal readonly RouteHistory History = new();
-    private long since;
+    private long since, challengerAt;
+    private int challenger = -1;
+    private const long HealthyHoldMs = 10_000, RequiredLeadMs = 6_000;
     private int failed = -1;
     private long recoverAfter;
     private long avoidDirectUntil;
@@ -70,7 +77,7 @@ internal sealed class PathSelection
             if (!available && current>=0)
             {
                 failed=current;
-                recoverAfter=now+4500;
+                recoverAfter=now+8000;
             }
             bool degraded = available && paths[current]!.Value.Degraded;
             if (mode == RoutingMode.PreferDirect && paths.Length > 0)
@@ -95,13 +102,29 @@ internal sealed class PathSelection
                 bool preferred = direct && mode == RoutingMode.PreferDirect && !directWasDegraded;
                 if (available && i != current && direct && directWasDegraded && mode == RoutingMode.PreferDirect && !degraded)
                     continue;
-                if (available && !preferred && (quality.Samples < 3 || (now - since < 1600 && !degraded))) continue;
+                if (available && i != current && (quality.Samples < 3 || degraded && quality.Degraded && !preferred)) continue;
                 double score = quality.Score(mode, direct);
                 if (score < bestScore && (!available || preferred || incumbent - score >= 18))
                 {
                     bestScore = score;
                     best = i;
                 }
+            }
+            if (best == current || !available || degraded)
+            {
+                challenger = -1;
+            }
+            else
+            {
+                if (challenger != best)
+                {
+                    challenger = best;
+                    challengerAt = now;
+                }
+                if (now - since < HealthyHoldMs || now - challengerAt < RequiredLeadMs)
+                    best = current;
+                else
+                    challenger = -1;
             }
             if (best != current)
             {

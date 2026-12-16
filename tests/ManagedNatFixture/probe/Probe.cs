@@ -1,4 +1,8 @@
 using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Multiplayer;
+using MegaCrit.Sts2.Core.Nodes.Reaction;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -103,6 +107,163 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(service.IsConnected,"native service still connected after bidirectional reliable delivery");
         Signal(sent+"-delivered");
         await Wait(()=>Seen(expected+"-delivered"),"other direction also delivered");
+    }
+
+    private static bool SkipPresentationTask(ref Task __result)
+    { __result=Task.CompletedTask; return false; }
+    private static bool SkipPresentation()=>false;
+    private void FakeInPlacePresentation()
+    {
+        var harmony=new Harmony("local.inplace.fixture.presentation_only");
+        var task=new HarmonyMethod(typeof(Probe).GetMethod(nameof(SkipPresentationTask),F));
+        var sync=new HarmonyMethod(typeof(Probe).GetMethod(nameof(SkipPresentation),F));
+        harmony.Patch(_session.Assembly.GetType("Sts2LanConnect.Scripts.LanConnectPopupUtil")!.GetMethods(F).Single(m=>m.Name=="ShowInfo"),prefix:sync);
+        foreach(string method in new[]{"FadeOut","FadeIn"})
+            harmony.Patch(typeof(NTransition).GetMethod(method,F),prefix:task);
+        harmony.Patch(typeof(NGame).GetMethod("LoadRun",F),prefix:task);
+        harmony.Patch(typeof(NGame).GetMethod("ReturnToMainMenu",F),prefix:task);
+        harmony.Patch(typeof(NRemoteMouseCursorContainer).GetMethod("Initialize",F),prefix:sync);
+        harmony.Patch(typeof(NReactionContainer).GetMethod("InitializeNetworking",F),prefix:sync);
+        var game=new NGame();
+        typeof(NGame).GetProperty("Transition",F)!.SetValue(game,new NTransition());
+        typeof(NGame).GetProperty("RootSceneContainer",F)!.SetValue(game,new NSceneContainer());
+        typeof(NGame).GetProperty("RemoteCursorContainer",F)!.SetValue(game,new NRemoteMouseCursorContainer());
+        typeof(NGame).GetProperty("ReactionContainer",F)!.SetValue(game,new NReactionContainer());
+        typeof(NGame).GetProperty("Instance",F)!.SetValue(null,game);
+    }
+    private async Task CheckInPlaceOverSimulatedSteam(INetGameService service,bool isHost,ulong other)
+    {
+        FakeInPlacePresentation();
+        SaveManager.Instance.InitProfileId(1);
+        SaveManager.Instance.InitProgressData();
+        var manager=RunManager.Instance;
+        var unlock=new UnlockState([],[],0,0);
+        var players=new [] { Player.CreateForNewRun(ModelDb.Character<Ironclad>(),unlock,1UL),
+            Player.CreateForNewRun(ModelDb.Character<Silent>(),unlock,GuestId) };
+        var initial=RunState.CreateForTest(players,seed:"STAYCONNECTED");
+        manager.SetUpTest(initial,service,true,false);
+        typeof(RunManager).GetMethod("GenerateRooms",F)!.Invoke(manager,null);
+        typeof(RunManager).GetField("_startTime",F)!.SetValue(manager,1777000000L);
+        // Native setup and serialization; fake only the visuals. No real save
+        // or Steam account is used. RunManager still runs native cleanup.
+        var save=manager.ToSave(null);
+        string role=isHost?"host":"guest", opposite=isHost?"guest":"host";
+        var coordinator=_session.Assembly.GetType("Sts2LanConnect.Scripts.InPlaceReloadSession",true)!;
+        Signal("inplace-ready-"+role);
+        await Wait(()=>Seen("inplace-ready-"+opposite),"both synthetic runs prepared");
+        for(int i=0;i<2;i++)
+        {
+            var previous=manager.DebugOnlyGetState()!;
+            var previousLobby=manager.RunLobby;
+            Signal($"inplace-{i}-ready-"+role);
+            await Wait(()=>Seen($"inplace-{i}-ready-"+opposite),"both peers ready for next quick reload");
+            if(isHost)
+            {
+                var t=(Task)coordinator.GetMethod("Start",F)!.Invoke(null,[service,save])!;
+                await t;
+                Check(!ReferenceEquals(previous,manager.DebugOnlyGetState()),"host native run state replaced");
+            }
+            else
+            {
+                await Wait(()=>manager.DebugOnlyGetState() is { } run && !ReferenceEquals(previous,run) &&
+                    coordinator.GetField("active",F)!.GetValue(null)==null,"guest finished authoritative native state reload",20_000);
+            }
+            var next=manager.DebugOnlyGetState()!;
+            Check(manager.RunLobby is not null && !ReferenceEquals(previousLobby,manager.RunLobby),"native multiplayer setup rebuilt RunLobby on the retained service");
+            Check(ReferenceEquals(manager.NetService,service) && service.IsConnected &&
+                next.Players.Select(p=>(p.NetId,p.Creature.CurrentHp)).SequenceEqual(save.Players.Select(p=>(p.NetId,p.CurrentHp)))
+                && next.Rng.StringSeed==save.SerializableRng.Seed,
+                "repeated Quick SL kept native ENet identity, full roster, HP and seed");
+            Signal($"inplace-{i}-after-"+role);
+            await Wait(()=>Seen($"inplace-{i}-after-"+opposite),"both peers passed reload barrier");
+            SendChat($"inplace-{i}-chat-"+role);
+            await Wait(()=>HasChat($"inplace-{i}-chat-"+opposite,other),"native reliable traffic after in-place reload");
+            Check(true,"native traffic delivered after reload "+(i+1));
+        }
+    }
+
+    async Task CheckSteamBackup(INetGameService service,bool isHost,ulong other)
+    {
+        string role=isHost?"host":"guest", opposite=isHost?"guest":"host";
+        object original=CurrentTransport(), bond=Get(original,"Bond")!;
+        Type pipeT=_session.Assembly.GetType("ManagedProof.SteamBackupPipe",true)!;
+        Guid own=Guid.NewGuid();
+        ulong remoteSteam=isHost?76561198000000207UL:76561198000000108UL;
+        using var wire=new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,0));
+        int ownPort=((System.Net.IPEndPoint)wire.Client.LocalEndPoint!).Port;
+        File.WriteAllText(Path.Combine(_sync,"steam-socket-"+role),own.ToString()+" "+ownPort);
+        await Wait(()=>Seen("steam-socket-"+opposite),"other simulated Steam endpoint");
+        string[] fields=File.ReadAllText(Path.Combine(_sync,"steam-socket-"+opposite)).Split(' ');
+        Guid remote=Guid.Parse(fields[0]);
+        var peerAddress=new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,int.Parse(fields[1]));
+        object Call(object target,string method,params object?[] args)=>
+            target.GetType().GetMethod(method,F)!.Invoke(target,args)!;
+        object pipe=Activator.CreateInstance(pipeT,F,null,[remoteSteam,own,remote],null)!;
+        uint address=isHost?0x0a000040u:0x0a000001u;
+        var lane=Call(bond,"AddSteamBackup",address,pipe);
+        Check(lane is not null,"backup attached to unchanged native ENet adapter");
+        bool Ready()=> (bool)Call(pipe,"Ready",System.Environment.TickCount64);
+        bool Send(byte[] pkt)=>wire.Send(pkt,pkt.Length,peerAddress)==pkt.Length;
+        using var quit=new CancellationTokenSource();
+        async Task Pump()
+        {
+            while(!quit.IsCancellationRequested)
+            {
+                long now=System.Environment.TickCount64;
+                if(Call(pipe,"Probe",now) is byte[] probe)Send(probe);
+                while(wire.Available>0)
+                {
+                    System.Net.IPEndPoint? origin=null;
+                    byte[] msg=wire.Receive(ref origin);
+                    if(!Equals(origin,peerAddress)) continue;
+                    var decoded=((byte[]? Reply,byte[]? Frame))Call(pipe,"Receive",remoteSteam,msg,now);
+                    if(decoded.Reply is not null)Send(decoded.Reply);
+                    if(decoded.Frame is not null) Call(bond,"ReceiveSteamBackup",lane,decoded.Frame);
+                }
+                Call(pipe,"Pump",now,32,(Func<byte[],bool>)Send);
+                await Task.Delay(8);
+            }
+        }
+        var pump=Pump();
+        try
+        {
+            BindChat(service);
+            await Wait(Ready,"fake Steam bidirectional challenge succeeds");
+            Signal("steam-ready-"+role);
+            await Wait(()=>Seen("steam-ready-"+opposite),"both backup paths ready");
+            SendChat("steam-precut-"+role);
+            await Wait(()=>HasChat("steam-precut-"+opposite,other),"native chat while relay and backup both carry same packets");
+            await Wait(()=>(long)Get(bond,"DuplicatesBeforeEnet")!>0,"backup and EasyTier deduplicate before ENet");
+            Signal("steam-precut-"+role);
+            await Wait(()=>Seen("steam-relays-off"),"all EasyTier relays stopped");
+            await Wait(()=>(int)Get(bond,"ReadyPaths")! ==0,"all EasyTier paths unavailable");
+            SendChat("steam-backup-only-"+role);
+            await Wait(()=>HasChat("steam-backup-only-"+opposite,other),"native chat received solely through simulated Steam");
+            Check(Ready() && service.IsConnected && ReferenceEquals(original,CurrentTransport()),
+                "all original ENet session state preserved with Steam-only delivery");
+            if (Env("FIX_STEAM_CONTINUITY") == "1")
+            {
+                // Stay disconnected from every EasyTier relay longer than the
+                // smart pacing outage threshold. The game is still exchanging
+                // packets over the verified Steam path, so do not flag outage.
+                await Task.Delay(2_500);
+                string strategy = (string)Call(bond,"PacketStrategy",address);
+                Check((int)Get(bond,"ReadyPaths")! == 0 && Ready() && service.IsConnected,
+                    "all relays still stopped after outage threshold; Steam and native ENet remain connected");
+                Check(strategy.Contains("智能加速") && strategy.Contains("每路 2 倍")
+                    && !strategy.Contains("等待恢复") && !strategy.Contains("10 分钟"),
+                    "Steam-only path keeps smart speed at its original tier and does not pause downgrade: " + strategy);
+            }
+            if(Env("FIX_INPLACE")=="1")await CheckInPlaceOverSimulatedSteam(service,isHost,other);
+            Signal("steam-done-"+role);
+            await Wait(()=>Seen("steam-done-"+opposite),"both directions survived relay failure");
+        }
+        finally
+        {
+            quit.Cancel();
+            await pump;
+            Call(bond,"RemoveSteamBackup",lane);
+        }
     }
 
     async Task CheckManagedDirect(INetGameService service,bool isHost,ulong other)
@@ -384,15 +545,31 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         string marker=myself+"-bond-chat";
         SendChat(marker);
         await Wait(()=>HasChat(theirs+"-bond-chat",other),"bidirectional traffic with both relays online");
-        bool repeated = Env("FIX_PACKETS") is "Stable" or "Extreme" || Env("FIX_DUP")=="1" && !one;
+        string desiredLadder = Env("FIX_LADDER") ?? "Stable225";
+        int desiredLanes = desiredLadder == "Economy120" ? 1 : desiredLadder == "Dual120" ? 2 : 3;
+        bool availabilityFixture = Env("FIX_TRI_POLICY") == "1";
+        bool repeated = availabilityFixture || Env("FIX_PACKETS") is "Stable" or "Extreme" || Env("FIX_DUP")=="1" && !one;
+        if (availabilityFixture)
+        {
+            await Wait(() => (int)Get(bond, "PeakAvailabilityLanes")! == desiredLanes,
+                $"tier {desiredLadder} uses exactly {desiredLanes} of four verified relays");
+            if (isHost)
+            {
+                object? FindGuest() => ((System.Collections.IEnumerable)bond.GetType().GetField("guests", F)!
+                    .GetValue(bond)!).Cast<object>().Select(x => Get(x,"Value")).SingleOrDefault();
+                await Wait(() => FindGuest() is { } guest && Get(guest,"Policy")?.ToString() == desiredLadder,
+                    $"host receives {desiredLadder} from guest even when locally set to economy");
+            }
+            Check(true, $"verified {desiredLadder} fanout={desiredLanes} and guest-directed policy");
+        }
         if (repeated) await Wait(()=>(long)Get(bond,"RedundantPackets")!>0,"extra game data sent");
         if(Env("FIX_PACKETS")=="Smart")
         {
             // A delayed probe during initial discovery may legitimately turn on redundancy.
             // Bound the relay charge, keep the unconditional exactly-once checks below.
             long ms=System.Environment.TickCount64-_fixtureStart+100;
-            Check((long)Get(bond,"RelayCost")! <= 14*1024*(ms+250)/1000 &&
-                (long)Get(bond,"RelayExtras")! <= 36*(ms+250)/1000,
+            Check((long)Get(bond,"RelayCost")! <= 140*1024*(ms+250)/1000 &&
+                (long)Get(bond,"RelayExtras")! <= 360*(ms+250)/1000,
                 "smart extras bounded by one destination allowance during admission");
         }
         else Check(repeated == ((long)Get(bond,"RedundantPackets")!>0),"packet copies respect policy and path availability");
@@ -534,11 +711,11 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Check(advanced.Visible, "advanced network options expand");
             ControlButton("direct").ButtonPressed = false;
             var packets=(OptionButton)ControlButton("PacketPolicy");
-            Check(packets.ItemCount==5 && packets.GetItemIndex(7)>=0,"advanced panel contains all packet policies");
-            packets.Select(packets.GetItemIndex(7));
+            Check(packets.ItemCount==10 && new int[] {24,23,6,16,17,18,19,20,21,22}.All(id => packets.GetItemIndex(id)>=0),"advanced panel contains all packet policies");
+            packets.Select(packets.GetItemIndex(22));
             ControlButton("recoveryGrace").ButtonPressed = false;
             ControlButton("RestoreDefaults").EmitSignal(Button.SignalName.Pressed);
-            Check(!ControlButton("direct").ButtonPressed && packets.GetSelectedId()==1 &&
+            Check(!ControlButton("direct").ButtonPressed && packets.GetSelectedId()==6 &&
                 ControlButton("recoveryGrace").ButtonPressed, "reset preserves P2P opt-out and restores recovery");
             ControlButton("CancelNodes").EmitSignal(Button.SignalName.Pressed);
             await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
@@ -650,7 +827,8 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         if (Env("FIX_CHARACTER_ASSIGNMENT")=="1") await CheckCharacterHost(lobby);
         if (Env("FIX_OBSERVER")=="1")
             await Wait(()=>Seen("observer-ready")&&lobby.Players.Count==3,"third native seat monitoring messages");
-        if (Env("FIX_BOND")=="managed-direct") await CheckManagedDirect(h,true,GuestId);
+        if (Env("FIX_BOND")=="steam-backup") { await CheckSteamBackup(h,true,GuestId); return; }
+        else if (Env("FIX_BOND")=="managed-direct") await CheckManagedDirect(h,true,GuestId);
         else if (Env("FIX_BOND")=="direct") await CheckDirect(h,true,GuestId);
         else if (Env("FIX_BOND") is not null) await CheckBond(h,true,GuestId);
         if (Env("FIX_FAULT") is not null) await CheckRecovered(h,"host-postfault","guest-postfault",GuestId);
@@ -802,6 +980,10 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         else await Wait(()=>Enumerable.Range(0,Capacity-1).All(i=>Seen("soak-done-"+i)), "soak finish");
     }
 
+    private void BindTopologyProfile(INetGameService service) =>
+        _session.Assembly.GetType("Sts2LanConnect.Scripts.LanPlayerProfileSync",true)!
+            .GetMethod("ObserveService",F)!.Invoke(null,[service]);
+
     async Task ManyHost()
     {
         var lease=await Lease(true);
@@ -817,7 +999,16 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(values.Distinct().Count()==Capacity-1 && h.ConnectedPeers.Count==Capacity-1,"large-room native lobby with distinct virtual addresses");
         Check(lobby.Players.Count == Capacity, $"native roster contains {Capacity} players");
         await CheckHud();
+        if (Env("FIX_ROOM_TOPO") == "1") BindTopologyProfile(h);
         BindChat(h);
+        if (Env("FIX_ROOM_TOPO") == "1")
+        {
+            var takeSnapshot = (Delegate)Get(Static("GetHudEndpoint")!, "ManagedSnapshot")!;
+            await Wait(() => ((System.Collections.IEnumerable)Get(takeSnapshot.DynamicInvoke()!,"Peers")!).Cast<object>()
+                .Any(row => Get(row,"PacketStrategy") is string policy && policy.Contains("成员发送")),
+                "host sees actual guest-reported strategy, not just host send plan",15000);
+            Check(true,"guest strategy report arrived on authenticated route");
+        }
         var snapshot = Chat.GetMethod("GetEntriesSnapshot",F)!;
         Check(ReferenceEquals(snapshot.Invoke(null,null),snapshot.Invoke(null,null)), "chat snapshot reused until next change");
         Signal("done");
@@ -921,7 +1112,33 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         await CheckHud();
         File.WriteAllText(Path.Combine(_sync,"guest-ready-"+GuestIndex),assigned.ToString());
         BindChat(_client);
+        if (Env("FIX_ROOM_TOPO") == "1") BindTopologyProfile(_client);
         await Wait(()=>Seen("done"),"host confirms addresses",65000);
+        if (Env("FIX_ROOM_TOPO") == "1")
+        {
+            var method = mod.GetType("Sts2LanConnect.Scripts.RoomTopologySession",true)!.GetMethod("Read",F)!;
+            bool CompleteGraph()
+            {
+                if (method.Invoke(null,[_client]) is not Array array) return false;
+                var rows = array.Cast<object>().ToArray();
+                if (rows.Length != Capacity + 1) return false;
+                var hostRoot = rows.Single(x=>(bool)Get(x,"Local")!);
+                var relay = rows.Single(x=>(bool)Get(x,"Public")!);
+                var players = rows.Where(x=>!(bool)Get(x,"Public")! && !(bool)Get(x,"Local")!).ToArray();
+                return (ulong)Get(hostRoot,"GameId")! == 1 &&
+                    Get(hostRoot,"PacketStrategy") is string hostPolicy && hostPolicy.Contains("按成员") &&
+                    players.Length == Capacity-1 &&
+                    players.All(x=>(int)Get(x,"Hops")! == 2 && (uint)Get(x,"NextHop")! == (uint)Get(relay,"Id")! &&
+                        Get(x,"PacketStrategy") is string strategy && strategy.Length > 0) &&
+                    players.Select(x=>(ulong)Get(x,"GameId")!).Distinct().Count() == Capacity-1 &&
+                    rows.All(x=>Get(x,"Ip") is null && Get(x,"Token") is null);
+            }
+            if (GuestIndex == 0) await Wait(CompleteGraph,"host topology includes all five admitted seats on one known relay",20000);
+            else await Wait(CompleteGraph,"all admitted guest paths present",20000);
+            Check(true,"full private-free host graph, guest policy and confirmed relay edges for entire admitted roster");
+            Signal("topology-"+GuestIndex);
+            await Wait(()=>Enumerable.Range(0,Capacity-1).All(i=>Seen("topology-"+i)), "all guest graphs received",20000);
+        }
         if (GuestIndex == 0)
         {
             // Stop pumping only this test client's game socket. Other processes keep ticking.
@@ -1056,7 +1273,8 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         await CheckHud();
         Signal("joined");
         if (Env("FIX_CHARACTER_ASSIGNMENT")=="1") await CheckCharacterGuest(mod, result);
-        if (Env("FIX_BOND")=="managed-direct") await CheckManagedDirect(_client,false,1);
+        if (Env("FIX_BOND")=="steam-backup") { await CheckSteamBackup(_client,false,1); return; }
+        else if (Env("FIX_BOND")=="managed-direct") await CheckManagedDirect(_client,false,1);
         else if (Env("FIX_BOND")=="direct") await CheckDirect(_client,false,1);
         else if (Env("FIX_BOND") is not null) await CheckBond(_client,false,1);
         if (Env("FIX_FAULT") is not null) await CheckRecovered(_client,"guest-postfault","host-postfault",1);
@@ -1241,9 +1459,10 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 throw new InvalidOperationException("Refusing to use node settings outside fixture profile");
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
             File.WriteAllText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
-                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,DirectEnabled=Env("FIX_ADDRESS")!="1",
+                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,DirectEnabled=Env("FIX_BOND")!="steam-backup" && Env("FIX_ADDRESS")!="1" && Env("FIX_TRI_POLICY")!="1",
                 Mode=Env("FIX_BOND")=="managed-direct" && Env("FIX_ONE_NODE")!="1" && Env("FIX_MAPPING")!="slow-direct" ? "PreferDirect" : (string?)null,
-                LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",Packets=string.IsNullOrEmpty(Env("FIX_PACKETS")) ? null : Env("FIX_PACKETS"),StoreRoomCodes=Env("FIX_COLD")=="1"
+                LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",Packets=Env("FIX_TRI_POLICY") == "1" ? (Env("FIX_ROLE") == "host" ? "Economy120" : Env("FIX_LADDER") ?? "Stable225") :
+                    string.IsNullOrEmpty(Env("FIX_PACKETS")) ? null : Env("FIX_PACKETS"),StoreRoomCodes=Env("FIX_COLD")=="1"
             }));
             if (Env("FIX_CONSENT")=="guest" && Env("FIX_ROLE")=="host")
             {

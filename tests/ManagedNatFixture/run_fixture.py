@@ -264,6 +264,12 @@ try:
      for old in extra_processes[:-1]: old.wait(3)
      print("FAULT all but relay lane 11 removed",flush=True)
    (d/"bond-cut").touch()
+  if bond=="steam-backup" and not injected and (d/"steam-precut-host").exists() and (d/"steam-precut-guest").exists():
+   injected=True
+   for proc in (r,rb):
+    proc.terminate();proc.wait(3)
+   print("FAULT all EasyTier relays permanently removed; simulated Steam stays up",flush=True)
+   (d/"steam-relays-off").touch()
   if bond=="managed-direct" and not injected and (d/"auto-host-ready").exists() and (d/"auto-guest-ready").exists():
    injected=True; direct_drop.set(); (d/"auto-cut").touch()
    cut_at=time.monotonic()

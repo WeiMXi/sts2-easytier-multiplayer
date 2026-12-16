@@ -10,7 +10,8 @@ internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool De
 internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool StoreRoomCodes = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
-    internal PacketPolicy EffectivePackets => Packets ?? (RedundantGamePackets ? PacketPolicy.DualPath : PacketPolicy.Single);
+    internal PacketPolicy EffectivePackets => Packets == PacketPolicy.Extreme ? PacketPolicy.Smart :
+        Packets ?? (RedundantGamePackets ? PacketPolicy.DualPath : PacketPolicy.Single);
     [System.Text.Json.Serialization.JsonIgnore]
     internal RoutingMode EffectiveMode => Mode ?? (LatencyFirst ? RoutingMode.LowLatency : RoutingMode.Automatic);
 }
@@ -159,7 +160,7 @@ internal static class EasyTierPeerCatalog
 
         // The old package used an all-or-nothing peers.txt. Upgrade only the exact stock list.
         // A user's hand-edited list takes priority until they explicitly save settings here.
-        if (!File.Exists(legacyPath)) return new(Defaults, []);
+        if (!File.Exists(legacyPath)) return new(Defaults, [], Packets: PacketPolicy.Smart);
         string[] legacy = ValidEndpoints(ReadSmall(legacyPath).Split('\n')
             .Select(line => line.Trim()).Where(line => line.Length != 0 && !line.StartsWith('#')));
         var legacyKeys = legacy.Select(Key).ToHashSet(StringComparer.Ordinal);
@@ -167,7 +168,7 @@ internal static class EasyTierPeerCatalog
             || legacyKeys.SetEquals(Stock013To016.Select(Key)) || legacyKeys.SetEquals(Stock017.Select(Key))
             || legacyKeys.SetEquals(Stock018To036.Select(Key)) || legacyKeys.SetEquals(Stock037To046.Select(Key))
             || legacyKeys.SetEquals(Defaults.Select(Key)))
-            return new(Defaults, []);
+            return new(Defaults, [], Packets: PacketPolicy.Smart);
         return Validate(new(legacy, UnknownNodes(legacy)));
     }
 

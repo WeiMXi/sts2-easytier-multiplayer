@@ -138,12 +138,20 @@ internal static partial class EasyTierNodeSettings
         advanced.AddChild(direct);
         var packets = new OptionButton { Name = "PacketPolicy",
             TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。智能模式按探测丢包与抖动调整，拥塞时优先单发。极端弱网为相邻两包增加一份校验，可恢复其中一包。额外流量受限。" };
-        packets.AddItem("节省流量 · 单发", (int)PacketPolicy.Single);
-        packets.AddItem("仅主备双发 · 旧版", (int)PacketPolicy.DualPath);
-        packets.AddItem("智能加速 · 1 至 3 份 / 自适应纠错", (int)PacketPolicy.Smart);
-        packets.AddItem("高可用 · 主备双发", (int)PacketPolicy.Stable);
-        packets.AddItem("极端弱网 · 双发 + 实验性纠错", (int)PacketPolicy.Extreme);
-        packets.Select(packets.GetItemIndex((int)selection.EffectivePackets));
+        packets.AddItem("节省流量 · 单路 1.2 倍", (int)PacketPolicy.Economy120);
+        packets.AddItem("主备双发 · 每路 1.2 倍", (int)PacketPolicy.Dual120);
+        packets.AddItem("智能加速 · 每路 2 倍起步，稳定后逐档降低（推荐）", (int)PacketPolicy.Smart);
+        for (int q=6; q<=12; q++)
+            packets.AddItem($"高可用 · 每路 {(q / 4.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} 倍",
+                (int)PacketPolicy.Stable150 + q - 6);
+        var savedPackets = selection.EffectivePackets switch
+        {
+            PacketPolicy.Stable => PacketPolicy.Stable200,
+            PacketPolicy.Single => PacketPolicy.Economy120,
+            PacketPolicy.DualPath => PacketPolicy.Dual120,
+            _ => selection.EffectivePackets,
+        };
+        packets.Select(packets.GetItemIndex((int)savedPackets));
         PacketPolicy Policy() => (PacketPolicy)packets.GetSelectedId();
         advanced.AddChild(packets);
 
@@ -574,7 +582,7 @@ internal static partial class EasyTierNodeSettings
         reset.Pressed += () =>
         {
             strategy.Select(strategy.GetItemIndex((int)RoutingMode.Automatic));
-            packets.Select(0);
+            packets.Select(packets.GetItemIndex((int)PacketPolicy.Smart));
             recoveryGrace.ButtonPressed = true;
             enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
             InvalidateProbeResults();
@@ -643,7 +651,7 @@ internal static partial class EasyTierNodeSettings
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
                 var mode = (RoutingMode)strategy.GetSelectedId();
                 EasyTierRememberedRooms.SaveSettings(selection, new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
-                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.DualPath, rememberRooms.ButtonPressed, direct.ButtonPressed, mode, Policy()),
+                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, rememberRooms.ButtonPressed, direct.ButtonPressed, mode, Policy()),
                     vaultPassword.Text, confirmPassword.Text, EasyTierPeerCatalog.SaveCurrent);
                 vaultPassword.Text = confirmPassword.Text = "";
                 if (!rememberRooms.ButtonPressed && deleteRecords.ButtonPressed)

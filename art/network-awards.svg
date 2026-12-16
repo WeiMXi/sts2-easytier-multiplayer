@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="144" viewBox="0 0 432 144">
+<defs>
+ <linearGradient id="bronze" x2=".78" y2="1"><stop stop-color="#f3ca88"/><stop offset=".27" stop-color="#a97751"/><stop offset=".54" stop-color="#72493e"/><stop offset=".76" stop-color="#c6915a"/><stop offset="1" stop-color="#51313a"/></linearGradient>
+ <linearGradient id="enamel" x1="0" y1="1" x2=".8" y2="0"><stop stop-color="#191724"/><stop offset=".61" stop-color="#22303b"/><stop offset="1" stop-color="#422936"/></linearGradient>
+ <pattern id="mesh" width="3" height="4" patternUnits="userSpaceOnUse"><path d="M0 .5h3" stroke="#8bb8b8" stroke-opacity=".20" stroke-width=".6"/></pattern>
+</defs>
+<g transform="translate(0 0)" stroke-linecap="round" stroke-linejoin="round">
+ <title>6G时代</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#136779" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#56e8df" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#56e8df"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#136779" opacity=".92" stroke="#136779" stroke-width="3"><path d="M42 17 24 38l11 1-7 16 24-26-13 1z"/><path d="M19 35h6m-7 8h9" fill="none" stroke="#a9ffea" stroke-width="2"/></g>
+ <g fill="#56e8df" stroke="#241b2b" stroke-width=".85"><path d="M42 17 24 38l11 1-7 16 24-26-13 1z"/><path d="M19 35h6m-7 8h9" fill="none" stroke="#a9ffea" stroke-width="2"/></g>
+</g>
+<g transform="translate(72 0)" stroke-linecap="round" stroke-linejoin="round">
+ <title>天翼3G太快啦</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#385049" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#e0ef9b" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#e0ef9b"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#385049" opacity=".92" stroke="#385049" stroke-width="3"><path d="M17 26h4v4h4v4h-4v15h-4V34h-4v-4h4z" fill="#b9d593"/><path d="M24 43h7v8h-7z"/><path d="M33 36h6v15h-6zm8-7h6v22h-6zm8-7h6v29h-6z" fill="#263e37" stroke="#859276" stroke-width="1.1"/><path d="M25 44h5" stroke="#fbffd7" stroke-width="1.1"/></g>
+ <g fill="#e0ef9b" stroke="#241b2b" stroke-width=".85"><path d="M17 26h4v4h4v4h-4v15h-4V34h-4v-4h4z" fill="#b9d593"/><path d="M24 43h7v8h-7z"/><path d="M33 36h6v15h-6zm8-7h6v22h-6zm8-7h6v29h-6z" fill="#263e37" stroke="#859276" stroke-width="1.1"/><path d="M25 44h5" stroke="#fbffd7" stroke-width="1.1"/></g>
+</g>
+<g transform="translate(144 0)" stroke-linecap="round" stroke-linejoin="round">
+ <title>失去同步</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#633257" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#ff8fb0" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#ff8fb0"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#633257" opacity=".92" stroke="#633257" stroke-width="3"><path d="M25 28 35 22l8 5-5 6-5-1-6 5 4 5-5 5-7-5-1-7zM48 27l7 6-1 7-9 10-11 2-5-4 5-5 4 1 8-8-3-3z"/><path d="m35 30-4 8 7-2-3 8 9-11-7 2z" fill="#ffe0de"/></g>
+ <g fill="#ff8fb0" stroke="#241b2b" stroke-width=".85"><path d="M25 28 35 22l8 5-5 6-5-1-6 5 4 5-5 5-7-5-1-7zM48 27l7 6-1 7-9 10-11 2-5-4 5-5 4 1 8-8-3-3z"/><path d="m35 30-4 8 7-2-3 8 9-11-7 2z" fill="#ffe0de"/></g>
+</g>
+<g transform="translate(216 0)" stroke-linecap="round" stroke-linejoin="round">
+ <title>顺丰快递</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#285d57" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#99f5b9" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#99f5b9"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#285d57" opacity=".92" stroke="#285d57" stroke-width="3"><path d="m23 28 15-7 15 7v17l-15 8-15-8z"/><path d="m23 28 15 9 15-9m-15 9v16m-8-21 15-8" fill="none" stroke="#2c6955" stroke-width="2.6"/><path d="M15 33h7m-6 8h6" stroke="#b8ffdd" stroke-width="2.5"/></g>
+ <g fill="#99f5b9" stroke="#241b2b" stroke-width=".85"><path d="m23 28 15-7 15 7v17l-15 8-15-8z"/><path d="m23 28 15 9 15-9m-15 9v16m-8-21 15-8" fill="none" stroke="#2c6955" stroke-width="2.6"/><path d="M15 33h7m-6 8h6" stroke="#b8ffdd" stroke-width="2.5"/></g>
+</g>
+<g transform="translate(288 0)" stroke-linecap="round" stroke-linejoin="round">
+ <title>左右横跳</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#6b3d56" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#ffc36d" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#ffc36d"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#6b3d56" opacity=".92" stroke="#6b3d56" stroke-width="3"><path d="m19 25 25 1-1-5 11 9-11 8 1-5H20zM54 40H29l1-5-11 9 11 9-1-6 24 1z"/></g>
+ <g fill="#ffc36d" stroke="#241b2b" stroke-width=".85"><path d="m19 25 25 1-1-5 11 9-11 8 1-5H20zM54 40H29l1-5-11 9 11 9-1-6 24 1z"/></g>
+</g>
+<g transform="translate(360 0)" stroke-linecap="round" stroke-linejoin="round">
+ <title>飞行模式</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#513564" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#dfbdff" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#dfbdff"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#513564" opacity=".92" stroke="#513564" stroke-width="3"><path d="M16 29h9m-6 17h8" fill="none" stroke="#ff87c8" stroke-width="2"/><path d="M52 20q4-1 2 4L42 37l2 14-4 4-6-13-6 5v5l-4 2-2-8-7-3 3-3 7 1 5-7-13-4 4-4 18 2z"/><path d="m29 43 20-20" fill="none" stroke="#fff1ff" stroke-width="1.6"/></g>
+ <g fill="#dfbdff" stroke="#241b2b" stroke-width=".85"><path d="M16 29h9m-6 17h8" fill="none" stroke="#ff87c8" stroke-width="2"/><path d="M52 20q4-1 2 4L42 37l2 14-4 4-6-13-6 5v5l-4 2-2-8-7-3 3-3 7 1 5-7-13-4 4-4 18 2z"/><path d="m29 43 20-20" fill="none" stroke="#fff1ff" stroke-width="1.6"/></g>
+</g>
+<g transform="translate(0 72)" stroke-linecap="round" stroke-linejoin="round">
+ <title>全勤</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#2a4d70" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#8fddff" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#8fddff"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#2a4d70" opacity=".92" stroke="#2a4d70" stroke-width="3"><path d="m21 24 28-2 3 5-1 24-27 1-4-5z"/><path d="m23 25 24-1 3 3-1 20-24 2-3-3z" fill="#337b9d"/><path d="m26 36 7 7 13-14" fill="none" stroke="#c9fbff" stroke-width="4"/></g>
+ <g fill="#8fddff" stroke="#241b2b" stroke-width=".85"><path d="m21 24 28-2 3 5-1 24-27 1-4-5z"/><path d="m23 25 24-1 3 3-1 20-24 2-3-3z" fill="#337b9d"/><path d="m26 36 7 7 13-14" fill="none" stroke="#c9fbff" stroke-width="4"/></g>
+</g>
+<g transform="translate(72 72)" stroke-linecap="round" stroke-linejoin="round">
+ <title>极奢</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#713854" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#ffe47b" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#ffe47b"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#713854" opacity=".92" stroke="#713854" stroke-width="3"><path d="m19 31 10-11 15 1 10 10-17 24z"/><path d="M19 31h35M29 20l2 11 6 24 6-24 1-10" fill="none" stroke="#a95750" stroke-width="2.2"/><path d="m51 17 2 4 4 2-4 2-2 4-2-4-4-2 4-2z" fill="#fff3cb"/></g>
+ <g fill="#ffe47b" stroke="#241b2b" stroke-width=".85"><path d="m19 31 10-11 15 1 10 10-17 24z"/><path d="M19 31h35M29 20l2 11 6 24 6-24 1-10" fill="none" stroke="#a95750" stroke-width="2.2"/><path d="m51 17 2 4 4 2-4 2-2 4-2-4-4-2 4-2z" fill="#fff3cb"/></g>
+</g>
+<g transform="translate(144 72)" stroke-linecap="round" stroke-linejoin="round">
+ <title>尚俭</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#6f3f52" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#ffc3a9" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#ffc3a9"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#6f3f52" opacity=".92" stroke="#6f3f52" stroke-width="3"><path d="m23 32 6-5 11 1 7-5 1 9 7 4v8l-7 3-2 6h-7l-1-5H29l-1 5h-7l-2-7-3-4v-6l4-3z"/><path d="m28 32 10-1m12 8h4" fill="none" stroke="#8b4265" stroke-width="2.6"/><circle cx="45" cy="37" r="1.8" fill="#512d48"/><path d="m17 39-3-1-2-4 3-2" fill="none" stroke="#f9b996" stroke-width="2"/></g>
+ <g fill="#ffc3a9" stroke="#241b2b" stroke-width=".85"><path d="m23 32 6-5 11 1 7-5 1 9 7 4v8l-7 3-2 6h-7l-1-5H29l-1 5h-7l-2-7-3-4v-6l4-3z"/><path d="m28 32 10-1m12 8h4" fill="none" stroke="#8b4265" stroke-width="2.6"/><circle cx="45" cy="37" r="1.8" fill="#512d48"/><path d="m17 39-3-1-2-4 3-2" fill="none" stroke="#f9b996" stroke-width="2"/></g>
+</g>
+<g transform="translate(216 72)" stroke-linecap="round" stroke-linejoin="round">
+ <title>直来直去</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#235977" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#6ae9fa" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#6ae9fa"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#235977" opacity=".92" stroke="#235977" stroke-width="3"><path d="m21 43 22-14-3-4 15 1-4 13-4-4-22 16z"/><circle cx="21" cy="46" r="5.1"/><circle cx="21" cy="46" r="2" fill="#24506b"/></g>
+ <g fill="#6ae9fa" stroke="#241b2b" stroke-width=".85"><path d="m21 43 22-14-3-4 15 1-4 13-4-4-22 16z"/><circle cx="21" cy="46" r="5.1"/><circle cx="21" cy="46" r="2" fill="#24506b"/></g>
+</g>
+<g transform="translate(288 72)" stroke-linecap="round" stroke-linejoin="round">
+ <title>拐弯抹角</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#534070" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#f39bff" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#f39bff"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#534070" opacity=".92" stroke="#534070" stroke-width="3"><path d="M18 44h9V29l5-4h10l3 4v9h5v-9h-3l7-9 7 9h-4v12l-3 5H43l-5-5v-8h-4v14l-5 4H18z"/><circle cx="20" cy="47" r="2" fill="#e9b1ef"/></g>
+ <g fill="#f39bff" stroke="#241b2b" stroke-width=".85"><path d="M18 44h9V29l5-4h10l3 4v9h5v-9h-3l7-9 7 9h-4v12l-3 5H43l-5-5v-8h-4v14l-5 4H18z"/><circle cx="20" cy="47" r="2" fill="#e9b1ef"/></g>
+</g>
+<g transform="translate(360 72)" stroke-linecap="round" stroke-linejoin="round">
+ <title>始终如一</title>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" transform="translate(0 2)" fill="#130d19" stroke="#130d19" stroke-width="3.5"/>
+ <path d="M35 6 51 11 62 24 62 36 65 43 52 59 38 63 29 67 13 56 8 45 10 31 15 18 24 15z" fill="url(#bronze)" stroke="#24161b" stroke-width="2.1"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#enamel)" stroke="#3b2728" stroke-width="1.3"/>
+ <path d="M35 11 49 15 57 26 57 37 60 42 49 54 36 58 29 62 16 53 13 44 15 33 19 22 27 19z" fill="url(#mesh)"/>
+ <path d="M15 35l5-12 7-4m3-2 5-6 14 4 7 8m4 19-11 12-9 3m-9 3-3 2-12-9" fill="none" stroke="#f9d291" opacity=".84" stroke-width="1.2"/>
+ <path d="m12 46 5 2-1 4m39-31-1 4 5 4m-20 31 3-3 4 1" fill="none" stroke="#492a32" stroke-width="1.5"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#2e6872" stroke-width="5" opacity=".52"/>
+ <path d="M16 30h9l4-7h8m1 31h10l7-9v-5m-33 8 4 5h4" fill="none" stroke="#8ff3d4" stroke-width="1.05" opacity=".76"/>
+ <path d="M19 36h4m27-14 4 5m-3 23-3 3" fill="none" stroke="#fa80b7" stroke-width="1.25"/>
+ <g fill="#8ff3d4"><circle cx="16" cy="30" r="1.55"/><circle cx="37" cy="23" r="1.4"/><circle cx="55" cy="40" r="1.4"/><circle cx="38" cy="54" r="1.4"/></g>
+ <g transform="translate(0 1.35)" fill="#2e6872" opacity=".92" stroke="#2e6872" stroke-width="3"><path d="m15 36 10-11 9 1 5 5-6 6-5-5-7 6 7 6 17-17 8-1 9 11-9 11-8 1-6-5 6-6 5 4 6-6-6-6-17 17-9 1z"/><path d="M21 37l6-6m19 14 4 1 7-8" fill="none" stroke="#d6fff5" stroke-width="1.3"/></g>
+ <g fill="#8ff3d4" stroke="#241b2b" stroke-width=".85"><path d="m15 36 10-11 9 1 5 5-6 6-5-5-7 6 7 6 17-17 8-1 9 11-9 11-8 1-6-5 6-6 5 4 6-6-6-6-17 17-9 1z"/><path d="M21 37l6-6m19 14 4 1 7-8" fill="none" stroke="#d6fff5" stroke-width="1.3"/></g>
+</g>
+</svg>

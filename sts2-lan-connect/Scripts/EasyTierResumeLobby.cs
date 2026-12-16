@@ -110,9 +110,13 @@ internal static class EasyTierResumeLobby
         }
     }
 
-    internal static LoadRunLobby? GetLobby(NSubmenu? screen)
+    internal static LoadRunLobby? GetLobby(NSubmenu? screen) =>
+        GodotObject.IsInstanceValid(screen) && screen!.IsVisibleInTree() ? ReadLobby(screen) : null;
+
+    // The lobby room-code UI already checks the active visible screen. Keep
+    // the native saved-lobby field selection shared between the two callers.
+    internal static LoadRunLobby? ReadLobby(NSubmenu? screen)
     {
-        if (!GodotObject.IsInstanceValid(screen) || !screen!.IsVisibleInTree()) return null;
         var field = screen switch
         {
             NMultiplayerLoadGameScreen => StandardLobby,

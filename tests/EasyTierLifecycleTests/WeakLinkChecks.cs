@@ -15,7 +15,7 @@ internal static class WeakLinkChecks
                 if (policy==PacketPolicy.Single) baseline=result.Missing;
                 if (loss==0 && result.Missing!=0 || result.Missing>baseline ||
                     loss>0 && policy!=PacketPolicy.Single && result.Missing>=baseline ||
-                    loss==0 && policy==PacketPolicy.Smart && result.Extra!=0 ||
+                    pattern=="random10" && policy==PacketPolicy.Smart && result.Repaired==0 ||
                     pattern=="random25" && policy==PacketPolicy.Extreme && result.Repaired==0)
                     throw new Exception($"Unexpected delivery for {pattern} {policy}");
                 Console.WriteLine($"PASS weak pattern={pattern} policy={policy} sent=2000 missing={result.Missing} repaired={result.Repaired} baseBytes={result.Base} extraBytes={result.Extra}");
@@ -40,14 +40,21 @@ internal static class WeakLinkChecks
             random.NextBytes(data);
             byte[] frame = BondTransport.Frame(data,(ulong)i+1);
             expected.Add((ulong)i+1,frame);
-            int copies = pacing.Copies(policy,new PathQuality(110,12,loss/100d,12),now,false);
-            var parity = copies==2 && pacing.UseParity(policy,new PathQuality(110,12,loss/100d,12),now) ? encoder.Push(frame,now) : null;
+            var quality = new PathQuality(110,12,loss/100d,12);
+            bool smart = policy == PacketPolicy.Smart;
+            pacing.Availability.Observe(true, now);
+            pacing.Budget.Update(policy, quality, now, false);
+            int copies = smart
+                ? AdaptiveAvailability.TargetCopies(pacing.Availability.Tier,(ulong)i+1,0)
+                : pacing.Copies(policy,quality,now,false);
+            var repeat = smart && copies >= 2 ? pacing.SmartRepeat(frame,quality,now,false) : frame;
+            var parity = policy == PacketPolicy.Extreme ? encoder.Push(frame,now) : null;
             for (int lane=0;lane<3;lane++)
             {
                 long at = now+lane*20;
                 bool drop = burst ? at%1000<100 : random.Next(100)<loss;
                 int lag=random.Next(30,151);
-                byte[]? message = lane<copies ? frame : lane==2 ? parity : null;
+                byte[]? message = lane==0 ? frame : lane==1 && copies>=2 ? repeat : lane==2 ? parity : null;
                 if (message==null) continue;
                 if (lane==0) original+=message.Length;
                 else if (limiter.Reserve(pacing.Budget,message.Length,true,at)) extra+=message.Length;

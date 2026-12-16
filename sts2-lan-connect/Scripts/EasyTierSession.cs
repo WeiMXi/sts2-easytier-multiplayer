@@ -116,6 +116,18 @@ internal static class EasyTierSession
     }
 
     private static TransportSession? _process;
+    private static (string Name, ManagedProof.AdaptiveAvailability State)? _guestAvailability;
+
+    private static ManagedProof.AdaptiveAvailability GuestAvailability(EasyTierRoom room)
+    {
+        lock (Gate)
+        {
+            if (_guestAvailability is { } current && current.Name == room.Name) return current.State;
+            var state = new ManagedProof.AdaptiveAvailability();
+            _guestAvailability = (room.Name, state);
+            return state;
+        }
+    }
     private static EasyTierHudEndpoint? _hudEndpoint;
     private static INetGameService? _hudService;
     private static Action<NetErrorInfo>? _onDisconnected;
@@ -179,6 +191,10 @@ internal static class EasyTierSession
                     service.IsConnected ? SessionPhase.Active : SessionPhase.Handshake))
                 throw new InvalidOperationException("此远程房间已绑定游戏连接。");
             _hudService = service;
+            RoomTopologySession.Attach(service);
+            RunNetworkAwards.Attach(service, lease.Room);
+            SteamBackupSession.Attach(service, _process?.Bond);
+            InPlaceReloadSession.Attach(service);
             if (service is NetHostGameService hosted) LanHostSendGuard.Track(hosted);
             // Register before either peer starts probing. Early hellos are retried by the
             // sender. Only a locally verified pair can process a control message.
@@ -212,7 +228,17 @@ internal static class EasyTierSession
                     string reasonName = reason.GetReason().ToString();
                     EasyTierRunRecovery.ReportServiceDisconnected(service, reason);
                     EasyTierDiagnostics.Disconnected(lease.Diagnostic, reasonName, reason.SelfInitiated);
-                    if (!lease.Host) lease.Progress?.NoteNativeFailure(reasonName);
+                    if (!lease.Host)
+                    {
+                        lease.Progress?.NoteNativeFailure(reasonName);
+                        if (!Lifecycle.Stopping && Lifecycle.Phase == SessionPhase.Active &&
+                            !reason.SelfInitiated && reason.GetReason() is NetError.Timeout or NetError.UnknownNetworkError &&
+                            _guestAvailability is { } adaptive && adaptive.Name == lease.Room.Name)
+                            adaptive.State.MarkDisconnected(Environment.TickCount64);
+                        else if (reason.SelfInitiated && reason.GetReason() == NetError.Quit &&
+                            _quickHold is null && _guestAvailability is { } voluntary && voluntary.Name == lease.Room.Name)
+                            _guestAvailability = null;
+                    }
                     if (_quickHold is { } hold && ReferenceEquals(hold.Lease, lease)
                         && ReferenceEquals(hold.Service, service) && !hold.Expired(Environment.TickCount64)
                         && reason.GetReason() == NetError.Quit && reason.SelfInitiated == lease.Host && Lifecycle.Move(lease, SessionPhase.Held))
@@ -247,6 +273,8 @@ internal static class EasyTierSession
             service.Disconnected += _onDisconnected;
         }
     }
+
+    internal static bool AwardsQuickReloadHeld { get { lock (Gate) return _quickHold is not null; } }
 
     internal static bool ShouldDrainGuestLobbyQuit(bool host, bool stopping, NetError reason,
         bool selfInitiated, bool runInProgress) =>
@@ -323,6 +351,11 @@ internal static class EasyTierSession
         if (!drainDirect) ClearDirectPairs();
         if (_hudService is not null && _onDisconnected is not null)
             _hudService.Disconnected -= _onDisconnected;
+        RoomTopologySession.Attach(null);
+        RunNetworkAwards.Attach(null, null);
+        InPlaceReloadSession.Attach(null);
+        if (drainDirect) SteamBackupSession.DrainGuestQuit();
+        else SteamBackupSession.Attach(null, null);
         _hudService = null;
         _onDisconnected = null;
     }
@@ -389,6 +422,8 @@ internal static class EasyTierSession
             }
         }
         DisconnectGame(serviceToDisconnect);
+        if (RoomTopologySession.NeedsTick)
+            RoomTopologySession.Tick(GetHudGameService(), GetHudEndpoint());
     }
 
     internal static INetGameService? GetHudGameService()
@@ -508,7 +543,13 @@ internal static class EasyTierSession
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
                 else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))
                     EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.reopened");
-            },selection.DirectEnabled,selection.EffectivePackets);
+            },selection.DirectEnabled,selection.EffectivePackets switch
+            {
+                ManagedProof.PacketPolicy.Single => ManagedProof.PacketPolicy.Economy120,
+                ManagedProof.PacketPolicy.DualPath => ManagedProof.PacketPolicy.Dual120,
+                _ => selection.EffectivePackets,
+            },
+                !host && selection.EffectivePackets == ManagedProof.PacketPolicy.Smart ? GuestAvailability(room) : null);
             Task starting;
             lock (Gate)
             {
