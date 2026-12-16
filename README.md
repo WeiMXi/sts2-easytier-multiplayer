@@ -1,5 +1,11 @@
 # SpireLink · 四海联机
 
+[![GitHub 最新发布](https://img.shields.io/github/v/release/WeiMXi/sts2-easytier-multiplayer?include_prereleases&label=GitHub&logo=github)](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases)
+[![主分支测试](https://github.com/WeiMXi/sts2-easytier-multiplayer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WeiMXi/sts2-easytier-multiplayer/actions/workflows/ci.yml)
+[![非游戏环境测试的 Mod 代码行覆盖率门槛 50%](https://github.com/WeiMXi/sts2-easytier-multiplayer/actions/workflows/coverage.yml/badge.svg?branch=main)](https://github.com/WeiMXi/sts2-easytier-multiplayer/actions/workflows/coverage.yml)
+[![GitHub 下载量](https://img.shields.io/github/downloads/WeiMXi/sts2-easytier-multiplayer/total?label=Downloads&logo=github)](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases)
+[![Mega Crit 对 0.2.27 上传包的审核状态](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmodstatus.megacrit.com%2Fv1%2F3852874770-08e9df7f9cddd02f5c85133256dfd71d0ae09226da12ee82e6ef636e5c0f3cad.json&query=%24.state&label=Mega%20Crit%20v0.2.27&logo=steam&color=blue&cacheSeconds=300)](https://modstatus.megacrit.com/v1/3852874770-08e9df7f9cddd02f5c85133256dfd71d0ae09226da12ee82e6ef636e5c0f3cad.json)
+
 **四海之内，皆可爬塔。**\
 *Across the world, up the Spire together.*
 
@@ -7,7 +13,7 @@
 
 💬 队内聊天　📜 战斗日志　🔄 快速 SL　👻 夺舍重生
 
-[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 手动安装版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.52) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
+[在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 手动安装版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
 
 SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非官方联机 Mod，支持最多 **16 人**（含房主）。同一局域网可以直接输入 IP 加入。异地联机可以用 Steam 邀请、好友房间列表或房间码。无需另开 EasyTier 客户端，也无需安装虚拟网卡。
 
@@ -15,12 +21,29 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 
 **v0.2.52** 工坊订阅和 GitHub 手动安装使用同一套游戏文件。你和队友可以各选一种安装方式，只要游戏和 Mod 版本一致，就能一起爬塔。
 
+<details>
+<summary>工坊审核记录与测试范围 · Workshop review & test coverage</summary>
+
+[Mega Crit](https://megacrit.com/sts2-mod-rules/) 按每次上传的文件内容提供审核结果。点击徽章可查看对应上传包的官方记录。顶部徽章对应已核实的 0.2.27 上传包，不能代表后续版本。未列出的版本请勿视为已通过。徽章可能因缓存延迟更新。
+
+| 上传包 | Mega Crit 审核状态 |
+| --- | --- |
+| 0.2.50 | [![0.2.50 审核状态](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmodstatus.megacrit.com%2Fv1%2F3852874770-ac8506dbdafa0e9e4d3b4724a7c8011c930ccb8f5921c6312cf57df5431d4694.json&query=%24.state&label=Mega%20Crit%20v0.2.50&logo=steam&color=blue&cacheSeconds=300)](https://modstatus.megacrit.com/v1/3852874770-ac8506dbdafa0e9e4d3b4724a7c8011c930ccb8f5921c6312cf57df5431d4694.json) |
+| 0.2.32 | [![0.2.32 审核状态](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmodstatus.megacrit.com%2Fv1%2F3852874770-6e36530ff95a3973e9130e9715297a660f14f356085e6e84f918e229c82998bf.json&query=%24.state&label=Mega%20Crit%20v0.2.32&logo=steam&color=blue&cacheSeconds=300)](https://modstatus.megacrit.com/v1/3852874770-6e36530ff95a3973e9130e9715297a660f14f356085e6e84f918e229c82998bf.json) |
+| 0.2.27 | [![0.2.27 审核状态](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmodstatus.megacrit.com%2Fv1%2F3852874770-08e9df7f9cddd02f5c85133256dfd71d0ae09226da12ee82e6ef636e5c0f3cad.json&query=%24.state&label=Mega%20Crit%20v0.2.27&logo=steam&color=blue&cacheSeconds=300)](https://modstatus.megacrit.com/v1/3852874770-08e9df7f9cddd02f5c85133256dfd71d0ae09226da12ee82e6ef636e5c0f3cad.json) |
+
+覆盖率徽章显示主分支是否达到 50% 的行覆盖率门槛。仅统计无需游戏即可测试的 Mod 源文件，排除测试代码，跨项目重复行只计算一次。点击徽章打开最近一次运行的 Summary，可查看实测百分比和行数。
+
+Each review badge tracks one specific Workshop upload. Approval does not carry over to later builds. The coverage check measures mod source lines linked into portable tests only. Open the latest workflow summary for the measured percentage.
+
+</details>
+
 ## 选择一种安装方式
 
 | 安装方式 | 安装方法 |
 | --- | --- |
 | Steam 创意工坊版 | 点击上方订阅链接，下载完成后在游戏中启用 |
-| GitHub 手动安装版 | 下载 `sts2-lan-connect-v0.2.52-github.zip`，将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 |
+| GitHub 手动安装版 | 在 Releases 下载对应版本的手动安装 ZIP（0.2.52 起以 `-github.zip` 结尾），将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 |
 
 **旧版保险箱用户请留意**　升级前请先用旧版取出需要的房间码。新版只在本次游戏运行期间记住房间码，不会读取或删除原有的加密文件。
 
@@ -61,14 +84,14 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 
 💬 Team chat · 📜 Combat log · 🔄 Quick Reload · 👻 Character takeover
 
-SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/tag/v0.2.52). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the GitHub ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the GitHub ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
 **v0.2.52** Steam and GitHub players can join the same room. Both installs use identical game files. If you used the old room code vault, retrieve any codes you need before upgrading. Your old encrypted files stay in place.
 
 ### Install and play
 
 1. Use a game build with ModStorage. Back up saves and settings. Remove old manual installs and avoid other lobby expansion mods.
-2. Subscribe on Steam or download `sts2-lan-connect-v0.2.52-github.zip` from the release above. Install only one copy. Room codes last for the current session only.
+2. Subscribe on Steam or download the manual install ZIP from Releases (ending in `-github.zip` from 0.2.52 onward). Install only one copy. Room codes last for the current session only.
 3. Host a remote room from Multiplayer. Accept an invite, pick a friend’s room or enter the full code privately. The ten-digit reference number is for troubleshooting only. For LAN play, connect by IP without a relay.
 4. Plan moves in chat or switch to the combat log for cards played, damage and block. Quick Reload in the pause menu returns the group to the last autosave and shows who has rejoined.
 5. To resume a save, the original host opens it and checks characters, HP and seat status. With approval, a Steam friend can take over an unbound empty seat. If changing relays, share the new code privately.
