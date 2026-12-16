@@ -117,10 +117,6 @@ using (var op = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Sta
 }
 
 const string sensitive = "SYNTHETIC-PRIVATE-DATA";
-Check(EasyTierDiagnostics.ClassifyCore("get_redirected_url: https://example.invalid/" + sensitive)
-    == "core.https.discovery", "HTTPS discovery logged as a category, not a URL");
-Check(EasyTierDiagnostics.ClassifyCore("get txt record: " + sensitive) == "core.txt.answer", "TXT phase classified");
-Check(EasyTierDiagnostics.ClassifyCore("srv_lookup response: " + sensitive) == "core.srv.answer", "SRV phase classified");
 Check(EasyTierDiagnostics.ClassifyNative("ENetHost", "Acknowledging handshake for peer with ID " + sensitive)
     == "game.enet.host_ack_attempt", "native host ACK classified");
 Check(EasyTierDiagnostics.ClassifyNative("UnrelatedMod", "Sending handshake with net ID " + sensitive) is null,
@@ -334,9 +330,10 @@ foreach (bool cancel in new[] { true, false })
 TransportSession SilentSession() => new(sampleRoom, true, LoopbackTransport.HostIp, 33771,
     [(0, sampleRoom.RelayKey!, endpoint)], true, false, RoutingMode.Automatic, _ => {});
 var stopped = SilentSession();
+Check(!stopped.IsCompleted, "idle transport is available before startup");
 stopped.Stop();
 try { await stopped.Start(default); throw new Exception("restarted stopped transport"); }
-catch (OperationCanceledException) { Check(stopped.HasExited, "stop before start is terminal"); }
+catch (OperationCanceledException) { Check(stopped.IsCompleted, "stop before start is terminal"); }
 for (int i = 0; i < 20; i++)
 {
     var pending = SilentSession();
@@ -345,19 +342,28 @@ for (int i = 0; i < 20; i++)
     try { await starting.WaitAsync(TimeSpan.FromSeconds(3)); throw new Exception("silent relay joined"); }
     catch (OperationCanceledException) { }
     await pending.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    if (!pending.IsCompleted) throw new Exception("completion not reflected after stop");
 }
 Check(true, "20 concurrent startup and repeated stop cycles complete cleanly");
 
+var faulted = EasyTierDiagnostics.Begin(false);
+EasyTierDiagnostics.Native("ENetHost", "Acknowledging handshake for peer with ID " + sensitive);
+EasyTierDiagnostics.End(faulted, transportFaulted: true);
+EasyTierDiagnostics.SaveReport("diagnostic check");
+var faultReport = WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)!;
+Check(faultReport.Contains("game.enet.host_ack_attempt") && faultReport.Contains("easy.stop transport_faulted=True")
+    && !faultReport.Contains(sensitive), "faulted transport exports native categories without private input");
+
 var attempt = EasyTierDiagnostics.Begin(true);
-EasyTierDiagnostics.Attach(attempt, new EasyTierHudEndpoint(0,"","test","local",0));
-EasyTierDiagnostics.End(attempt,0);
+EasyTierDiagnostics.Attach(attempt, new EasyTierHudEndpoint("test","local",0));
+EasyTierDiagnostics.End(attempt, transportFaulted: false);
 for (int i=0; i<530; ++i) EasyTierDiagnostics.Note(null, "test.overflow");
 WorkshopStorage.Data.RejectWrite = true;
 EasyTierDiagnostics.Tick();
 WorkshopStorage.Data.RejectWrite = false;
 EasyTierDiagnostics.SaveReport("health summary");
 var written = WorkshopStorage.Data.ReadText("log.txt") ?? "";
-Check(written.Contains("easy.config") && written.Contains("easy.stop"), "ModStorage receives diagnostic session boundaries");
+Check(written.Contains("easy.config") && written.Contains("easy.stop transport_faulted=False"), "ModStorage receives diagnostic session boundaries");
 
 Check(written.Contains("diagnostic.queue_overflow dropped=21"), "ModStorage reports the exact overflow without losing the first events");
 

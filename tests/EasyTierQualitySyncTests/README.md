@@ -1,3 +1,11 @@
-# Native network-quality synchronization fixture
+# Native network-quality synchronization
 
-Build this project in .NET 9 / Godot 4.5.1 Mono with `dotnet build -p:Sts2DataDir=/path/to/data_sts2_linuxbsd_x86_64`. Set `QUALITY_GAME` to that data directory, `QUALITY_GAME_PCK` to the installed game's PCK, `QUALITY_MOD_PCK` to the packaged mod PCK, and `QUALITY_MOD` to the DLL being tested. Run the scene in an isolated local-only network namespace: it opens native ENet listeners but no public peers, uses no Steam account, and disables the F9 CLI launch. The v0.1.48 DLL is accepted if it reproduces the mismatch; a fixed DLL must pass the shared-frame assertions.
+Run on Linux with .NET 9, Godot 4.5.1 Mono, iproute2 and unprivileged network namespaces enabled.
+
+```bash
+GODOT=/path/to/godot bash tests/EasyTierQualitySyncTests/run.sh /path/to/data_sts2_linuxbsd_x86_64 /path/to/sts2_lan_connect.dll
+```
+
+The packaged mod PCK must be next to its DLL. Pass the game PCK as a third argument if it is outside the game root. Set QUALITY_SYNC=1 to include this in scripts/test-all.sh full.
+
+The fixture creates an idle managed session without starting the transport. Two native ENet hosts run inside an isolated loopback namespace. Synthetic heartbeat samples verify the roster, F9 tabs, in-run badge, sample expiry, host replacement and cleanup. A missing final assertion fails the run even if Godot exits successfully.

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -8,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace Sts2LanConnect.Scripts;
 
-// Only classified events and numeric counters reach disk. Never store raw child output,
+// Only classified events and numeric counters reach disk. Never store raw exception text,
 // Godot messages, room credentials, endpoints, peer identifiers or packet contents.
 internal static class EasyTierDiagnostics
 {
@@ -69,7 +68,6 @@ internal static class EasyTierDiagnostics
         internal int Number { get; } = Interlocked.Increment(ref _run);
         internal bool Host { get; } = host;
         internal Stopwatch Age { get; } = Stopwatch.StartNew();
-        internal ConcurrentDictionary<string, int> Counts { get; } = new();
         internal EasyTierHudEndpoint? Endpoint;
         internal int SnapshotRunning;
         internal int SnapshotCount;
@@ -143,10 +141,10 @@ internal static class EasyTierDiagnostics
             + $" resolved_relays={endpoint.ResolvedRelayCount} room_relays={endpoint.RoomRelayCount}");
     }
 
-    internal static void End(Attempt a, int exitCode)
+    internal static void End(Attempt a, bool transportFaulted)
     {
         Interlocked.CompareExchange(ref _active, null, a);
-        Note(a, $"easy.stop exit={exitCode}");
+        Note(a, $"easy.stop transport_faulted={transportFaulted}");
     }
 
     internal static void Native(string context, string message)
@@ -198,40 +196,6 @@ internal static class EasyTierDiagnostics
             "JoinFlow" when Has("Failed to connect to the host") || Has("disconnected from host while joining") => "game.join.failed",
             _ => null
         };
-    }
-
-    internal static string? ClassifyCore(string line)
-    {
-        bool Has(string value) => line.Contains(value, StringComparison.OrdinalIgnoreCase);
-        if (Has("get_redirected_url: https://")) return "core.https.discovery";
-        if (Has("get txt record")) return "core.txt.answer";
-        if (Has("srv_lookup response")) return "core.srv.answer";
-        if (Has("resolve txt record failed") || Has("txt_lookup failed") || Has("no valid url found"))
-            return "core.txt.failed";
-        if (Has("no srv record found") || Has("failed to choose a srv record"))
-            return "core.srv.no_candidate";
-        if (Has("address already in use") || Has("os error 10048")) return "core.bind.in_use";
-        if (Has("permission denied") || Has("os error 10013")) return "core.permission_denied";
-        if (Has("connection refused")) return "core.connect.refused";
-        if (Has("timed out") || Has("timeout")) return "core.timeout";
-        if (Has("network is unreachable") || Has("no route to host")) return "core.route.unreachable";
-        if (Has("connect error") || Has("connect failed") || Has("failed to connect")) return "core.connect.failed";
-        if (Has("new peer conn") || Has("tunnel connected") || Has("connect success")) return "core.peer.connected";
-        if (Has(" WARN ") || Has(" ERROR ") || Has("panicked at")) return "core.warning_or_error";
-        return null;
-    }
-
-    internal static void CoreLine(Attempt a, string? line)
-    {
-        if (line is null) return;
-        try
-        {
-            if (ClassifyCore(line) is not { } stage) return;
-            int count = a.Counts.AddOrUpdate(stage, 1, (_, n) => n + 1);
-            if (count <= 3 || count is 10 or 30 or 100)
-                Note(a, $"{stage} count={count}");
-        }
-        catch { /* A diagnostic must never stop output draining or the game. */ }
     }
 
     // Invoked on the game thread from the HUD's existing heartbeat view, even while
@@ -348,7 +312,7 @@ internal static class EasyTierDiagnostics
                 {
                     var via = p.Hops == 1 ? p : links.FirstOrDefault(hop => hop.Id == p.NextHop);
                     var route = (Next: p.Hops == 1 ? p.Id : p.NextHop, Hops: p.Hops, Link: Protocol(via?.Tunnel));
-                    if (route.Next == 0) continue; // Partial CLI result: don't infer a change.
+                    if (route.Next == 0) continue; // Partial route snapshot: don't infer a change.
                     if (a.ObservedRoutes.TryGetValue(p.Id, out var previous) &&
                         (previous.Next != route.Next || previous.Hops != route.Hops ||
                          (previous.Link != "unknown" && route.Link != "unknown" && route.Link != previous.Link)))

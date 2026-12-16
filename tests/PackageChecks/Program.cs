@@ -52,7 +52,7 @@ using (var pe = new PEReader(File.OpenRead(Mod("dll"))))
     }
     var types = metadata.TypeReferences.Select(h => metadata.GetString(metadata.GetTypeReference(h).Name)).ToHashSet();
     var defined = metadata.TypeDefinitions.Select(h => metadata.GetString(metadata.GetTypeDefinition(h).Name)).ToHashSet();
-    if (defined.Contains("DirectLaneLab") || !defined.Contains("WorkshopStorage") ||
+    if (defined.Overlaps(new[] { "LegacySnapshotParser", "IdleTransport", "Probe", "DirectLaneLab" }) || !defined.Contains("WorkshopStorage") ||
         defined.Contains("RoomCodeEnvelope") || defined.Contains("EasyTierRoomStore"))
         throw new InvalidDataException("Wrong edition or test code in DLL");
     Console.WriteLine($"PASS ILOnly and {bodies} method bodies without native imports or embedded resources");

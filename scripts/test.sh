@@ -21,6 +21,10 @@ if [[ -n "${1:-}" ]]; then
             dotnet build "tests/$project" -c Release "-p:Sts2DataDir=$data"
             assembly="$project"; if [[ -f "tests/$project/Test.csproj" ]]; then assembly=Test; fi
             dotnet "tests/$project/bin/Release/net9.0/$assembly.dll" "$data" "$mod"
+            if [[ $project == LanQuickReloadTests ]]; then
+                # A second runtime independently checks that no room survived restart.
+                timeout 15 dotnet "tests/$project/bin/Release/net9.0/$assembly.dll" "$data" "$mod" --read-rooms
+            fi
         done
     fi
 fi

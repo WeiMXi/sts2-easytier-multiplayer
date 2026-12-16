@@ -81,7 +81,7 @@ public partial class Probe : Node
             var hud = (CanvasLayer)New("EasyTierNetworkHud");
             AddChild(hud);
             hud.SetProcess(false);
-            var endpoint = New("EasyTierHudEndpoint", 14000, "", "fixture", "fixture", 0UL, 4, false, true);
+            var endpoint = New("EasyTierHudEndpoint", "fixture", "fixture", 0UL, 4, false, true);
             Set(hud, "_source", endpoint); Set(hud, "_untilState", 720d);
             var root = Local<Control>(hud, "_root");
             var button = Local<Button>(hud, "_toggle");
@@ -94,7 +94,7 @@ public partial class Probe : Node
             Set(hud, "_paintAfter", -1d);
             Invoke(hud, "Layout");
             var poll = Local<object>(hud, "_poll");
-            Check((bool)Invoke(poll, "TryTake", true, false)!, "periodic CLI slot reserved so the scene cannot spawn a CLI");
+            Check((bool)Invoke(poll, "TryTake", true, false)!, "periodic snapshot slot reserved so the scene cannot spawn a snapshot");
             await Frames();
             var buttonBox = button.GetGlobalRect();
             Check(root.IsVisibleInTree() && HasLitPixels(await Screen(), buttonBox), "F9 and its numeric button actually render before loading");
@@ -122,10 +122,10 @@ public partial class Probe : Node
             Check(Local<bool>(hud, "_open"), "F9 key cannot toggle hidden HUD during loading");
             float remaining = (float)(double)Local<double>(poll, "_remaining");
             hud._Process(4d);
-            Check(Local<Task?>(hud, "_job") is null && remaining > 0, "hidden F9 does not submit a new CLI query when its slot opens");
-            // Reserve the now-ready CLI slot to keep the restoration side of
+            Check(Local<Task?>(hud, "_job") is null && remaining > 0, "hidden F9 does not submit a new snapshot query when its slot opens");
+            // Reserve the now-ready snapshot slot to keep the restoration side of
             // the test network-free too.
-            Check((bool)Invoke(poll, "TryTake", true, false)!, "CLI slot becomes ready during hidden phase");
+            Check((bool)Invoke(poll, "TryTake", true, false)!, "snapshot slot becomes ready during hidden phase");
             var quickRoom = New("EasyTierRoom", "sts2-"+new string('a',24), new string('b',48));
             Static("LanQuickReloadProgress", "BeginHost", quickRoom);
             Static("LanQuickReloadProgress", "Tick");

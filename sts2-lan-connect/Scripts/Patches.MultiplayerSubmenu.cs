@@ -208,7 +208,7 @@ internal static class MultiplayerSubmenuPatches
                 bool stopped = EasyTierSession.DisconnectAndStop();
                 EnsureRemoteButtons(submenu, hostButton);
                 if (!stopped)
-                    LanConnectPopupUtil.ShowInfo("正在关闭本机的 EasyTier 联机进程。关闭后可重新创建远程房间。");
+                    LanConnectPopupUtil.ShowInfo("正在关闭本机的 EasyTier 联机会话。关闭后可重新创建远程房间。");
             }));
             parent.AddChild(remote);
             parent.MoveChild(remote, hostButton.GetIndex() + 2);

@@ -8,4 +8,5 @@
   <ItemGroup>
     <Reference Include="sts2" HintPath="$(Sts2DataDir)/sts2.dll" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../IdleTransport.cs" /></ItemGroup>
 </Project>

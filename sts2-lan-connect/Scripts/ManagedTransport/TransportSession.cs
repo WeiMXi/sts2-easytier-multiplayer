@@ -63,7 +63,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
     private bool _stopped;
 
 
-    internal bool HasExited { get { lock (_lifeGate) return _run?.IsCompleted ?? _stopped; } }
+    internal bool IsCompleted { get { lock (_lifeGate) return _run?.IsCompleted ?? _stopped; } }
     internal int SourcePort { set => Volatile.Write(ref _allowed, value); }
     internal Task Completion { get { lock (_lifeGate) return _run ?? Task.CompletedTask; } }
 
@@ -120,7 +120,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
     internal EasyTierHudSnapshot Snapshot(EasyTierHudEndpoint endpoint)
     {
         var peer=Peer;
-        if (peer is null || HasExited) return new([]) { OverviewIssue=EasyTierHudIssue.RpcFailed, DetailIssue=EasyTierHudIssue.RpcFailed };
+        if (peer is null || IsCompleted) return new([]) { OverviewIssue=EasyTierHudIssue.SnapshotUnavailable, DetailIssue=EasyTierHudIssue.SnapshotUnavailable };
         string Ip(uint n)=>new IPAddress(new[] {(byte)(n>>24),(byte)(n>>16),(byte)(n>>8),(byte)n}).ToString();
         var physical=Bond?.Links ?? [(Relay,peer)];
         var active=physical.Where(x=>x.Peer.LinkReady && x.Peer.RelayId!=0).ToArray();

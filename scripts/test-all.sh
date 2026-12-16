@@ -25,6 +25,9 @@ run() {
             data=$(realpath "${2:?provide game data directory}")
             dll=$(realpath "${3:?provide matching release DLL}")
             bash scripts/test.sh "$data" "$dll"
+            if [[ ${QUALITY_SYNC:-0} == 1 ]]; then
+                bash tests/EasyTierQualitySyncTests/run.sh "$data" "$dll"
+            fi
             stress 0
             if [[ -n ${GODOT:-} ]]; then
                 scratch=$(mktemp -d "$PWD/dist/choice-XXXXXXXX")

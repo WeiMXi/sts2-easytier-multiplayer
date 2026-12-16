@@ -149,7 +149,7 @@ internal static class EasyTierUi
             EasyTierNodeSettings.Show(forRemotePlay: true);
             return;
         }
-        // Do not log raw child output or include room credentials in logs/UI.
+        // Do not log raw exception text or include room credentials in logs/UI.
         LanConnectPopupUtil.ShowInfo(FailureHint(error));
     }
 

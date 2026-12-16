@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -19,11 +18,12 @@ AssemblyLoadContext.Default.Resolving += (ctx, n) =>
     return File.Exists(p) ? ctx.LoadFromAssemblyPath(p) : null;
 };
 var modAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[1]));
-if (args.Length == 4 && args[2] == "--read-rooms") VerifyColdProcess(modAssembly, args[3]);
-else Run(modAssembly, args);
+if (args.Length == 3 && args[2] == "--read-rooms") VerifyColdStart(modAssembly);
+else if (args.Length == 2) Run(modAssembly);
+else throw new ArgumentException("Expected game directory, mod DLL and optional --read-rooms");
 
 
-static void Run(Assembly mod, string[] paths)
+static void Run(Assembly mod)
 {
     const BindingFlags s = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     var reload = mod.GetType("Sts2LanConnect.Scripts.LanQuickReload", throwOnError: true)!;
@@ -273,12 +273,7 @@ static void Run(Assembly mod, string[] paths)
         }
     }
 
-    Check(mod.GetType("Sts2LanConnect.Scripts.RoomCodeEnvelope") is null, "workshop has no vault");
-    var startChild = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
-    foreach (string a in new[] { Assembly.GetExecutingAssembly().Location, paths[0], paths[1], "--read-rooms", "workshop" })
-        startChild.ArgumentList.Add(a);
-    using var child = Process.Start(startChild)!;
-    Check(child.WaitForExit(15000) && child.ExitCode == 0, "fresh process has no remembered rooms");
+    Check(mod.GetType("Sts2LanConnect.Scripts.RoomCodeEnvelope") is null, "unified mod has no vault");
 
     void Seed(string map, string reverse, string bits, string value)
     {
@@ -293,11 +288,12 @@ static void Run(Assembly mod, string[] paths)
     }
 }
 
-static void VerifyColdProcess(Assembly mod, string edition)
+static void VerifyColdStart(Assembly mod)
 {
     const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     var state = mod.GetType("Sts2LanConnect.Scripts.EasyTierRememberedRooms",true)!.GetProperty("Current",flags)!.GetValue(null)!;
     if (state.GetType().GetProperty("Host")!.GetValue(state) != null ||
         ((Array)state.GetType().GetProperty("Guests")!.GetValue(state)!).Length != 0)
         throw new InvalidOperationException("Unexpected room after restart");
+    Console.WriteLine("PASS fresh process has no remembered rooms");
 }

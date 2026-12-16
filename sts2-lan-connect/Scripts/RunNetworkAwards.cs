@@ -163,7 +163,7 @@ internal static class RunNetworkAwards
             var endpoint=EasyTierSession.GetHudEndpointForService(host);
             var bonded=EasyTierSession.DiagnosticsBond;
             // Read only bounded, authenticated member routes and counters. No rendered HUD,
-            // JSON/platform CLI, history copy, or network probe is involved.
+            // JSON parsing, history copy, or network probe is involved.
             var routes = bonded is not null && endpoint is not null
                 ? bonded.AwardTargets(admitted.Select(id=>EasyTierHudRoster.DirectToken(endpoint,id)).OfType<string>())
                 : null;

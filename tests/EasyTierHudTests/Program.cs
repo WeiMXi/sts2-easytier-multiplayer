@@ -22,7 +22,7 @@ if (args is ["tags"])
 }
 if (args is ["windows-capture", var winOverview, var winDetails, ..])
 {
-    var snapshot = EasyTierHudReader.Parse(File.ReadAllText(winOverview), File.ReadAllText(winDetails));
+    var snapshot = LegacySnapshotParser.Parse(File.ReadAllText(winOverview), File.ReadAllText(winDetails));
     Check(snapshot.Peers.Any(p => p.Local) &&
         snapshot.Peers.Any(p => !p.Local && !p.Public && p.Hops > 0) &&
         (args.Length < 4 || snapshot.Peers.Any(p => p.Name.Any(c => c > 127))),
@@ -31,7 +31,7 @@ if (args is ["windows-capture", var winOverview, var winDetails, ..])
 }
 if (args is [var summaryPath, var verbosePath])
 {
-    var actual = EasyTierHudReader.Parse(File.ReadAllText(summaryPath), File.ReadAllText(verbosePath));
+    var actual = LegacySnapshotParser.Parse(File.ReadAllText(summaryPath), File.ReadAllText(verbosePath));
     var relay = actual.Peers.Single(p => p.Public);
     var player = actual.Peers.Single(p => p.Token == remoteToken);
     Check(actual.Peers.Single(p => p.Local).Token == localToken, "EasyTier preserves opaque hostname");
@@ -44,7 +44,7 @@ if (args is [var summaryPath, var verbosePath])
 
 var poll = new EasyTierHudPollCadence();
 Check(!poll.TryTake(expanded: false, pending: false) && poll.TryTake(expanded: true, pending: false),
-    "collapsed network panel does not start a CLI query, but first open is immediate");
+    "collapsed network panel does not start a snapshot query, but first open is immediate");
 poll.Advance(2);
 Check(!poll.TryTake(expanded: true, pending: false), "changing detail tabs inside the old two-second interval does not schedule another query");
 poll.Advance(1.75);
@@ -67,7 +67,7 @@ Check(EasyTierHudIdentity.ReadMember(remoteToken,"guest","123",1) is null, "inva
 
 Check(new EasyTierHudReadException(EasyTierHudIssue.TimedOut, EasyTierHudIssue.TimedOut).StatusHint
         == "本机查询超时", "same HUD failure displays one localized reason");
-Check(new EasyTierHudReadException(EasyTierHudIssue.RpcFailed, EasyTierHudIssue.OutputInvalid).StatusHint
+Check(new EasyTierHudReadException(EasyTierHudIssue.SnapshotUnavailable, EasyTierHudIssue.OutputInvalid).StatusHint
         == "概况：本机查询返回错误；详情：返回格式异常", "distinct HUD failures display only safe categories");
 
 string summary = JsonSerializer.Serialize(new object[] {
@@ -86,7 +86,7 @@ string verbose = JsonSerializer.Serialize(new object[] {
         ipv4_addr = new { address = new { addr = 167772161 }, network_length = 24 }, path_latency = 1500 },
         peer = (string?)null }
 });
-var result = EasyTierHudReader.Parse(summary, verbose);
+var result = LegacySnapshotParser.Parse(summary, verbose);
 var local = result.Peers.Single(p => p.Local);
 var direct = result.Peers.Single(p => p.Public);
 var remote = result.Peers.Single(p => p.Id == 33);
@@ -96,8 +96,8 @@ Check(direct.Ip is null && direct.RxPackets == 5 && direct.TxPackets == 7 && dir
 Check(remote.Ip == "10.0.0.1" && remote.LinkMs is null && remote.RxBytes is null && remote.RxPackets is null,
     "route cost is not misrepresented as ping or zero counts");
 Check(result.Path(remote).Contains(" → relay → … → ") && result.Path(remote).Contains("3 跳"), "unknown hops omitted");
-Check(EasyTierHudReader.Parse("[]", "[]").Peers.Count == 0, "empty snapshot");
-var endpoint = new EasyTierHudEndpoint(1, "test", localToken, "本机", localId);
+Check(LegacySnapshotParser.Parse("[]", "[]").Peers.Count == 0, "empty snapshot");
+var endpoint = new EasyTierHudEndpoint(localToken, "本机", localId);
 EasyTierHudRoster.Observe(endpoint, remoteToken, "朋友的主机", remoteSteam.ToString(CultureInfo.InvariantCulture), 41);
 Check(EasyTierHudRoster.Find(endpoint, local)?.SteamId == localId
     && EasyTierHudRoster.Find(endpoint, remote) == new EasyTierHudMember("朋友的主机", remoteSteam, 41),
@@ -118,7 +118,7 @@ Check(EasyTierHudRoster.Find(endpoint, rotatedRemote, at: 190001) is null
     && EasyTierHudRoster.Find(endpoint, local, at: 190001)?.Name == "本机",
     "true service disconnect or Quick SL reset clears remote mappings even if the EasyTier endpoint survives");
 EasyTierHudRoster.Observe(endpoint, remoteToken, "朋友的主机", "", 41);
-var secondRoom = new EasyTierHudEndpoint(2, "test", localToken, "本机", localId);
+var secondRoom = new EasyTierHudEndpoint(localToken, "本机", localId);
 Check(EasyTierHudRoster.Find(secondRoom, remote) is null, "room change discards old associations");
 
 Check(EasyTierHudText.Participant("好友备注", "Steam 名", "游戏名", "主机") == "好友备注", "local Steam alias wins");
@@ -167,17 +167,17 @@ string actualPolicyDetails = """
 [{"route":{"peer_id":33,"hostname":"s2hud-00000000000000000002","cost":2,"next_hop_peer_id":22,
 "cost_latency_first":3,"next_hop_peer_id_latency_first":44}}]
 """;
-var fastEndpoint = new EasyTierHudEndpoint(99, "test", localToken, "本机", localId, latencyFirst:true);
-var fastPath = EasyTierHudReader.Parse(summary, actualPolicyDetails, fastEndpoint).Peers.Single(p => p.Id == 33);
+var fastEndpoint = new EasyTierHudEndpoint(localToken, "本机", localId, latencyFirst:true);
+var fastPath = LegacySnapshotParser.Parse(summary, actualPolicyDetails, fastEndpoint).Peers.Single(p => p.Id == 33);
 Check(fastPath.Hops == 3 && fastPath.NextHop == 44 && fastPath.Ip == "10.0.0.1", "latency-priority uses active path and retains valid IP");
-Check(EasyTierHudReader.Parse(summary, actualPolicyDetails).Peers.Single(p => p.Id == 33).Hops == 2,
+Check(LegacySnapshotParser.Parse(summary, actualPolicyDetails).Peers.Single(p => p.Id == 33).Hops == 2,
     "normal policy keeps least-hop route");
-Check(EasyTierHudReader.Parse("\uFEFF\r\n" + summary, verbose).Peers.Count == 3, "accept BOM with Windows line endings");
+Check(LegacySnapshotParser.Parse("\uFEFF\r\n" + summary, verbose).Peers.Count == 3, "accept BOM with Windows line endings");
 
 Check(EasyTierHudIdentity.Clean("a😀b\u202E", 3) == "a😀", "preserve UTF-16 pairs");
 Check(EasyTierHudIdentity.Clean("abcdef", 0) == "", "zero length limit");
-var managed = EasyTierHudReader.Parse(summary, verbose);
-var endpoint211 = new EasyTierHudEndpoint(0, "", localToken, "本机", localId) { ManagedSnapshot = () => managed };
+var managed = LegacySnapshotParser.Parse(summary, verbose);
+var endpoint211 = new EasyTierHudEndpoint(localToken, "本机", localId) { ManagedSnapshot = () => managed };
 Check(ReferenceEquals(await EasyTierHudReader.ReadAsync(endpoint211), managed), "use live managed snapshot");
 try
 {
@@ -186,6 +186,6 @@ try
 }
 catch (EasyTierHudReadException e)
 {
-    Check(e.Overview == EasyTierHudIssue.RpcFailed && e.Detail == EasyTierHudIssue.RpcFailed,
+    Check(e.Overview == EasyTierHudIssue.SnapshotUnavailable && e.Detail == EasyTierHudIssue.SnapshotUnavailable,
         "no CLI fallback without a managed provider");
 }

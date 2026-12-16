@@ -33,8 +33,7 @@ internal static class LocalStress
             if (Replay(players,loss,outage,seed,true)>baseline)
                 throw new Exception("Additional traffic reduced delivery");
         }
-        using var process = System.Diagnostics.Process.GetCurrentProcess();
-        Console.WriteLine($"PASS stress seed={seed} workingSet={process.WorkingSet64} threads={process.Threads.Count} heap={GC.GetTotalMemory(false)}");
+        Console.WriteLine($"PASS stress seed={seed} workingSet={Environment.WorkingSet} poolThreads={System.Threading.ThreadPool.ThreadCount} heap={GC.GetTotalMemory(false)}");
     }
 
     private static int Replay(int players,int loss,int outage,int seed,bool smart)

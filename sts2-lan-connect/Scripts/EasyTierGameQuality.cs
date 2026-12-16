@@ -6,7 +6,7 @@ using MegaCrit.Sts2.Core.Multiplayer.Game;
 namespace Sts2LanConnect.Scripts;
 
 // A game-thread snapshot shared by the lobby, the in-run roster and F9.
-// It reads the game's existing heartbeat statistics, not the EasyTier CLI.
+// It reads the game's existing heartbeat statistics.
 internal sealed class EasyTierGameQuality(
     EasyTierHudEndpoint endpoint, INetGameService service,
     IReadOnlyDictionary<ulong, EasyTierNetworkHud.Quality> peers,
@@ -34,7 +34,7 @@ internal sealed class EasyTierGameQuality(
     }
 
     // Run before either roster is painted. The endpoint AND service matter:
-    // a Quick SL can recreate the native room while retaining the EasyTier process.
+    // a Quick SL can recreate the native room while retaining the transport session.
     internal static void Refresh()
     {
         var service = EasyTierSession.GetHudGameService();

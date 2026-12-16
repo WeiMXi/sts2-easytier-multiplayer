@@ -1,17 +1,12 @@
 using MegaCrit.Sts2.Core.Multiplayer;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using MegaCrit.Sts2.Core.Platform.Steam;
@@ -56,7 +51,7 @@ internal static class EasyTierSession
     {
         lock(Gate)
         {
-            if (Lifecycle.Phase != SessionPhase.Active || _process is not { } transport) return;
+            if (Lifecycle.Phase != SessionPhase.Active || _transportSession is not { } transport) return;
             long now = Environment.TickCount64;
             long changed = Interlocked.Read(ref _addressChanged);
             if (changed != 0 && now - changed >= 1500 &&
@@ -115,7 +110,7 @@ internal static class EasyTierSession
         }
     }
 
-    private static TransportSession? _process;
+    private static TransportSession? _transportSession;
     private static (string Name, ManagedProof.AdaptiveAvailability State)? _guestAvailability;
 
     private static ManagedProof.AdaptiveAvailability GuestAvailability(EasyTierRoom room)
@@ -166,12 +161,12 @@ internal static class EasyTierSession
 
     internal static ManagedProof.BondTransport? DiagnosticsBond
     {
-        get { lock (Gate) return _process is { HasExited: false } ? _process.Bond : null; }
+        get { lock (Gate) return _transportSession is { IsCompleted: false } ? _transportSession.Bond : null; }
     }
 
     internal static EasyTierHudEndpoint? GetHudEndpoint()
     {
-        lock (Gate) return _process is not null && !_process.HasExited ? _hudEndpoint : null;
+        lock (Gate) return _transportSession is not null && !_transportSession.IsCompleted ? _hudEndpoint : null;
     }
 
     // A client service remains IsConnected=false past transport ACK, until native version checks finish.
@@ -186,7 +181,7 @@ internal static class EasyTierSession
             _hudService = service;
             RoomTopologySession.Attach(service);
             RunNetworkAwards.Attach(service, lease.Room);
-            SteamBackupSession.Attach(service, _process?.Bond);
+            SteamBackupSession.Attach(service, _transportSession?.Bond);
             InPlaceReloadSession.Attach(service);
             if (service is NetHostGameService hosted) LanHostSendGuard.Track(hosted);
             // Register before either peer starts probing. Early hellos are retried by the
@@ -200,7 +195,7 @@ internal static class EasyTierSession
                 }
             };
             service.RegisterMessageHandler(_directHandler);
-            if (_process is not null)
+            if (_transportSession is not null)
             {
                 try
                 {
@@ -242,7 +237,7 @@ internal static class EasyTierSession
                         // on attach; keep the EasyTier child, forward port and virtual route.
                         lease.EnetPath?.Dispose();
                         lease.EnetPath = null;
-                        if (_process is not null) _process.SourcePort = 0;
+                        if (_transportSession is not null) _transportSession.SourcePort = 0;
                         EasyTierDiagnostics.Note(lease.Diagnostic, "easy.quick_reload.held");
                     }
                     else if (ShouldDrainGuestLobbyQuit(lease.Host, Lifecycle.Stopping, reason.GetReason(),
@@ -279,7 +274,7 @@ internal static class EasyTierSession
         {
             if (_lease is not { } lease || !ReferenceEquals(lease.Room, room)
                 || !ReferenceEquals(service, _hudService) || !service.IsConnected
-                || _process is not { HasExited: false } || Lifecycle.Stopping) return false;
+                || _transportSession is not { IsCompleted: false } || Lifecycle.Stopping) return false;
             // Native validation can finish between two lifecycle ticks.
             if (Lifecycle.Phase == SessionPhase.Handshake) Lifecycle.Move(lease, SessionPhase.Active);
             if (Lifecycle.Phase != SessionPhase.Active) return false;
@@ -302,11 +297,11 @@ internal static class EasyTierSession
     internal static bool CanStartQuickReload(EasyTierRoom room, bool host)
     {
         lock (Gate)
-            return _process is null or { HasExited: true } || MatchesDetached(room, host);
+            return _transportSession is null or { IsCompleted: true } || MatchesDetached(room, host);
     }
 
     private static bool MatchesDetached(EasyTierRoom room, bool host) =>
-        Lifecycle.Phase == SessionPhase.Held && _hudService is null && _process is { HasExited: false } &&
+        Lifecycle.Phase == SessionPhase.Held && _hudService is null && _transportSession is { IsCompleted: false } &&
         _quickHold is { } hold && !hold.Expired(Environment.TickCount64) &&
         ReferenceEquals(hold.Lease, _lease) && ReferenceEquals(room, hold.Lease.Room) && host == hold.Lease.Host;
 
@@ -320,7 +315,7 @@ internal static class EasyTierSession
             var fresh = new Lease(previous.ForwardPort, room, host) { Diagnostic = previous.Diagnostic };
             try
             {
-                if (!host) { fresh.EnetPath = new EasyTierEnetMtu(fresh.ForwardPort); _process!.SourcePort = fresh.EnetPath.Port; }
+                if (!host) { fresh.EnetPath = new EasyTierEnetMtu(fresh.ForwardPort); _transportSession!.SourcePort = fresh.EnetPath.Port; }
             }
             catch (SocketException)
             {
@@ -329,7 +324,7 @@ internal static class EasyTierSession
             }
             _quickHold = null;
             if (!Lifecycle.Adopt(previous, fresh)) throw new InvalidOperationException("快速重载会话已失效。");
-            // A fresh lease fences any asynchronous Stop(oldLease) from killing the surviving core.
+            // A fresh lease prevents a delayed Stop(oldLease) from closing the reused transport.
             EasyTierDiagnostics.Note(fresh.Diagnostic, "easy.quick_reload.reused");
             if (!host) LanQuickReloadProgress.NoteGuestRoute(room, localReady: true, enteringHandshake: true);
             return fresh;
@@ -359,7 +354,7 @@ internal static class EasyTierSession
         {
             if (!ReferenceEquals(_lease, lease) || Lifecycle.Stopping)
                 throw new OperationCanceledException("远程联机已取消。");
-            if (_process is null || _process.HasExited)
+            if (_transportSession is null || _transportSession.IsCompleted)
                 throw new InvalidOperationException("远程联机传输已停止。");
             if (lease.EnetPath is { IsRunning: false })
                 throw new InvalidOperationException("EasyTier 本地 ENet 转发已退出。");
@@ -382,13 +377,13 @@ internal static class EasyTierSession
         INetGameService? serviceToDisconnect = null;
         lock (Gate)
         {
-            if (_process is null) return;
+            if (_transportSession is null) return;
             if (_quickHold is { } hold && hold.Expired(Environment.TickCount64))
             {
                 _quickHold = null;
                 if (Lifecycle.Phase == SessionPhase.Held) { StopCore(); return; }
             }
-            if ((_hudEndpoint is not null && _process.HasExited) || _lease?.EnetPath is { IsRunning: false })
+            if ((_hudEndpoint is not null && _transportSession.IsCompleted) || _lease?.EnetPath is { IsRunning: false })
             {
                 serviceToDisconnect = _hudService;
                 StopCore();
@@ -422,7 +417,7 @@ internal static class EasyTierSession
     internal static INetGameService? GetHudGameService()
     {
         lock (Gate)
-            return _hudEndpoint is not null && _process is not null && !_process.HasExited
+            return _hudEndpoint is not null && _transportSession is not null && !_transportSession.IsCompleted
                 ? _hudService : null;
     }
 
@@ -430,13 +425,13 @@ internal static class EasyTierSession
     {
         lock (Gate)
             return service is not null && ReferenceEquals(service, _hudService) &&
-                _process is not null && !_process.HasExited ? _hudEndpoint : null;
+                _transportSession is not null && !_transportSession.IsCompleted ? _hudEndpoint : null;
     }
 
     internal static EasyTierHudEndpoint? GetRecoveryEndpointForService(INetGameService service)
     {
         lock (Gate)
-            return ReferenceEquals(service, _hudService) && _process is { HasExited: false } && !Lifecycle.Stopping
+            return ReferenceEquals(service, _hudService) && _transportSession is { IsCompleted: false } && !Lifecycle.Stopping
                 && !(_quickHold is { } hold && ReferenceEquals(service, hold.Service)
                     && !hold.Expired(Environment.TickCount64)) ? _hudEndpoint : null;
     }
@@ -445,7 +440,7 @@ internal static class EasyTierSession
     {
         lock (Gate)
             return _lease is { } lease && lease.Host == host && ReferenceEquals(service, _hudService)
-                && _process is { HasExited: false } && !Lifecycle.Stopping ? lease.Room : null;
+                && _transportSession is { IsCompleted: false } && !Lifecycle.Stopping ? lease.Room : null;
     }
 
     internal static string RelayKey(Uri uri)
@@ -484,7 +479,7 @@ internal static class EasyTierSession
         var lease = new Lease(port, room, host) { Progress = progress };
         lock (Gate)
         {
-            if (_process is { HasExited: true }) StopCore();
+            if (_transportSession is { IsCompleted: true }) StopCore();
             if (!Lifecycle.Begin(lease)) throw new InvalidOperationException("已有远程联机网络。");
             _startup = startup;
             lease.Diagnostic = EasyTierDiagnostics.Begin(host);
@@ -548,7 +543,7 @@ internal static class EasyTierSession
             {
                 token.ThrowIfCancellationRequested();
                 if (!Lifecycle.Move(lease, SessionPhase.Starting)) throw new OperationCanceledException();
-                _process = managed;
+                _transportSession = managed;
                 starting = managed.Start(token);
             }
             await starting;
@@ -565,7 +560,7 @@ internal static class EasyTierSession
                 }
                 var steamId=SteamInitializer.Initialized ? SteamUser.GetSteamID().m_SteamID : 0UL;
                 EasyTierHudEndpoint ep = null!;
-                ep = new EasyTierHudEndpoint(0,"",managed.Token,EasyTierHudIdentity.Clean(Environment.MachineName,55),steamId,candidates.Length,selection.EffectiveMode == ManagedProof.RoutingMode.LowLatency,selection.RecoveryGrace)
+                ep = new EasyTierHudEndpoint(managed.Token,EasyTierHudIdentity.Clean(Environment.MachineName,55),steamId,candidates.Length,selection.EffectiveMode == ManagedProof.RoutingMode.LowLatency,selection.RecoveryGrace)
                     {
                         EnabledSourceCount = selection.Enabled.Length,
                         ResolvedRelayCount = resolved.Length,
@@ -604,7 +599,7 @@ internal static class EasyTierSession
         lock (Gate) StopCore();
     }
 
-    // Async setup from a previous session can only clean up the process it owns.
+    // Async setup from a previous session can only clean up the transport it owns.
     internal static void Stop(Lease? lease)
     {
         if (lease is null) return;
@@ -642,7 +637,7 @@ internal static class EasyTierSession
         }
 
         // Give the game a chance to perform its own ENet disconnect first. Its event may stop
-        // the process synchronously; Stop(lease) below remains safe in either case.
+        // the transport synchronously; Stop(lease) below remains safe in either case.
         DisconnectGame(service);
         Stop(lease);
         lock (Gate) return !ReferenceEquals(_lease, lease);
@@ -654,7 +649,7 @@ internal static class EasyTierSession
         catch (Exception ex) { Log.Warn($"sts2_lan_connect disconnect failed: {ex.GetType().Name}"); }
     }
 
-    // Process-local counters only. No room IDs, contacts, addresses or external telemetry.
+    // In-memory counters only. No room IDs, contacts, addresses or external telemetry.
     private sealed class StartupStats
     {
         internal long Attempts, Ready, TotalMs;
@@ -684,7 +679,7 @@ internal static class EasyTierSession
     private static ManagedProof.RouteHistory.Snapshot[] _lastHistory = [];
     internal static ManagedProof.RouteHistory.Snapshot[] ReportHistory()
     {
-        lock (Gate) return _process is null ? _lastHistory : _process.Bond?.Histories().ToArray() ?? [];
+        lock (Gate) return _transportSession is null ? _lastHistory : _transportSession.Bond?.Histories().ToArray() ?? [];
     }
 
     private static void StopCore()
@@ -694,20 +689,20 @@ internal static class EasyTierSession
         var startup = _startup;
         _startup = null;
         _ = startup?.CancelAsync();
-        var transport = _process;
+        var transport = _transportSession;
         try
         {
             DetachGameService();
             if (transport is not null) _lastHistory = transport.Bond?.Histories().ToArray() ?? [];
             if (lease.Diagnostic is { } attempt)
-                EasyTierDiagnostics.End(attempt, transport?.Completion.IsFaulted == true ? 1 : 0);
+                EasyTierDiagnostics.End(attempt, transportFaulted: transport?.Completion.IsFaulted == true);
         }
         finally
         {
             _hudEndpoint = null;
             _quickHold = null;
             _guestLobbyQuitDrainUntil = 0;
-            _process = null;
+            _transportSession = null;
             Lifecycle.Clear();
             var path = lease.EnetPath;
             lease.EnetPath = null;
@@ -721,60 +716,5 @@ internal static class EasyTierSession
         using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         sock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         return (ushort)((IPEndPoint)sock.LocalEndPoint!).Port;
-    }
-
-    internal enum RouteProbe { NotProbed, Found, Missing, CommandFailed, OutputInvalid, TimedOut }
-
-    private static bool IsUnavailable(RouteProbe state) =>
-        state is RouteProbe.CommandFailed or RouteProbe.OutputInvalid or RouteProbe.TimedOut;
-
-    internal static bool ShouldTryNativeFromUnknownRoute(bool windows, bool host, bool rpc, bool udp,
-        int unavailableInARow, long elapsedMs, bool quickReload = false) => windows && !host && rpc && udp
-        && unavailableInARow >= 3 && elapsedMs >= (quickReload ? 5_000 : 8_000);
-
-    internal static bool ShouldExtendGuestRoute(bool host, bool quickReload, bool alreadyRetried,
-        bool rpc, bool udp, RouteProbe state) => !host && !quickReload && !alreadyRetried && rpc && udp
-        && (state == RouteProbe.Missing || IsUnavailable(state));
-
-    internal static RouteProbe ParseHostRoute(string output)
-    {
-        try
-        {
-            using JsonDocument parsed = EasyTierHudReader.ReadArray(output);
-            foreach (JsonElement row in parsed.RootElement.EnumerateArray())
-            {
-                if (row.ValueKind == JsonValueKind.Object
-                    && row.TryGetProperty("ipv4", out JsonElement ip)
-                    && ip.ValueKind == JsonValueKind.String
-                    && ip.GetString()?.Split('/')[0] == EasyTierRoom.HostIp
-                    && row.TryGetProperty("path_len", out JsonElement hops)
-                    && hops.ValueKind == JsonValueKind.Number && hops.TryGetInt32(out int count) && count > 0)
-                    return RouteProbe.Found;
-            }
-            return RouteProbe.Missing;
-        }
-        catch (JsonException) { return RouteProbe.OutputInvalid; }
-    }
-
-    internal static bool UdpListenerExists(ushort port)
-    {
-        try
-        {
-            foreach (var ep in IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners())
-                if (ep.Port == port && (ep.Address.Equals(IPAddress.Loopback) || ep.Address.Equals(IPAddress.Any)))
-                    return true;
-            return false;
-        }
-        catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException)
-        {
-            return ProbeByBind(port);
-        }
-    }
-
-    private static bool ProbeByBind(ushort port)
-    {
-        using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        try { sock.Bind(new IPEndPoint(IPAddress.Loopback, port)); return false; }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse) { return true; }
     }
 }

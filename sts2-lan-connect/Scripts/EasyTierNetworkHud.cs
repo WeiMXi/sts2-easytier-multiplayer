@@ -296,7 +296,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             _paintedGameQuality = gameQuality;
             PaintDock(gameQuality);
-            // A native sample doesn't have to wait for a CLI response or tab switch.
+            // A native sample doesn't have to wait for a transport snapshot or tab switch.
             if (show && _open && _source is not null)
             {
                 _paintAfter = -1;
@@ -610,7 +610,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private static string DescribeNodes(EasyTierHudSnapshot snapshot, EasyTierHudEndpoint? endpoint)
     {
-        if (snapshot.Peers.Count == 0 && snapshot.OverviewIssue == EasyTierHudIssue.RpcFailed)
+        if (snapshot.Peers.Count == 0 && snapshot.OverviewIssue == EasyTierHudIssue.SnapshotUnavailable)
             return "暂时无法读取本机网络状态，正在重试…";
         int relays = snapshot.Peers.Count(peer => peer.Public && !peer.Local);
         string selected = endpoint is { RoomRelayCount: > 0 }

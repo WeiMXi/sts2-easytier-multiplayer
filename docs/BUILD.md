@@ -61,3 +61,20 @@ dotnet run --project tests/PackageChecks -c Release -- "$mod"
 使用 bash scripts/test.sh 运行 WeakLinkChecks。每种场景 2000 个确定性帧，间隔 60 毫秒，时延 30 至 150 毫秒。比较干净链路、10% 和 25% 独立丢失、每秒中断 100 毫秒。各组原始帧、丢失和抖动序列一致。智能模式输入为给定的探测丢失率。仅测覆盖层交付，不模拟 ENet 重传或 TCP 拥塞。
 
 本地 ManagedNatFixture 在独立回环网络和临时目录内运行，FIX_PACKETS 支持 Single、Smart、Stable、DualPath 和 Extreme。单路径对照用 FIX_BOND=primary-only，双路径验证用 FIX_BOND=both。额外流量为送入覆盖层队列的副本和校验字节，未计入网络封装。完整构建使用 bash scripts/build-pair.sh /path/to/game。
+
+## 0.2.53 本机会话回归
+
+在 Linux 上设置 `GODOT` 为 Godot 4.5.1 Mono 的绝对路径，`data` 为游戏程序集目录，`stage` 为同一次构建输出的 DLL、JSON 和 PCK 所在目录。完整测试需要本机游戏文件。
+
+```bash
+dotnet run --project tests/PackageChecks -c Release -- "$stage"
+QUALITY_SYNC=1 bash scripts/test-all.sh full "$data" "$stage/sts2_lan_connect.dll"
+```
+
+- 安装包检查读取程序集元数据。即使没有调用任何方法，引用 `System.Diagnostics.Process` 或 `ProcessStartInfo` 也会导致检查失败。该检查只覆盖本地定义的规则，无法预测 Mega Crit 审核结果。
+- `QUALITY_SYNC=1` 增加[原生网络质量测试](../tests/EasyTierQualitySyncTests/README.md)，需要 Linux 用户和网络命名空间、iproute2 和 timeout。测试在隔离的回环网络中运行。快速读档测试由脚本分两次启动，以验证重启后不会保留房间码。
+- [多实例脚本](../scripts/test-loopback.sh)另需本机测试用中继程序。下面的命令只在隔离的 Linux 网络中运行，脚本会在 dist 下单独构建直连实验 DLL。实验 DLL 和中继程序都不应装入游戏。
+
+```bash
+unshare -Urn bash -ec 'ip link set lo up; exec bash scripts/test-loopback.sh "$@"' _ "$data" "$core" "$stage"
+```

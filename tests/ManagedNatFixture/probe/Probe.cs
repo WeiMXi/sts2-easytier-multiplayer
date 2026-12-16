@@ -81,7 +81,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
           .Cast<object>().Any(x=>(string)Get(x,"Text")! == text && (ulong)Get(x,"SenderNetId")! == id);
     void SendChat(string text) => Check((bool)Chat.GetMethod("TrySendLocalMessage",F)!
         .Invoke(null,new object?[]{text,null})!,"native reliable chat accepted locally");
-    object CurrentTransport()=>_session.GetField("_process",F)!.GetValue(null)!;
+    object CurrentTransport()=>_session.GetField("_transportSession",F)!.GetValue(null)!;
     async Task CheckRecovered(INetGameService service,string sent,string expected,ulong sender)
     {
         var original=CurrentTransport(); var peer=Get(original,"Peer")!;
@@ -548,7 +548,16 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         string desiredLadder = Env("FIX_LADDER") ?? "Stable225";
         int desiredLanes = desiredLadder == "Economy120" ? 1 : desiredLadder == "Dual120" ? 2 : 3;
         bool availabilityFixture = Env("FIX_TRI_POLICY") == "1";
-        bool repeated = availabilityFixture || Env("FIX_PACKETS") is "Stable" or "Extreme" || Env("FIX_DUP")=="1" && !one;
+        // Single is migrated to Economy120. Copies on the same lane are expected.
+        bool economy = !availabilityFixture && Env("FIX_DUP") != "1" &&
+            (string.IsNullOrEmpty(Env("FIX_PACKETS")) || Env("FIX_PACKETS") is "Single" or "Economy120");
+        bool repeated = economy || availabilityFixture || Env("FIX_PACKETS") is "Stable" or "Extreme" ||
+            Env("FIX_DUP") == "1";
+        if (economy)
+        {
+            await Wait(() => (int)Get(bond, "PeakAvailabilityLanes")! > 0, "economy relay traffic observed");
+            Check((int)Get(bond, "PeakAvailabilityLanes")! == 1, "Economy120 uses one lane even with extra copies");
+        }
         if (availabilityFixture)
         {
             await Wait(() => (int)Get(bond, "PeakAvailabilityLanes")! == desiredLanes,
@@ -794,7 +803,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
     async Task Host()
     {
         var lease=await Lease(true);
-        var transport=_session.GetField("_process",F)!.GetValue(null);
+        var transport=_session.GetField("_transportSession",F)!.GetValue(null);
         var h=Start(lease);
         var lobby=new StartRunLobby(GameMode.Standard,false,h,this,6);
         Check(lobby.AddLocalHostPlayer(new UnlockState([],[],0,0),0,0).HasValue,"native start lobby host added");
@@ -827,10 +836,10 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         await Wait(()=>Seen("armed"),"guest quick hold armed");
         h.Disconnect(NetError.Quit,false);
         var fresh=await Lease(true,true);
-        Check(!ReferenceEquals(lease,fresh)&&ReferenceEquals(transport,_session.GetField("_process",F)!.GetValue(null)),
+        Check(!ReferenceEquals(lease,fresh)&&ReferenceEquals(transport,_session.GetField("_transportSession",F)!.GetValue(null)),
               "host quick reload issues new lease without restarting transport");
         Static("Stop",lease);
-        Check(ReferenceEquals(transport,_session.GetField("_process",F)!.GetValue(null)),"stale host lease cannot stop resumed transport");
+        Check(ReferenceEquals(transport,_session.GetField("_transportSession",F)!.GetValue(null)),"stale host lease cannot stop resumed transport");
         h=Start(fresh);
         var run=Checkpoint();
         if(Env("FIX_COLD")=="1")
@@ -859,7 +868,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             GetTree().Root.RemoveChild(monitor);
             monitor.QueueFree();
             await Wait(()=>completion.IsCompleted, "transport stopped after monitor removal", 5000);
-            Check(_session.GetField("_process",F)!.GetValue(null) is null,
+            Check(_session.GetField("_transportSession",F)!.GetValue(null) is null,
                 "monitor exit releases transport without application shutdown");
             Static("Stop");
         }
@@ -1099,7 +1108,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         var lobby=new StartRunLobby(GameMode.Standard,false,_client!,this,Capacity);
         lobby.InitializeFromMessage(message!.Value);
         Check(_client!.IsConnected && _client.NetId==GuestId,"large-room fixture guest joined real lobby");
-        uint assigned=(uint)Get(Get(_session.GetField("_process",F)!.GetValue(null)!,"Peer")!,"VirtualIp")!;
+        uint assigned=(uint)Get(Get(_session.GetField("_transportSession",F)!.GetValue(null)!,"Peer")!,"VirtualIp")!;
         await CheckHud();
         File.WriteAllText(Path.Combine(_sync,"guest-ready-"+GuestIndex),assigned.ToString());
         BindChat(_client);
@@ -1258,7 +1267,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         var first=await Lease(false);
         var result=await Join(mod,first);
         Check(_client!.IsConnected && _client.NetId==GuestId && _client.HostNetId==1,"guest version and lobby handshake completed");
-        uint assigned=(uint)Get(Get(_session.GetField("_process",F)!.GetValue(null)!,"Peer")!,"VirtualIp")!;
+        uint assigned=(uint)Get(Get(_session.GetField("_transportSession",F)!.GetValue(null)!,"Peer")!,"VirtualIp")!;
         Check(assigned>=0x0a000040 && assigned<=0x0a0000f7,"host assigned the virtual UDP address automatically");
         GD.Print("JOIN_RESULT ", result);
         await CheckHud();
@@ -1279,12 +1288,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(_client!.IsConnected && _client.NetId==GuestId,"same guest rejoined native lobby");
         Signal("rejoined");
         await Wait(()=>Seen("arm"),"host armed");
-        var transport=_session.GetField("_process",F)!.GetValue(null);
+        var transport=_session.GetField("_transportSession",F)!.GetValue(null);
         Check((bool)Static("TryArmQuickReload",_client,_room)!,"guest arms transport reuse");
         Signal("armed");
         await Wait(()=>Seen("resume") && !_client.IsConnected,"host quit and restored load lobby");
         var fresh=await Lease(false,true);
-        Check(!ReferenceEquals(second,fresh)&&ReferenceEquals(transport,_session.GetField("_process",F)!.GetValue(null)),
+        Check(!ReferenceEquals(second,fresh)&&ReferenceEquals(transport,_session.GetField("_transportSession",F)!.GetValue(null)),
               "guest quick reload kept relay transport and re-bound adapter");
         Static("Stop",second);
         var resumed=await Join(mod,fresh);

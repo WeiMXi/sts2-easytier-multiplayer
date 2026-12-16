@@ -62,7 +62,7 @@ public partial class Probe : Node
     {
         Type? session = null;
         NetHostGameService? h1 = null, h2 = null;
-        System.Diagnostics.Process? sentinel = null;
+        object? transport = null;
         try
         {
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -79,7 +79,6 @@ public partial class Probe : Node
             object New(string n, params object?[] a) => a.Length == 0 ? Activator.CreateInstance(T(n), true)!
                 : Activator.CreateInstance(T(n), F, null, a, null)!;
             object? Static(string t, string m, params object?[] a) => Invoke(T(t), null, m, a);
-            bool fixedVersion = mod.GetType("Sts2LanConnect.Scripts.EasyTierGameQuality") != null;
             session = T("EasyTierSession");
             h1 = StartHost();
             const ulong id = 401;
@@ -89,16 +88,16 @@ public partial class Probe : Node
             Heartbeat(a, now, 31, .025f);
             Heartbeat(b, now, 65, .050f);
             Heartbeat(Peer(h1, 403, false), now, 350, .5f);
-            sentinel = System.Diagnostics.Process.Start("/bin/sleep", "45")!;
-            var endpoint = New("EasyTierHudEndpoint", 14000, "", "s2hud-" + new string('a', 20), "fixture", 0UL, 4, false, true);
-            session.GetField("_process", F)!.SetValue(null, sentinel);
+            transport = IdleTransport.Create(T);
+            var endpoint = New("EasyTierHudEndpoint", "s2hud-" + new string('a', 20), "fixture", 0UL, 4, false, true);
+            session.GetField("_transportSession", F)!.SetValue(null, transport);
             session.GetField("_hudEndpoint", F)!.SetValue(null, endpoint);
             session.GetField("_hudService", F)!.SetValue(null, h1);
             string token = "s2hud-" + new string('b', 20);
             Static("EasyTierHudRoster", "Observe", endpoint, token, "peer A", "", id, null);
             void Refresh(NetHostGameService service, long at)
             {
-                if (fixedVersion) Static("EasyTierGameQuality", "Refresh", endpoint, service, at);
+                Static("EasyTierGameQuality", "Refresh", endpoint, service, at);
             }
 
             var list = new VBoxContainer(); AddChild(list);
@@ -116,7 +115,7 @@ public partial class Probe : Node
             peers.SetValue(New("EasyTierHudPeer", 3U, "relay fixture", 0UL, 0UL, null, null, false, true, 1U, 1, 44d, 20UL, null, null, null), 2);
             Set(hud, "_snapshot", New("EasyTierHudSnapshot", peers));
             Call(hud, "SetView", 1);
-            Check((bool)Call(Field<object>(hud, "_poll"), "TryTake", true, false)!, "F9 CLI refresh already spent; fixture starts no CLI");
+            Check((bool)Call(Field<object>(hud, "_poll"), "TryTake", true, false)!, "F9 polling paused for deterministic snapshots");
             void Draw() => Call(hud, "Render");
             bool Panel(string s) => Desc(Field<Control>(hud, "_body")).OfType<Label>().Any(x => x.Text.Contains(s));
             string Dock() => Field<Button>(hud, "_toggle").Text;
@@ -125,36 +124,29 @@ public partial class Probe : Node
             Heartbeat(a, now + 3999, 81, .075f);
             Heartbeat(b, now + 3999, 39, .020f);
             Refresh(h1, now + 3999); Left(); Draw();
-            if (!fixedVersion)
-            {
-                Check(Badge().Contains("31.0 ms") && Panel("81.0 ms"), "BASELINE REPRO: same peer shows 31 ms left and 81 ms in F9");
-                GetTree().Quit(0);
-                return;
-            }
-
             Check(Badge().Contains("31.0 ms") && Panel("31.0 ms") && !Panel("81.0 ms"),
                 "at 3999 ms a forced F9 repaint still uses the exact roster sample");
             Refresh(h1, now + 4000); Left(); hud._Process(0);
-            Check(Badge() == "81.0 ms / 7.5%" && Panel("81.0 ms  ·  丢包 7.5%") && Dock().Contains("最高 81.0 ms"),
-                "four-second sample repaints left, F9 details and maximum without CLI");
-            Check(Panel("44.0 ms") && Panel("直连链路") && Panel("游戏心跳"), "relay metrics are not relabeled as game heartbeats");
+            Check(Badge() == "81.0 ms / 7.5%" && Panel("81.0 ms") && Panel("丢包 7.5%") && Dock().Contains("最高 81.0 ms"),
+                "four-second sample repaints left, F9 details and maximum without another transport poll");
+            Check(Panel("44.0 ms") && !Panel("5.0 ms"), "relay metrics are not relabeled as game heartbeats");
             Call(hud, "SetView", 0); Draw();
             Check(Desc(Field<Control>(hud, "_graph")).OfType<Label>().Any(l => l.Text.Contains("81.0 ms") && l.Text.Contains("游戏")),
                 "topology player card uses the same heartbeat");
             Call(hud, "SetView", 2); Draw();
-            Check(Panel("81.0 ms") && Panel("39.0 ms") && !Panel("350"), "compact shows all ready native peers including a missing CLI peer");
+            Check(Panel("81.0 ms") && Panel("39.0 ms") && !Panel("350"), "compact shows all ready native peers including a peer missing from the snapshot");
             Call(hud, "SetView", 1); Draw();
             Refresh(h1, now + 8000); Left(); hud._Process(0);
             Check(Badge() == "— ms / —%" && !Panel("81.0 ms") && !Panel("5.0 ms") && Dock().Contains("最高 —"),
                 "expired heartbeat is unknown in both surfaces, with no 5 ms EasyTier substitution");
             Set(hud, "_stale", true); Draw();
-            Check(Panel("上次直连链路") && Panel("44.0 ms"), "retained transport sample is marked previous");
+            Check(Field<Label>(hud, "_status").Text.Contains("显示上次线路记录") && Panel("44.0 ms"), "retained transport sample is marked previous");
             h2 = StartHost();
             Heartbeat(Peer(h2, id, true), now + 8001, 127, .001f);
             session.GetField("_hudService", F)!.SetValue(null, h2);
             Refresh(h2, now + 8001); Left(); hud._Process(0);
             Check(Badge() == "127 ms / 0.1%" && Panel("127 ms") && !Panel("81.0 ms"),
-                "same EasyTier process with replacement native host refreshes immediately, with matching RTT precision");
+                "same transport session with replacement native host refreshes immediately, with matching RTT precision");
 
             var run = New("EasyTierRunRosterQuality");
             var runText = new Label();
@@ -168,15 +160,18 @@ public partial class Probe : Node
             Left(); hud._Process(0);
             Check(!Desc(row).OfType<PanelContainer>().Single().Visible && !Dock().Contains("127 ms"),
                 "session cleared: old lobby quality hidden and old maximum removed");
+            Call(transport, "Stop");
+            Check((bool)transport.GetType().GetProperty("IsCompleted", F)!.GetValue(transport)! &&
+                Static("EasyTierSession", "GetHudEndpoint") is null,
+                "stopped transport no longer exposes its HUD endpoint");
             GetTree().Quit(0);
         }
         catch (Exception e) { GD.PushError(e.ToString()); GetTree().Quit(1); }
         finally
         {
-            foreach (string field in new[] { "_process", "_hudService", "_hudEndpoint" })
+            foreach (string field in new[] { "_transportSession", "_hudService", "_hudEndpoint" })
                 session?.GetField(field, F)?.SetValue(null, null);
-            if (sentinel is { HasExited: false }) sentinel.Kill();
-            sentinel?.Dispose();
+            if (transport != null) Call(transport, "Stop");
             h1?.Disconnect(NetError.Quit, true);
             h2?.Disconnect(NetError.Quit, true);
         }

@@ -27,7 +27,7 @@ static void Run(Assembly mod)
     var session = Find("EasyTierSession");
     var prefix = bridge.GetMethod("UseRoomDisplayName", flags)!;
     var endpointConstructor = Find("EasyTierHudEndpoint").GetConstructors().Single();
-    object?[] endpointArgs = [48888, "", "test-token", "test-host", 0UL, 0];
+    object?[] endpointArgs = ["test-token", "test-host", 0UL, 0];
     foreach (ParameterInfo p in endpointConstructor.GetParameters().Skip(endpointArgs.Length))
         endpointArgs = [.. endpointArgs, p.HasDefaultValue ? p.DefaultValue : Activator.CreateInstance(p.ParameterType)];
     var endpoint = endpointConstructor.Invoke(endpointArgs);
@@ -43,15 +43,8 @@ static void Run(Assembly mod)
     Check(PassThrough(PlatformType.None, host), "plain LAN without EasyTier uses original naming");
     var service = DispatchProxy.Create<INetGameService, NameFixtureService>();
     var fixture = (NameFixtureService)(object)service;
-    // Run field initializers (including the lifetime lock) without opening a socket.
-    var constructor = Find("TransportSession").GetConstructors().Single();
-    var parameters = constructor.GetParameters();
-    var room = Find("EasyTierRoom").GetMethod("Create", flags)!.Invoke(null, null);
-    var links = Array.CreateInstance(parameters[4].ParameterType.GetElementType()!, 0);
-    var mode = Activator.CreateInstance(parameters[7].ParameterType);
-    var process = constructor.Invoke([room, true, 0u, (ushort)0, links, false, false,
-        mode, (Action<string>)(_ => { }), false, parameters[10].DefaultValue, parameters[11].DefaultValue]);
-    session.GetField("_process", flags)!.SetValue(null, process);
+    var transport = IdleTransport.Create(Find);
+    session.GetField("_transportSession", flags)!.SetValue(null, transport);
     session.GetField("_hudEndpoint", flags)!.SetValue(null, endpoint);
     session.GetField("_hudService", flags)!.SetValue(null, service);
     try
@@ -74,8 +67,8 @@ static void Run(Assembly mod)
     {
         session.GetField("_hudService", flags)!.SetValue(null, null);
         session.GetField("_hudEndpoint", flags)!.SetValue(null, null);
-        session.GetField("_process", flags)!.SetValue(null, null);
-        process.GetType().GetMethod("Stop", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(process, null);
+        session.GetField("_transportSession", flags)!.SetValue(null, null);
+        transport.GetType().GetMethod("Stop", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(transport, null);
     }
 }
 
