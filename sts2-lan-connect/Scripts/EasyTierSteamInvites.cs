@@ -812,7 +812,8 @@ internal static partial class EasyTierSteamInvites
             if (!_coldChecked)
             {
                 _coldChecked = true;
-                if (EasyTierInviteWire.TryParseArguments(OS.GetCmdlineArgs(), out var destination))
+                if (SteamApps.GetLaunchCommandLine(out string launchArgs, 256) > 0 && !string.IsNullOrEmpty(launchArgs)
+                    && EasyTierInviteWire.TryParseArguments(launchArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries), out var destination))
                     QueueGuest(destination, cold: true);
             }
 

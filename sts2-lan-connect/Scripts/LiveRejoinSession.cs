@@ -113,13 +113,14 @@ internal static class LiveRejoinSession
         h.Patch(attempt,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeGuestRequest)));
         h.Patch(packet,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeHostPacket)) { priority=Priority.First });
         installed=true;
-        // Local developer opt-in in the unshipped candidate. Map rejoin
-        // remains the only offered path in an ordinary launch.
+        // Keep experimental combat rejoin switches out of the shipped build.
+#if STS2_DIRECT_LAB
         if(System.Environment.GetEnvironmentVariable("SPIRELINK_EXPERIMENT_COMBAT_REJOIN")=="1")
             combatExperiment=CombatJoinNativeReplay.Install() && CombatJoinHostJournal.Install();
         pendingChoiceExperiment=combatExperiment &&
             System.Environment.GetEnvironmentVariable("SPIRELINK_EXPERIMENT_COMBAT_CHOICE_REJOIN")=="1" &&
             CombatJoinPendingChoice.Install();
+#endif
     }
 
     private static bool RefreshHost()
