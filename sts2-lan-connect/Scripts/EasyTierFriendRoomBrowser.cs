@@ -78,8 +78,16 @@ internal sealed class EasyTierFriendRoomBrowser
         _nativeButtons.Reparent(lists, keepGlobalTransform: false);
         _nativeButtons.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _nativeButtons.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
-        lists.Resized += () => UpdateNativeListSpace(lists.Size.X);
-        _nativeButtons.ChildOrderChanged += () => UpdateNativeListSpace(lists.Size.X);
+        lists.Resized += () =>
+        {
+            if (GodotObject.IsInstanceValid(lists) && !lists.IsQueuedForDeletion())
+                UpdateNativeListSpace(lists.Size.X);
+        };
+        _nativeButtons.ChildOrderChanged += () =>
+        {
+            if (GodotObject.IsInstanceValid(lists) && !lists.IsQueuedForDeletion())
+                UpdateNativeListSpace(lists.Size.X);
+        };
         UpdateNativeListSpace(lists.Size.X);
 
         // Don't let the native "no friends" text or its refresh spinner cover
@@ -105,6 +113,7 @@ internal sealed class EasyTierFriendRoomBrowser
 
     private void UpdateNativeListSpace(float width)
     {
+        if (!GodotObject.IsInstanceValid(_nativeButtons) || _nativeButtons.IsQueuedForDeletion()) return;
         var cards = _nativeButtons.GetChildren().OfType<Control>()
             .Where(card => !card.IsQueuedForDeletion()).ToArray();
         float cardWidth = 384, cardHeight = 100;

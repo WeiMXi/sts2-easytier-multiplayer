@@ -693,7 +693,7 @@ internal static class EasyTierSession
         Lifecycle.Stop(lease);
         var startup = _startup;
         _startup = null;
-        _ = startup?.CancelAsync();
+        try { startup?.Cancel(); } catch (ObjectDisposedException) { }
         var transport = _process;
         try
         {

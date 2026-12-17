@@ -244,15 +244,14 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             if (Env("FIX_STEAM_CONTINUITY") == "1")
             {
                 // Stay disconnected from every EasyTier relay longer than the
-                // smart pacing outage threshold. The game is still exchanging
-                // packets over the verified Steam path, so do not flag outage.
+                // smart pacing outage threshold. Steam backup keeps the game
+                // alive independently and is not counted as a smart route.
                 await Task.Delay(2_500);
                 string strategy = (string)Call(bond,"PacketStrategy",address);
                 Check((int)Get(bond,"ReadyPaths")! == 0 && Ready() && service.IsConnected,
                     "all relays still stopped after outage threshold; Steam and native ENet remain connected");
-                Check(strategy.Contains("智能加速") && strategy.Contains("每路 2 倍")
-                    && !strategy.Contains("等待恢复") && !strategy.Contains("10 分钟"),
-                    "Steam-only path keeps smart speed at its original tier and does not pause downgrade: " + strategy);
+                Check(strategy.Contains("智能加速") && strategy.Contains("等待恢复"),
+                    "Steam-only backup does not count as a smart route and lets smart speed flag EasyTier outage: " + strategy);
             }
             if(Env("FIX_INPLACE")=="1")await CheckInPlaceOverSimulatedSteam(service,isHost,other);
             Signal("steam-done-"+role);

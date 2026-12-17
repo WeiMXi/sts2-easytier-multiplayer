@@ -80,5 +80,27 @@ internal static partial class EasyTierSteamInvites
             else { timer.Stop(); box.ResetSize(); }
         };
         timer.Timeout += Refresh;
+        void TearDown()
+        {
+            if (!GodotObject.IsInstanceValid(box)) return;
+            timer.Stop();
+            box.Hide();
+            box.QueueFree();
+        }
+        void OnDisconnected(MegaCrit.Sts2.Core.Entities.Multiplayer.NetErrorInfo _) => TearDown();
+        void OnVisibilityChanged()
+        {
+            if (!GodotObject.IsInstanceValid(box)) return;
+            if (!host.IsConnected || EasyTierResumeLobby.GetLobby(screen) is not { } lobby ||
+                !ReferenceEquals(lobby.NetService, host) || RunManager.Instance.IsInProgress)
+                TearDown();
+        }
+        host.Disconnected += OnDisconnected;
+        screen.VisibilityChanged += OnVisibilityChanged;
+        box.TreeExiting += () =>
+        {
+            host.Disconnected -= OnDisconnected;
+            if (GodotObject.IsInstanceValid(screen)) screen.VisibilityChanged -= OnVisibilityChanged;
+        };
     }
 }

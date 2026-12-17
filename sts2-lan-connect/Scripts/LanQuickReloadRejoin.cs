@@ -188,16 +188,18 @@ internal static class LanQuickReloadRejoin
     private static void Observe(INetGameService? service)
     {
         if (ReferenceEquals(service, _observedService)) return;
-        if (_observedService is { } previous)
-        {
-            previous.UnregisterMessageHandler(NoticeHandler);
-            if (_disconnected is not null) previous.Disconnected -= _disconnected;
-        }
-        _observedService = service;
+        INetGameService? previous = _observedService;
+        Action<NetErrorInfo>? previousDisconnected = _disconnected;
+        _observedService = null;
         _disconnected = null;
+        if (previous is not null)
+        {
+            try { previous.UnregisterMessageHandler(NoticeHandler); } catch (Exception) { }
+            if (previousDisconnected is not null)
+                try { previous.Disconnected -= previousDisconnected; } catch (Exception) { }
+        }
         if (service is null) return;
-        service.RegisterMessageHandler(NoticeHandler);
-        _disconnected = error =>
+        Action<NetErrorInfo> disconnected = error =>
         {
             if (_guestNotice is not { } offer || !ReferenceEquals(offer.Client, service)) return;
             if (!error.SelfInitiated && CanPromptForQuit(error.GetReason(), System.Environment.TickCount64, offer.ExpiresAt))
@@ -205,7 +207,18 @@ internal static class LanQuickReloadRejoin
             else
                 CancelGuestOffer(offer);
         };
-        service.Disconnected += _disconnected;
+        try
+        {
+            service.RegisterMessageHandler(NoticeHandler);
+            service.Disconnected += disconnected;
+            _observedService = service;
+            _disconnected = disconnected;
+        }
+        catch (Exception ex)
+        {
+            try { service.UnregisterMessageHandler(NoticeHandler); } catch (Exception) { }
+            Log.Warn($"sts2_lan_connect quick reload observer attach failed: {ex.GetType().Name}");
+        }
     }
 
     internal static bool CanPromptForQuit(NetError reason, long now, long expiresAt) =>

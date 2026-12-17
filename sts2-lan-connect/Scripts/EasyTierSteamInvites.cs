@@ -812,7 +812,7 @@ internal static partial class EasyTierSteamInvites
             if (!_coldChecked)
             {
                 _coldChecked = true;
-                if (EasyTierInviteWire.TryParseArguments(OS.GetCmdlineArgs(), out var destination))
+                if (EasyTierInviteWire.TryParseArguments(System.Environment.GetCommandLineArgs(), out var destination))
                     QueueGuest(destination, cold: true);
             }
 

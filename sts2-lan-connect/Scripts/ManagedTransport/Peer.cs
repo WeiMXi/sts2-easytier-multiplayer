@@ -254,12 +254,16 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                 f=await Receive(ct);
         if (f[8]!=2 || f[9]!=0 || Le(f.AsSpan(12))!=f.Length-16) throw new InvalidDataException($"Expected legacy relay handshake, got type {f[8]}");
         var answer=new Pb(f[16..]);
-        relay=checked((uint)answer.Num(2));
+        ulong rawRelay=answer.Num(2);
+        if (rawRelay==0 || rawRelay>uint.MaxValue)
+            throw new InvalidDataException("Relay handshake identity out of range");
+        uint parsedRelay=(uint)rawRelay;
         shared=answer.Str(5)!=name;
         var gotDigest=answer.Bytes(6);
-        if (relay==0 || relay==id || Le(f)!=relay || answer.Num(1)!=0xd1e1a5e1 || answer.Num(3)!=1 ||
+        if (parsedRelay==id || Le(f)!=parsedRelay || answer.Num(1)!=0xd1e1a5e1 || answer.Num(3)!=1 ||
             gotDigest.Length!=32 || (shared ? gotDigest.Any(x=>x!=0) : !CryptographicOperations.FixedTimeEquals(gotDigest,digest)))
             throw new InvalidDataException("Relay handshake identity/digest mismatch");
+        relay=parsedRelay;
         lastPong=Environment.TickCount64;
         Volatile.Write(ref linkReady,1);
         report?.Invoke($"handshake relay={relay} shared={shared}");
@@ -324,7 +328,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                         break;
                     }
                     catch (Exception retry) when (!ct.IsCancellationRequested &&
-                        (Transient(retry) || retry is InvalidDataException))
+                        (Transient(retry) || retry is ObjectDisposedException or InvalidDataException))
                     { await CloseLink(ct); }
                 }
             }

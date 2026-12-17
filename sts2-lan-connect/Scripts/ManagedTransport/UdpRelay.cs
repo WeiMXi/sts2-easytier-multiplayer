@@ -30,7 +30,9 @@ internal sealed class UdpRelay : IDisposable
                 byte[] incoming=new byte[32];
                 while(!attempt.IsCancellationRequested)
                 {
-                    int n=await sock.ReceiveAsync(incoming,SocketFlags.None,attempt.Token);
+                    int n;
+                    try { n=await sock.ReceiveAsync(incoming,SocketFlags.None,attempt.Token); }
+                    catch(SocketException e) when(e.SocketErrorCode==SocketError.MessageSize) { continue; }
                     if(n==16 && link.HasHeader(incoming.AsSpan(0,n),2) &&
                        CryptographicOperations.FixedTimeEquals(nonce,incoming.AsSpan(8,8))) return link;
                 }
@@ -65,7 +67,9 @@ internal sealed class UdpRelay : IDisposable
         var packet=new byte[2009];
         while(!ct.IsCancellationRequested)
         {
-            int bytes=await socket.ReceiveAsync(packet,SocketFlags.None,ct);
+            int bytes;
+            try { bytes=await socket.ReceiveAsync(packet,SocketFlags.None,ct); }
+            catch(SocketException e) when(e.SocketErrorCode==SocketError.MessageSize) { continue; }
             if(bytes<=2008 && HasHeader(packet.AsSpan(0,bytes),3) && bytes>=24)
                 return packet[8..bytes];
             if(bytes==8 && HasHeader(packet.AsSpan(0,bytes),4)) throw new EndOfStreamException("UDP relay closed");

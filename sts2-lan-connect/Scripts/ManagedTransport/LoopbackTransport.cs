@@ -76,6 +76,8 @@ internal static class LoopbackTransport
                             UdpReceiveResult got;
                             try { got=await socket.ReceiveAsync(ct); }
                             catch(ObjectDisposedException) { return; }
+                            catch(SocketException) when(!hostSockets.TryGetValue((ip,sport),out var current) || !ReferenceEquals(current.Socket,socket))
+                            { return; }
                             catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset)
                             { continue; }
                             if (got.Buffer.Length<=1400) await peer.SendUdp(ip,GamePort,sport,got.Buffer,ct,owner);
@@ -83,7 +85,9 @@ internal static class LoopbackTransport
                     }));
                 }
                 hostSockets[(ip,sport)] = (mapping.Socket,now);
-                await mapping.Socket.SendAsync(buffer,ct);
+                try { await mapping.Socket.SendAsync(buffer,ct); }
+                catch(ObjectDisposedException) {}
+                catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset) {}
             }
             else if (verifyRoute && ip==HostIp && sport==checkPort && dport==virtualGuestPort &&
                      System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(buffer,nonce))
@@ -93,7 +97,12 @@ internal static class LoopbackTransport
                 int allowedPort=allowedSource?.Invoke() ?? 0;
                 var target=allowedSource is null ? Volatile.Read(ref guestGame)
                     : allowedPort is >0 and <=65535 ? new IPEndPoint(IPAddress.Loopback,allowedPort) : null;
-                if (target is not null) await guestSocket!.SendAsync(buffer,target,ct);
+                if (target is not null)
+                {
+                    try { await guestSocket!.SendAsync(buffer,target,ct); }
+                    catch(ObjectDisposedException) {}
+                    catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset) {}
+                }
             }
         };
         Task guestLoop=host?Task.Delay(Timeout.Infinite,ct):Task.Run(async ()=>
@@ -101,7 +110,11 @@ internal static class LoopbackTransport
             var lastReport=0L;
             while (!ct.IsCancellationRequested)
             {
-                var got=await guestSocket!.ReceiveAsync(ct);
+                UdpReceiveResult got;
+                try { got=await guestSocket!.ReceiveAsync(ct); }
+                catch(ObjectDisposedException) { return; }
+                catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset)
+                { continue; }
                 if (!peer.Route(HostIp,out _))
                 {
                     if (Environment.TickCount64-lastReport>1000) { report?.Invoke("waiting host route"); lastReport=Environment.TickCount64; }

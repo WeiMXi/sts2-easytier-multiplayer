@@ -41,6 +41,7 @@ internal static class InPlaceNativeReload
         }
         catch(Exception ex)
         {
+            h.UnpatchAll("sts2_lan_connect.quicksl.preserve_connection");
             MegaCrit.Sts2.Core.Logging.Log.Warn("SpireLink in-place Quick SL hook is unavailable: "+ex.GetType().Name);
         }
     }

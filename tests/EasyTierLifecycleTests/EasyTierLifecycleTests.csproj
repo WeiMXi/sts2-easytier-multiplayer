@@ -16,6 +16,7 @@
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudReader.cs" Link="EasyTierHudReader.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudText.cs" Link="EasyTierHudText.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/LanConnectConstants.cs" Link="LanConnectConstants.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanConnectNetUtil.cs" Link="LanConnectNetUtil.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRoom.cs" Link="EasyTierRoom.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierInviteWire.cs" Link="EasyTierInviteWire.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRoomStore.cs" Link="EasyTierRoomStore.cs"/>

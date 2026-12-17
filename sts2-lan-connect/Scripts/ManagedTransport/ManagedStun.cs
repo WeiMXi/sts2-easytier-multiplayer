@@ -108,7 +108,9 @@ internal static class ManagedStun
                     uri.Scheme is not ("udp" or "stun") || uri.UserInfo.Length!=0 ||
                     uri.AbsolutePath is not ("" or "/") || uri.Query.Length!=0 || uri.Fragment.Length!=0) continue;
                 int port=uri.Port<0?3478:uri.Port;
-                var addresses=await Dns.GetHostAddressesAsync(uri.IdnHost.Trim('[',']'),AddressFamily.InterNetworkV6,lookup.Token);
+                IPAddress[] addresses;
+                try { addresses=await Dns.GetHostAddressesAsync(uri.IdnHost.Trim('[',']'),AddressFamily.InterNetworkV6,lookup.Token); }
+                catch(Exception e) when(e is SocketException or ArgumentException) { continue; }
                 var endpoint=addresses.Select(a=>new IPEndPoint(a,port)).FirstOrDefault(ValidCandidate);
                 if(endpoint is not null)return endpoint;
             }

@@ -29,9 +29,19 @@ internal sealed class LanPlayerProfileMessage : INetMessage
 
     public void Deserialize(PacketReader reader)
     {
-        displayName = reader.ReadString();
-        HudToken = reader.ReadString();
-        HudHostname = reader.ReadString();
-        HudSteamId = reader.ReadString();
+        try
+        {
+            displayName = reader.ReadString() ?? string.Empty;
+            HudToken = reader.ReadString() ?? string.Empty;
+            HudHostname = reader.ReadString() ?? string.Empty;
+            HudSteamId = reader.ReadString() ?? string.Empty;
+        }
+        catch (Exception)
+        {
+            displayName = string.Empty;
+            HudToken = string.Empty;
+            HudHostname = string.Empty;
+            HudSteamId = string.Empty;
+        }
     }
 }

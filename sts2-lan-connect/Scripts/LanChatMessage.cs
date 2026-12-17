@@ -22,6 +22,7 @@ internal sealed class LanChatMessage : INetMessage
 
     public void Deserialize(PacketReader reader)
     {
-        text = reader.ReadString();
+        try { text = reader.ReadString() ?? string.Empty; }
+        catch (Exception) { text = string.Empty; }
     }
 }

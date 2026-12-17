@@ -150,6 +150,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private readonly ConcurrentDictionary<uint,ManagedDirectLane> _direct = new();
     private readonly object _directGate=new();
+    private bool _directClosed;
     private UdpClient? _directGuestSocket;
     private CancellationToken _directStop;
     internal uint ResolveDirectTarget(string? token)
@@ -166,7 +167,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         lock(_directGate)
         {
-            if(_directStop.IsCancellationRequested || _direct.ContainsKey(target) ||
+            if(_directClosed || _directStop.IsCancellationRequested || _direct.ContainsKey(target) ||
                 host && !guests.ContainsKey(target) ||
                 !host && (target!=HostIp || _directGuestSocket is null))
                 throw new InvalidOperationException("Direct session is unavailable");
@@ -329,7 +330,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         var pacing=guest?.Pacing ?? localPacing;
         long now=Environment.TickCount64;
         if ((guest?.Policy ?? localPolicy) == PacketPolicy.Smart)
-            pacing.Availability.Observe(selected >= 0 || SteamReady(target), now);
+            pacing.Availability.Observe(selected >= 0, now);
         if(!pacing.FeedbackDue(now)) return;
         // Advisory only. Never feed feedback through ENet or the direct game-frame channel.
         candidates[^1]=null;
@@ -469,15 +470,21 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         }
         if (first == null) return false;
         var history = (guest?.Choice ?? _guestChoice).History;
-        async ValueTask Forward(byte[] frame)
+        async ValueTask<bool> Forward(byte[] frame)
         {
-            if (guest != null) await socket.SendAsync(frame.AsMemory(Header),ct);
-            else await socket.SendAsync(frame.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,localPort),ct);
+            try
+            {
+                if (guest != null) await socket.SendAsync(frame.AsMemory(Header),ct);
+                else await socket.SendAsync(frame.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,localPort),ct);
+            }
+            catch (ObjectDisposedException) { return false; }
+            catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused) { return false; }
             history.Received(frame.Length - Header);
+            return true;
         }
-        await Forward(first);
-        if (second != null) await Forward(second);
-        return true;
+        bool delivered = await Forward(first);
+        if (second != null) delivered |= await Forward(second);
+        return delivered;
     }
 
     internal async Task Run(bool sendRedundant,CancellationToken ct,PacketPolicy? policy=null)
@@ -486,7 +493,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         using var life=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var stop=life.Token;
         using var udp=host?null:new UdpClient(new IPEndPoint(IPAddress.Loopback,port));
-        _directStop=stop;_directGuestSocket=udp;
+        lock(_directGate) { _directClosed=false; _directStop=stop; _directGuestSocket=udp; }
 #if STS2_DIRECT_LAB
         _labStop=stop;
         _labGuestSocket=udp;
@@ -517,7 +524,14 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         {
             await life.CancelAsync();
             foreach(var steamLane in steamBackup.Values) RemoveSteamBackup(steamLane);
-            foreach(uint target in _direct.Keys) await StopManagedDirect(target);
+            ManagedDirectLane[] activeDirect;
+            lock(_directGate)
+            {
+                _directClosed=true;
+                activeDirect=_direct.Values.ToArray();
+                _direct.Clear();
+            }
+            foreach(var directLane in activeDirect) await directLane.DisposeAsync();
 #if STS2_DIRECT_LAB
             DirectLaneLab? lane;
             lock(_labGate) { lane=_lab; _lab=null; }
@@ -532,7 +546,6 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private bool OtherRelayAvailable(Path failed)
     {
-        if (host ? steamBackup.Keys.Any(SteamReady) : SteamReady(HostIp)) return true;
         foreach (var path in paths)
         {
             if (path == failed || !path.Peer.LinkReady) continue;
@@ -880,7 +893,10 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         while(!ct.IsCancellationRequested)
         {
-            var packet=await listener.ReceiveAsync(ct);
+            UdpReceiveResult packet;
+            try { packet=await listener.ReceiveAsync(ct); }
+            catch(ObjectDisposedException) { return; }
+            catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused) { continue; }
             if(packet.RemoteEndPoint.Port==allowed()) Send(HostIp,GuestPort,Game,packet.Buffer,null);
         }
     }

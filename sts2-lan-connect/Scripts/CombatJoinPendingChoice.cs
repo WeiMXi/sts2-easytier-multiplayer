@@ -77,8 +77,8 @@ internal static class CombatJoinPendingChoice
         }
         catch (Exception ex)
         {
+            hook.UnpatchAll("sts2_lan_connect.combat_rejoin.pending_choice");
             MegaCrit.Sts2.Core.Logging.Log.Warn("SpireLink pending-choice observation unavailable: " + ex.GetType().Name);
-            // Partial probes are inert unless all installed successfully.
             return false;
         }
         return true;

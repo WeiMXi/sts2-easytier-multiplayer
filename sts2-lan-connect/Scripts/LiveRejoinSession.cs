@@ -109,10 +109,20 @@ internal static class LiveRejoinSession
             [typeof(ulong),typeof(byte[]),typeof(NetTransferMode),typeof(int)]);
         if(nativeRejoin is null || attempt is null || packet is null || HostBus is null)return;
         var h=new Harmony("sts2_lan_connect.live_rejoin");
-        h.Patch(nativeRejoin,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeNativeRejoin)));
-        h.Patch(attempt,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeGuestRequest)));
-        h.Patch(packet,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeHostPacket)) { priority=Priority.First });
-        installed=true;
+        try
+        {
+            h.Patch(nativeRejoin,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeNativeRejoin)));
+            h.Patch(attempt,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeGuestRequest)));
+            h.Patch(packet,prefix:new HarmonyMethod(typeof(LiveRejoinSession),nameof(BeforeHostPacket)) { priority=Priority.First });
+            installed=true;
+        }
+        catch(Exception ex)
+        {
+            h.UnpatchAll("sts2_lan_connect.live_rejoin");
+            Log.Warn("SpireLink live rejoin hook unavailable: "+ex.GetType().Name);
+            return;
+        }
+#if STS2_DIRECT_LAB
         // Local developer opt-in in the unshipped candidate. Map rejoin
         // remains the only offered path in an ordinary launch.
         if(System.Environment.GetEnvironmentVariable("SPIRELINK_EXPERIMENT_COMBAT_REJOIN")=="1")
@@ -120,6 +130,7 @@ internal static class LiveRejoinSession
         pendingChoiceExperiment=combatExperiment &&
             System.Environment.GetEnvironmentVariable("SPIRELINK_EXPERIMENT_COMBAT_CHOICE_REJOIN")=="1" &&
             CombatJoinPendingChoice.Install();
+#endif
     }
 
     private static bool RefreshHost()

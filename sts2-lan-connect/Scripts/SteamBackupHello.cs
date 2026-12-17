@@ -19,6 +19,11 @@ internal sealed class SteamBackupHello : INetMessage
     }
     public void Deserialize(PacketReader reader)
     {
+        if ((long)reader.Buffer.Length * 8 - reader.BitPosition < 192)
+        {
+            Steam = 0; A = 0; B = 0;
+            return;
+        }
         Steam=reader.ReadULong(64); A=reader.ReadULong(64); B=reader.ReadULong(64);
     }
 }

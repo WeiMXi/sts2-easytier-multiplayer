@@ -34,6 +34,11 @@ internal sealed class LanQuickReloadNotice : INetMessage
 
     public void Deserialize(PacketReader reader)
     {
+        if ((long)reader.Buffer.Length * 8 - reader.BitPosition < 136)
+        {
+            Kind = 0; Recipient = 0; Token = 0;
+            return;
+        }
         Kind = (LanQuickReloadNoticeKind)reader.ReadByte(8);
         Recipient = reader.ReadULong(64);
         Token = reader.ReadULong(64);

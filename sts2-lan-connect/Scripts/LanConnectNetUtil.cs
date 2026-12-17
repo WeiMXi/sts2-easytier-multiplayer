@@ -64,11 +64,17 @@ internal static class LanConnectNetUtil
         {
             ipPart = input[..colonIndex].Trim();
             string portPart = input[(colonIndex + 1)..].Trim();
-            if (!ushort.TryParse(portPart, out port))
+            if (!ushort.TryParse(portPart, out port) || port == 0)
             {
                 error = "端口格式无效，请输入 1-65535 之间的数字。";
                 return false;
             }
+        }
+
+        if (string.Equals(ipPart, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            ip = "127.0.0.1";
+            return true;
         }
 
         if (!IPAddress.TryParse(ipPart, out IPAddress? address) || address.AddressFamily != AddressFamily.InterNetwork)
@@ -83,7 +89,11 @@ internal static class LanConnectNetUtil
 
     public static IReadOnlyList<LanEndpointCandidate> GetLanAddressCandidates()
     {
-        List<LanEndpointCandidate> candidates = NetworkInterface.GetAllNetworkInterfaces()
+        NetworkInterface[] interfaces;
+        try { interfaces = NetworkInterface.GetAllNetworkInterfaces(); }
+        catch (NetworkInformationException) { interfaces = []; }
+
+        List<LanEndpointCandidate> candidates = interfaces
             .Where(nic => nic.OperationalStatus == OperationalStatus.Up)
             .SelectMany(GetInterfaceCandidates)
             .GroupBy(candidate => candidate.Address, StringComparer.Ordinal)

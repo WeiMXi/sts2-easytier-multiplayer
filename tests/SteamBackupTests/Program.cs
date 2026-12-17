@@ -105,6 +105,13 @@ Check(shrunken.SequenceEqual(new[] { 1, 0 }) && cursor == 0,
     "a smaller roster safely normalizes the round robin cursor");
 SteamBackupSendBudget.Pump(0, ref cursor, (_, _) => throw new InvalidOperationException());
 Check(cursor == 0, "an empty roster does not invoke the Steam send callback");
+var dupOut = new SteamBackupPipe(32, aId, bId);
+var dupIn = new SteamBackupPipe(31, bId, aId);
+dupOut.Receive(32, dupIn.Receive(31, dupOut.Probe(now)!, now).Reply!, now);
+Check(dupOut.Offer(Frame(5), now) && dupOut.Offer(Frame(6), now), "queue duplicate-copy and follow-up frames");
+int sendAttempts = 0;
+int partialSent = dupOut.Pump(now, 8, _ => ++sendAttempts == 1);
+Check(sendAttempts == 2 && partialSent == 1, "failed duplicate copy stops pump without consuming extra send slot");
 Console.WriteLine($"CHECKS={tests}");
 
 namespace ManagedProof

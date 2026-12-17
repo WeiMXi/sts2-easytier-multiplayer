@@ -61,7 +61,11 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                     continue;
                 }
                 var (reply,game)=_proof.Receive(datagram.Buffer,ManagedStun.Normalize(datagram.RemoteEndPoint),Environment.TickCount64);
-                if(reply is not null)await _udp.SendAsync(reply,datagram.RemoteEndPoint,token);
+                if(reply is not null)
+                {
+                    try { await _udp.SendAsync(reply,datagram.RemoteEndPoint,token); }
+                    catch(SocketException) {}
+                }
                 if(game is not null && await receive(game,token)) {Interlocked.Increment(ref _rx);Interlocked.Add(ref _rxBytes,game.Length);}
             }
         }
@@ -99,9 +103,13 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                 {
                     long now = Environment.TickCount64;
                     if (_proof.Selected(now) is not { } target || _proof.Game(frame, now) is not { } payload) continue;
-                    await _udp.SendAsync(payload, ManagedStun.OnSocket(_udp, target), token);
-                    Interlocked.Increment(ref _tx);
-                    Interlocked.Add(ref _txBytes, frame.Length);
+                    try
+                    {
+                        await _udp.SendAsync(payload, ManagedStun.OnSocket(_udp, target), token);
+                        Interlocked.Increment(ref _tx);
+                        Interlocked.Add(ref _txBytes, frame.Length);
+                    }
+                    catch (SocketException) {}
                 }
             }
         }

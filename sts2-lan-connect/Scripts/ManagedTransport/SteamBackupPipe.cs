@@ -51,7 +51,7 @@ internal sealed class SteamBackupPipe(ulong remoteSteam, Guid local, Guid remote
             sent++;
             if (Copies(PacketRepair.Number(item.Frame)) == 2)
             {
-                send(wire);
+                if (!send(wire)) break;
                 sent++;
             }
         }

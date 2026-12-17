@@ -48,6 +48,11 @@ internal sealed class LanLobbyCharacterAssignmentMessage : INetMessage
 
     public void Deserialize(PacketReader reader)
     {
+        if ((long)reader.Buffer.Length * 8 - reader.BitPosition < 144)
+        {
+            Kind = 0; Recipient = 0; Nonce = 0; Choices = 0;
+            return;
+        }
         Kind = (LobbyCharacterAssignmentKind)reader.ReadByte(8);
         Recipient = reader.ReadULong(64);
         Nonce = reader.ReadULong(64);

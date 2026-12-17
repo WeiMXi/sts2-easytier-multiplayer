@@ -80,12 +80,21 @@ internal static class LanChatSync
             return false;
         }
 
-        AddEntry(service.NetId, normalized);
-        service.SendMessage(new LanChatMessage
+        try
         {
-            text = normalized
-        });
+            service.SendMessage(new LanChatMessage
+            {
+                text = normalized
+            });
+        }
+        catch (Exception ex)
+        {
+            MegaCrit.Sts2.Core.Logging.Log.Warn($"sts2_lan_connect chat send failed: {ex.GetType().Name}");
+            error = "发送失败，请检查联机连接状态。";
+            return false;
+        }
 
+        AddEntry(service.NetId, normalized);
         error = string.Empty;
         return true;
     }

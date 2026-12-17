@@ -40,6 +40,15 @@ internal sealed class EasyTierInviteLobbyMessage : INetMessage
 
     public void Deserialize(PacketReader reader)
     {
+        if ((long)reader.Buffer.Length * 8 - reader.BitPosition < 392)
+        {
+            Kind = EasyTierInviteLobbyKind.Invalid;
+            Recipient = 0;
+            HostSteamId = 0;
+            Nonce = EmptyToken;
+            Ticket = EmptyToken;
+            return;
+        }
         Kind = (EasyTierInviteLobbyKind)reader.ReadByte(8);
         Recipient = reader.ReadULong(64);
         HostSteamId = reader.ReadULong(64);

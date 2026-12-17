@@ -67,6 +67,8 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 | 高可用 | 优先使用三条已验证线路，每路 1.5–3 倍，步长 0.25 倍 |
 | 主备双发 | 用两条已验证线路，各发 1.2 倍；只有一条时按单路 1.2 倍 |
 
+**Steam 备用链路**在 Steam 登录并完成双向验证后默认常驻启用（固定约 1.2 倍发包），独立于上述策略之外运行，不受智能加速升降档或限流影响，也不计入智能加速的可用/备用线路中。
+
 额外副本和校验包会增加流量。中继拥堵时建议先换节点。直连中断时，若游戏仍在线且中继可用，可切回中继。游戏已提示掉线时请重新入房。
 
 ## 连接与隐私
@@ -84,7 +86,7 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 
 💬 Team chat · 📜 Combat log · 🔄 Quick Reload · 👻 Character takeover
 
-SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Only the GitHub ZIP supports encrypted room history. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
 **v0.2.52** Steam and GitHub players can join the same room. Both installs use identical game files. If you used the old room code vault, retrieve any codes you need before upgrading. Your old encrypted files stay in place.
 
@@ -106,6 +108,8 @@ Press **F9** to inspect latency, packet loss and route changes. Before joining a
 | Smart (default) | Starts at 2× per path and steps down after each stable five-minute interval; after an outage, steps up at least one tier (2× minimum, 3× maximum) and doubles the interval |
 | High availability | Uses up to three verified paths, at a selectable target of 1.5×–3× per path in 0.25× increments |
 | Dual path | Up to two verified paths, 1.2× per path |
+
+**Steam Backup** stays always-on as an independent permanent backup lane once both Steam peers verify reachability (~1.2×), unaffected by Smart acceleration tiers or throttling and not counted among Smart acceleration's routes.
 
 Copies and parity consume additional data. If a relay is congested, try another node. The connection may fall back to a relay if a direct route fails. Rejoin if the game has already disconnected.
 
