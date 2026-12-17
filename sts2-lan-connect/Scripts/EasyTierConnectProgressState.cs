@@ -139,12 +139,12 @@ internal static partial class EasyTierConnectProgress
     private static string Describe(Stage stage) => stage switch
     {
         Stage.HostSave => "开房 1/3：正在读取原多人存档…",
-        Stage.HostLocal => "开房 2/3：正在启动 EasyTier 本地服务…",
+        Stage.HostLocal => "开房 2/3：正在初始化 EasyTier 联机通道…",
         Stage.HostLobby => "开房 3/3：正在启动游戏大厅…",
         Stage.HostReady => "游戏大厅已开放，可以请队友加入。",
         Stage.HostFailed => "房间未开放，请查看开房失败提示。",
-        Stage.GuestLocal => "加入 1/5：正在启动 EasyTier 本地服务…",
-        Stage.GuestRelays => "加入 2/5：本地服务已启动，正在连接节点或直连房主…",
+        Stage.GuestLocal => "加入 1/5：正在初始化 EasyTier 联机通道…",
+        Stage.GuestRelays => "加入 2/5：联机通道已就绪，正在连接节点或直连房主…",
         Stage.GuestRoute => "加入 2/5：已连公共节点，正在查找房主路由…",
         Stage.GuestTransport => "加入 3/5：正在等待房主响应游戏连接…",
         Stage.GuestVersion => "加入 4/5：已连接房主，正在校验游戏与 Mod 版本…",

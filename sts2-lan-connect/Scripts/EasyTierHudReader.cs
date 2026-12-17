@@ -14,21 +14,31 @@ using System.Threading.Tasks;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed class EasyTierHudEndpoint(int port, string cliPath, string token, string hostname, ulong steamId, int configuredPeerCount = 0, bool latencyFirst = false, bool recoveryGrace = false)
+internal sealed class EasyTierHudEndpoint
 {
+    internal EasyTierHudEndpoint(int port, string _, string token, string hostname, ulong steamId, int configuredPeerCount = 0, bool latencyFirst = false, bool recoveryGrace = false)
+    {
+        Port = port;
+        Token = token;
+        Hostname = hostname;
+        SteamId = steamId;
+        ConfiguredPeerCount = configuredPeerCount;
+        LatencyFirst = latencyFirst;
+        RecoveryGrace = recoveryGrace;
+    }
+
     internal Func<EasyTierHudSnapshot>? ManagedSnapshot { get; init; }
-    internal int Port { get; } = port;
-    internal string CliPath { get; } = cliPath;
-    internal string Token { get; } = token;
-    internal string Hostname { get; } = hostname;
-    internal ulong SteamId { get; } = steamId;
+    internal int Port { get; }
+    internal string Token { get; }
+    internal string Hostname { get; }
+    internal ulong SteamId { get; }
     // The source catalog, room code and this client's selected links are different sets.
     internal int EnabledSourceCount { get; init; }
     internal int ResolvedRelayCount { get; init; }
     internal int RoomRelayCount { get; init; }
-    internal int ConfiguredPeerCount { get; } = configuredPeerCount;
-    internal bool LatencyFirst { get; } = latencyFirst;
-    internal bool RecoveryGrace { get; } = recoveryGrace;
+    internal int ConfiguredPeerCount { get; }
+    internal bool LatencyFirst { get; }
+    internal bool RecoveryGrace { get; }
 }
 
 internal sealed record EasyTierHudPeer(
@@ -71,7 +81,7 @@ internal sealed class EasyTierHudReadException(EasyTierHudIssue overview, EasyTi
         {
             string Explain(EasyTierHudIssue issue) => issue switch
             {
-                EasyTierHudIssue.StartFailed => "命令启动失败",
+                EasyTierHudIssue.StartFailed => "通道初始化失败",
                 EasyTierHudIssue.TimedOut => "本机查询超时",
                 EasyTierHudIssue.RpcFailed => "本机查询返回错误",
                 EasyTierHudIssue.OutputInvalid => "返回格式异常",

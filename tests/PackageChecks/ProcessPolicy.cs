@@ -8,7 +8,7 @@ internal static class ProcessPolicy
         "System.Diagnostics.Process" or "System.Diagnostics.ProcessStartInfo" => true,
         "Godot.OS" or "Godot.OSInstance" => true,
         "Godot.SceneTree" => member == "Quit",
-        "System.Environment" => member is "Exit" or "FailFast" or "GetEnvironmentVariable" or "GetEnvironmentVariables" or "SetEnvironmentVariable",
+        "System.Environment" => member is "Exit" or "FailFast" or "GetEnvironmentVariable" or "GetEnvironmentVariables" or "SetEnvironmentVariable" or "GetCommandLineArgs",
         "System.AppDomain" => member == "add_ProcessExit",
         "Steamworks.SteamAPI" => member == "RestartAppIfNecessary",
         _ => false
@@ -26,7 +26,7 @@ internal static class ProcessPolicy
             if (Forbidden(owner, name))
                 throw new InvalidDataException($"Local process policy: {owner}.{name}");
         }
-        Console.WriteLine("PASS no direct process control, Godot.OS, env-var, or process-wide exit references");
+        Console.WriteLine("PASS no direct process control, Godot.OS, env-var, cmdline, or process-wide exit references");
     }
 
     internal static void SelfTest()
@@ -36,7 +36,7 @@ internal static class ProcessPolicy
             ("Godot.OS","Kill",true), ("Godot.OS","CreateProcess",true),
             ("Godot.OS","GetCmdlineArgs",true), ("Godot.OS","ShellOpen",true),
             ("System.Diagnostics.Process","Start",true), ("System.Environment","Exit",true),
-            ("System.Environment","GetEnvironmentVariable",true), ("System.Environment","GetCommandLineArgs",false),
+            ("System.Environment","GetEnvironmentVariable",true), ("System.Environment","GetCommandLineArgs",true),
             ("System.AppDomain","add_ProcessExit",true), ("Godot.SceneTree","Quit",true),
             ("Godot.Node","SetProcess",false), ("Godot.Timer","Stop",false),
             ("System.Diagnostics.Stopwatch","StartNew",false), ("System.Uri","op_Equality",false)

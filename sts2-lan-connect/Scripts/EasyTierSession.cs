@@ -723,39 +723,6 @@ internal static class EasyTierSession
         return (ushort)((IPEndPoint)sock.LocalEndPoint!).Port;
     }
 
-    internal enum RouteProbe { NotProbed, Found, Missing, CommandFailed, OutputInvalid, TimedOut }
-
-    private static bool IsUnavailable(RouteProbe state) =>
-        state is RouteProbe.CommandFailed or RouteProbe.OutputInvalid or RouteProbe.TimedOut;
-
-    internal static bool ShouldTryNativeFromUnknownRoute(bool windows, bool host, bool rpc, bool udp,
-        int unavailableInARow, long elapsedMs, bool quickReload = false) => windows && !host && rpc && udp
-        && unavailableInARow >= 3 && elapsedMs >= (quickReload ? 5_000 : 8_000);
-
-    internal static bool ShouldExtendGuestRoute(bool host, bool quickReload, bool alreadyRetried,
-        bool rpc, bool udp, RouteProbe state) => !host && !quickReload && !alreadyRetried && rpc && udp
-        && (state == RouteProbe.Missing || IsUnavailable(state));
-
-    internal static RouteProbe ParseHostRoute(string output)
-    {
-        try
-        {
-            using JsonDocument parsed = EasyTierHudReader.ReadArray(output);
-            foreach (JsonElement row in parsed.RootElement.EnumerateArray())
-            {
-                if (row.ValueKind == JsonValueKind.Object
-                    && row.TryGetProperty("ipv4", out JsonElement ip)
-                    && ip.ValueKind == JsonValueKind.String
-                    && ip.GetString()?.Split('/')[0] == EasyTierRoom.HostIp
-                    && row.TryGetProperty("path_len", out JsonElement hops)
-                    && hops.ValueKind == JsonValueKind.Number && hops.TryGetInt32(out int count) && count > 0)
-                    return RouteProbe.Found;
-            }
-            return RouteProbe.Missing;
-        }
-        catch (JsonException) { return RouteProbe.OutputInvalid; }
-    }
-
     internal static bool UdpListenerExists(ushort port)
     {
         try
