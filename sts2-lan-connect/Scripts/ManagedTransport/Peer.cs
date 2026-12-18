@@ -91,7 +91,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     internal long RxBytes => Interlocked.Read(ref rxBytes);
     internal long TxBytes => Interlocked.Read(ref txBytes);
     private void ReceivedRelay(int bytes) { Interlocked.Increment(ref relayRx); Interlocked.Add(ref relayRxBytes,bytes); }
-    internal long LastRttMs { get; private set; } = -1;
+    private long lastRttMs = -1;
+    internal long LastRttMs => Interlocked.Read(ref lastRttMs);
     private long pingSentAt;
     private uint pingSequence;
     private readonly uint id = identity.Id;
@@ -119,9 +120,9 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     private ulong lastSyncTransaction;
     private long lastPong;
     private int dataRx, dataTx, rejects;
-    internal int Rx => dataRx;
-    internal int Tx => dataTx;
-    internal int Rejected => rejects;
+    internal int Rx => Volatile.Read(ref dataRx);
+    internal int Tx => Volatile.Read(ref dataTx);
+    internal int Rejected => Volatile.Read(ref rejects);
     internal uint Id => id;
     internal TaskCompletionSource Advertised { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Action? BeforeLease;
@@ -310,7 +311,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         {
             try { await RunLink(ct); throw new IOException("Relay transport ended"); }
             catch (Exception e) when (Volatile.Read(ref allowReconnect)!=0 && !ct.IsCancellationRequested &&
-                (Transient(e) || e is ObjectDisposedException))
+                (Transient(e) || e is ObjectDisposedException or InvalidDataException))
             {
                 await CloseLink(ct);
                 int failures = 0;
@@ -380,7 +381,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             udp?.Dispose(); udp=null;
             stream?.Dispose(); stream=null;
             tcp?.Dispose(); tcp=null;
-            LastRttMs=-1;
+            Interlocked.Exchange(ref lastRttMs,-1);
             fragments.Clear();
         }
         finally { sendGate.Release(); }
@@ -397,8 +398,9 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         {
             if (KeepaliveExpired(Environment.TickCount64, Interlocked.Read(ref lastPong), Interlocked.Read(ref networkChangedAt)))
                 throw new IOException("Relay stopped replying to keepalive");
-            pingSequence=count++;
-            Le(seq,pingSequence);
+            uint currentPing=count++;
+            Volatile.Write(ref pingSequence,currentPing);
+            Le(seq,currentPing);
             Interlocked.Exchange(ref pingSentAt,Environment.TickCount64);
             await Send(4,relay,seq,false,ct);
             uint addr=VirtualIp;
@@ -412,11 +414,12 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                 byte[] req=Join(N(1,id),N(2,session),N(3,1),B(4,B(1,self)),B(7,B(1,row)));
                 syncBody = Join(B(2,req),N(3,3000));
             }
-            lastSyncTransaction=Random64();
-            await Rpc(8,relay,lastSyncTransaction,descriptor,syncBody,!shared,ct);
+            ulong syncTx=Random64();
+            Interlocked.Exchange(ref lastSyncTransaction,syncTx);
+            await Rpc(8,relay,syncTx,descriptor,syncBody,!shared,ct);
             if (VirtualIp==0 && Route(HostAddress,out var host))
             {
-                leaseHost=host;
+                Volatile.Write(ref leaseHost,host);
                 report?.Invoke("address request, host route found");
                 await SendLease(8,host,leaseNonce,0,ct);
             }
@@ -449,7 +452,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         {
             var now=Environment.TickCount64;
             Interlocked.Exchange(ref lastPong,now);
-            if (Le(f.AsSpan(16))==pingSequence) LastRttMs=now-Interlocked.Read(ref pingSentAt);
+            if (Le(f.AsSpan(16))==Volatile.Read(ref pingSequence)) Interlocked.Exchange(ref lastRttMs,now-Interlocked.Read(ref pingSentAt));
             return;
         }
         if (type==4 && from==relay && to==id && flags==0 && len==4)
@@ -519,7 +522,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             report?.Invoke("address lease granted");
             await SendLease(9,from,nonce,ip,ct);
         }
-        else if (requestLease && VirtualIp==0 && from==leaseHost && type==9 &&
+        else if (requestLease && VirtualIp==0 && from==Volatile.Read(ref leaseHost) && type==9 &&
                  requested!=0 && CryptographicOperations.FixedTimeEquals(nonce,leaseNonce))
         {
             CheckLeaseAddress(requested);
@@ -557,7 +560,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         var wrapper=new Pb(content);
         if (type==9)
         {
-            if (rpc.Num(3)==lastSyncTransaction)
+            if (rpc.Num(3)==Interlocked.Read(ref lastSyncTransaction))
             {
                 var result=new Pb(wrapper.Bytes(1));
                 if (wrapper.Fields.Any(x=>x.Number==2) || result.Fields.Any(x=>x.Number==3))

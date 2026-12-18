@@ -18,7 +18,7 @@ internal static partial class EasyTierConnectProgress
         try
         {
             long now = System.Environment.TickCount64;
-            if (_current is { } op)
+            if (Volatile.Read(ref _current) is { } op)
             {
                 op.CheckSource();
                 if (op.IsVisible(now))
@@ -37,7 +37,7 @@ internal static partial class EasyTierConnectProgress
                     _panel.Show();
                     return;
                 }
-                if (!op.CanCancel) _current = null;
+                if (!op.CanCancel) Interlocked.CompareExchange(ref _current, null, op);
             }
             if (GodotObject.IsInstanceValid(_panel)) _panel!.Hide();
         }
@@ -62,7 +62,7 @@ internal static partial class EasyTierConnectProgress
             HorizontalAlignment = HorizontalAlignment.Center, AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
         var cancel = new Button { Text = "取消", FocusMode = Control.FocusModeEnum.None, Visible = false };
-        cancel.Pressed += () => _current?.Cancel();
+        cancel.Pressed += () => Volatile.Read(ref _current)?.Cancel();
         row.AddChild(message);
         row.AddChild(cancel);
         panel.AddChild(row);

@@ -112,7 +112,20 @@ internal static partial class EasyTierNodeSettings
         box.AddChild(back);
         var lifetime = new CancellationTokenSource();
         var token = lifetime.Token;
-        box.TreeExiting += () => { lifetime.Cancel(); lifetime.Dispose(); };
+        var lifetimeGate = new object();
+        int activeDiagnoses = 0;
+        bool lifetimeClosed = false;
+        box.TreeExiting += () =>
+        {
+            bool disposeNow;
+            lock (lifetimeGate)
+            {
+                lifetimeClosed = true;
+                try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
+                disposeNow = activeDiagnoses == 0;
+            }
+            if (disposeNow) lifetime.Dispose();
+        };
         back.Pressed += () => { box.QueueFree(); shell.Show(); };
         run.GrabFocus();
         void Reset()
@@ -130,6 +143,11 @@ internal static partial class EasyTierNodeSettings
             string[]? keys;
             try { keys = string.IsNullOrWhiteSpace(code.Text) ? null : EasyTierRoom.Decode(code.Text).RelayKeys; }
             catch (InvalidOperationException) { summary.Text = "无法识别房间码，请粘贴完整的新房间码。"; return; }
+            lock (lifetimeGate)
+            {
+                if (lifetimeClosed) return;
+                activeDiagnoses++;
+            }
             run.Disabled = stun.Disabled = true;
             code.Editable = false;
             bool checkMapping = stun.ButtonPressed;
@@ -140,6 +158,16 @@ internal static partial class EasyTierNodeSettings
                 try { result = await Diagnose(selected, keys, checkMapping, token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch { result = new("体检未完成，请检查网络或节点配置", "节点检查中断"); }
+                finally
+                {
+                    bool disposeNow;
+                    lock (lifetimeGate)
+                    {
+                        activeDiagnoses--;
+                        disposeNow = lifetimeClosed && activeDiagnoses == 0;
+                    }
+                    if (disposeNow) lifetime.Dispose();
+                }
                 if (token.IsCancellationRequested) return;
                 Callable.From(() =>
                 {

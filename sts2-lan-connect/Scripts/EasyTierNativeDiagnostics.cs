@@ -3,11 +3,15 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 
 namespace Sts2LanConnect.Scripts;
 
 internal static class EasyTierNativeDiagnostics
 {
+    private static bool _installed;
+
     internal static void Install()
     {
         try
@@ -22,6 +26,7 @@ internal static class EasyTierNativeDiagnostics
 
     internal static void InstallHooks()
     {
+        if (_installed) return;
         try
         {
             Log.LogCallback += Record;
@@ -29,29 +34,34 @@ internal static class EasyTierNativeDiagnostics
             EasyTierDiagnostics.Note(null, "diagnostic.native_hook.ready");
             var boundary = new HarmonyMethod(AccessTools.Method(typeof(EasyTierNativeDiagnostics), nameof(ObserveBoundary)));
             int count = 0;
-            foreach ((string type, string method) in new[]
+
+            void TryPatch(MethodInfo? target)
             {
-                ("MegaCrit.Sts2.Core.Multiplayer.NetHostGameService", "OnPeerConnected"),
-                ("MegaCrit.Sts2.Core.Multiplayer.NetHostGameService", "HandshakeSucceeded"),
-                ("MegaCrit.Sts2.Core.Multiplayer.NetHostGameService", "HandshakeFailed"),
-                ("MegaCrit.Sts2.Core.Multiplayer.NetClientGameService", "OnConnectedToHost"),
-                ("MegaCrit.Sts2.Core.Multiplayer.NetClientGameService", "HandshakeSucceeded"),
-                ("MegaCrit.Sts2.Core.Multiplayer.NetClientGameService", "HandshakeFailed"),
-                ("MegaCrit.Sts2.Core.Multiplayer.Connection.HandshakeManager", "BeginHandshakeFor"),
-                ("MegaCrit.Sts2.Core.Multiplayer.Connection.HandshakeManager", "HandshakeMessageReceived"),
-                ("MegaCrit.Sts2.Core.Multiplayer.Game.JoinFlow", "HandleJoinResponseMessage"),
-                ("MegaCrit.Sts2.Core.Multiplayer.Game.JoinFlow", "HandleLoadJoinResponseMessage"),
-                ("MegaCrit.Sts2.Core.Multiplayer.Game.JoinFlow", "HandleRejoinResponseMessage")
-            })
-            {
+                if (target is null) return;
                 try
                 {
-                    if (AccessTools.TypeByName(type) is not { } t || AccessTools.DeclaredMethod(t, method) is not { } m) continue;
-                    harmony.Patch(m, prefix: boundary);
+                    harmony.Patch(target, prefix: boundary);
                     count++;
                 }
                 catch { /* Remaining diagnostics can still be useful on a different beta. */ }
             }
+
+            TryPatch(AccessTools.DeclaredMethod(typeof(NetHostGameService), "OnPeerConnected"));
+            TryPatch(AccessTools.DeclaredMethod(typeof(NetHostGameService), "HandshakeSucceeded"));
+            TryPatch(AccessTools.DeclaredMethod(typeof(NetHostGameService), "HandshakeFailed"));
+            TryPatch(AccessTools.DeclaredMethod(typeof(NetClientGameService), "OnConnectedToHost"));
+            TryPatch(AccessTools.DeclaredMethod(typeof(NetClientGameService), "HandshakeSucceeded"));
+            TryPatch(AccessTools.DeclaredMethod(typeof(NetClientGameService), "HandshakeFailed"));
+            if (typeof(NetHostGameService).Assembly.GetType("MegaCrit.Sts2.Core.Multiplayer.Connection.HandshakeManager") is { } handshakeManager)
+            {
+                TryPatch(AccessTools.DeclaredMethod(handshakeManager, "BeginHandshakeFor"));
+                TryPatch(AccessTools.DeclaredMethod(handshakeManager, "HandshakeMessageReceived"));
+            }
+            TryPatch(AccessTools.DeclaredMethod(typeof(JoinFlow), "HandleJoinResponseMessage"));
+            TryPatch(AccessTools.DeclaredMethod(typeof(JoinFlow), "HandleLoadJoinResponseMessage"));
+            TryPatch(AccessTools.DeclaredMethod(typeof(JoinFlow), "HandleRejoinResponseMessage"));
+
+            _installed = true;
             EasyTierDiagnostics.Note(null, $"diagnostic.native_boundaries hooks={count}/11");
         }
         catch (Exception)

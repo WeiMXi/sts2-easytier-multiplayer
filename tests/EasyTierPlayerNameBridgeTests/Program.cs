@@ -26,7 +26,7 @@ static void Run(Assembly mod)
     var bridge = Find("EasyTierPlayerNameBridge");
     var session = Find("EasyTierSession");
     var prefix = bridge.GetMethod("UseRoomDisplayName", flags)!;
-    var endpointConstructor = Find("EasyTierHudEndpoint").GetConstructors().Single();
+    var endpointConstructor = Find("EasyTierHudEndpoint").GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Single();
     object?[] endpointArgs = [48888, "", "test-token", "test-host", 0UL, 0];
     foreach (ParameterInfo p in endpointConstructor.GetParameters().Skip(endpointArgs.Length))
         endpointArgs = [.. endpointArgs, p.HasDefaultValue ? p.DefaultValue : Activator.CreateInstance(p.ParameterType)];
@@ -44,7 +44,7 @@ static void Run(Assembly mod)
     var service = DispatchProxy.Create<INetGameService, NameFixtureService>();
     var fixture = (NameFixtureService)(object)service;
     // Run field initializers (including the lifetime lock) without opening a socket.
-    var constructor = Find("TransportSession").GetConstructors().Single();
+    var constructor = Find("TransportSession").GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Single();
     var parameters = constructor.GetParameters();
     var room = Find("EasyTierRoom").GetMethod("Create", flags)!.Invoke(null, null);
     var links = Array.CreateInstance(parameters[4].ParameterType.GetElementType()!, 0);
@@ -56,6 +56,8 @@ static void Run(Assembly mod)
     session.GetField("_hudService", flags)!.SetValue(null, service);
     try
     {
+        bridge.GetMethod("Install", flags)!.Invoke(null, null);
+        // Second Install() must be an idempotent no-op (no double-patching).
         bridge.GetMethod("Install", flags)!.Invoke(null, null);
         MethodInfo caller = typeof(PlatformUtil).GetMethod(nameof(PlatformUtil.GetPlayerName), [typeof(PlatformType), typeof(ulong)])!;
         Check((string?)caller.Invoke(null, [PlatformType.None, host]) == "房主昵称", "real PlatformUtil API returns EasyTier host alias");

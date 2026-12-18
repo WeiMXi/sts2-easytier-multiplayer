@@ -342,7 +342,7 @@ internal static class InPlaceReloadSession
             if(active is { } w)
             {
                 w.Broken=true;
-                try { Send(w,sender,InPlaceReloadStep.Abort); } catch(InvalidOperationException) { }
+                try { Send(w,sender,InPlaceReloadStep.Abort); } catch(Exception) { }
                 if(!w.Running)Finish(w);
             }
             Log.Warn("SpireLink rejected a Quick SL message: "+e.GetType().Name);
@@ -394,6 +394,14 @@ internal static class InPlaceReloadSession
             {
                 Log.Warn("SpireLink failed to leave interrupted Quick SL: "+recovery.GetType().Name);
                 if(GodotObject.IsInstanceValid(game.Transition))game.Transition.Hide();
+            }
+            if(work.Service.IsConnected && !ReferenceEquals(RunManager.Instance?.NetService,work.Service))
+            {
+                try { work.Service.Disconnect(NetError.Quit); }
+                catch(Exception disconnect)
+                {
+                    Log.Warn("SpireLink failed to close orphaned Quick SL transport: "+disconnect.GetType().Name);
+                }
             }
         }
         ReleaseCurtain(work);

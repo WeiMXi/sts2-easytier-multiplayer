@@ -121,10 +121,11 @@ internal static class LanLobbyCharacterAssignmentUi
         _playerOptions.ItemSelected += _ => Refresh(System.Environment.TickCount64);
         _send.Pressed += () =>
         {
+            if (_playerOptions is null || _characterOptions is null || _send is null || _status is null || _session is null) return;
             int target = _playerOptions.Selected, item = _characterOptions.Selected;
             if (target <= 0 || target >= _players.Length || item < 0 || _send.Disabled) return;
             long now = System.Environment.TickCount64;
-            bool requested = _session?.Request(_players[target], (byte)_characterOptions.GetItemId(item), now) == true;
+            bool requested = _session.Request(_players[target], (byte)_characterOptions.GetItemId(item), now);
             Refresh(now);
             if (!requested) _status.Text = "未发送：请检查准备状态或等待上次请求完成。";
         };
@@ -180,7 +181,11 @@ internal static class LanLobbyCharacterAssignmentUi
         _session?.Dispose();
         _session = null;
         _lobby = null;
-        if (GodotObject.IsInstanceValid(_panel) && _panel!.GetParent() is { } panelOwner) panelOwner.QueueFree();
+        if (GodotObject.IsInstanceValid(_panel) && _panel!.GetParent() is { } panelOwner)
+        {
+            if (panelOwner is CanvasItem canvas) canvas.Visible = false;
+            panelOwner.QueueFree();
+        }
         _screen = null;
         _panel = null;
         _playerOptions = _characterOptions = null;

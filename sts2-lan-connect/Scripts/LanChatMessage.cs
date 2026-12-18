@@ -20,9 +20,21 @@ internal sealed class LanChatMessage : INetMessage
         writer.WriteString(text);
     }
 
+    private const int MaxWireTextLength = 1024;
+
     public void Deserialize(PacketReader reader)
     {
-        try { text = reader.ReadString() ?? string.Empty; }
+        try
+        {
+            string raw = reader.ReadString() ?? string.Empty;
+            if (raw.Length > MaxWireTextLength)
+            {
+                int length = MaxWireTextLength;
+                if (char.IsHighSurrogate(raw[length - 1])) length--;
+                raw = raw[..length];
+            }
+            text = raw;
+        }
         catch (Exception) { text = string.Empty; }
     }
 }

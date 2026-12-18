@@ -25,7 +25,7 @@ internal static class LoopbackTransport
             await peer.Connect(relay,connect.Token,discovered);
         }
         using var guestSocket=host?null:new UdpClient(new IPEndPoint(IPAddress.Loopback,localPort));
-        var hostSockets=new Dictionary<(uint,ushort),(UdpClient Socket,long Seen)>();
+        var hostSockets=new ConcurrentDictionary<(uint,ushort),(UdpClient Socket,long Seen)>();
         IPEndPoint? guestGame=null;
         ushort virtualGuestPort=44001;
         const ushort checkPort=33772;
@@ -43,7 +43,7 @@ internal static class LoopbackTransport
             {
                 peer.Forget(address);
                 foreach (var key in hostSockets.Keys.Where(k => k.Item1 == address).ToArray())
-                    if (hostSockets.Remove(key, out var old)) old.Socket.Dispose();
+                    if (hostSockets.TryRemove(key, out var old)) old.Socket.Dispose();
             });
         };
         peer.Datagram += async (ip,sport,dport,buffer)=>
@@ -61,8 +61,8 @@ internal static class LoopbackTransport
                 {
                     foreach(var old in hostSockets.Where(x=>now-x.Value.Seen>45000).ToArray())
                     {
-                        hostSockets.Remove(old.Key);
-                        old.Value.Socket.Dispose();
+                        if (hostSockets.TryRemove(old.Key, out var removed))
+                            removed.Socket.Dispose();
                     }
                     loops.RemoveAll(t=>t.IsCompletedSuccessfully);
                     if (hostSockets.Count>=48) return;

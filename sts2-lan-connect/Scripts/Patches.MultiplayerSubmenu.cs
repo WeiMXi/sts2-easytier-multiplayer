@@ -31,14 +31,18 @@ internal static class MultiplayerSubmenuPatches
     private static readonly FieldInfo? RunSaveManagerField = typeof(SaveManager).GetField(
         "_runSaveManager", BindingFlags.Instance | BindingFlags.NonPublic);
 
+    private static bool _nativeLoadGuardInstalled;
+
     internal static void InstallNativeLoadGuard()
     {
+        if (_nativeLoadGuardInstalled) return;
         try
         {
             var startLoad = AccessTools.Method(typeof(NMultiplayerSubmenu), "StartLoad", new[] { typeof(NButton) });
             if (RunSaveManagerField is null || startLoad is null) return;
             new Harmony("sts2_lan_connect.native_load_guard").Patch(startLoad,
                 prefix: new HarmonyMethod(typeof(MultiplayerSubmenuPatches), nameof(GuideWrongSteamLoad)));
+            _nativeLoadGuardInstalled = true;
         }
         catch (Exception ex)
         {

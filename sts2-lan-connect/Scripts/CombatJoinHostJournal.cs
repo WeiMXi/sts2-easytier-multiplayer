@@ -31,19 +31,25 @@ internal static class CombatJoinHostJournal
         var setup=AccessTools.DeclaredMethod(typeof(RunManager),"InitializeShared");
         var record=AccessTools.DeclaredMethod(typeof(CombatReplayWriter),nameof(CombatReplayWriter.RecordInitialState));
         var dump=AccessTools.DeclaredMethod(typeof(CombatReplayWriter),nameof(CombatReplayWriter.WriteReplay));
-        var observations=new[]{"RecordGameAction","RecordActionResume","RecordPlayerChoice","RecordChecksum"}
-            .Select(name=>AccessTools.DeclaredMethod(typeof(CombatReplayWriter),name)).ToArray();
-        if(CurrentReplay is null || setup is null || record is null || dump is null || observations.Any(m=>m is null))return false;
+        var recordGameAction=AccessTools.DeclaredMethod(typeof(CombatReplayWriter),"RecordGameAction");
+        var recordActionResume=AccessTools.DeclaredMethod(typeof(CombatReplayWriter),"RecordActionResume");
+        var recordPlayerChoice=AccessTools.DeclaredMethod(typeof(CombatReplayWriter),"RecordPlayerChoice");
+        var recordChecksum=AccessTools.DeclaredMethod(typeof(CombatReplayWriter),"RecordChecksum");
+        if(CurrentReplay is null || setup is null || record is null || dump is null ||
+            recordGameAction is null || recordActionResume is null || recordPlayerChoice is null || recordChecksum is null)return false;
         const string key="sts2_lan_connect.combat_rejoin_journal";
         var h=new Harmony(key);
         try
         {
-            HarmonyMethod Patch(string name)=>new(typeof(CombatJoinHostJournal),name);
-            h.Patch(setup,postfix:Patch(nameof(AfterInitializeShared)));
-            h.Patch(record,prefix:Patch(nameof(BeforeNewJournal)),postfix:Patch(nameof(AfterObservation)));
-            h.Patch(dump,prefix:Patch(nameof(BeforeDump)));
-            foreach(var method in observations)
-                h.Patch(method!,prefix:Patch(nameof(BeforeObservation)),postfix:Patch(nameof(AfterObservation)));
+            var beforeObservation=new HarmonyMethod(typeof(CombatJoinHostJournal),nameof(BeforeObservation));
+            var afterObservation=new HarmonyMethod(typeof(CombatJoinHostJournal),nameof(AfterObservation));
+            h.Patch(setup,postfix:new HarmonyMethod(typeof(CombatJoinHostJournal),nameof(AfterInitializeShared)));
+            h.Patch(record,prefix:new HarmonyMethod(typeof(CombatJoinHostJournal),nameof(BeforeNewJournal)),postfix:afterObservation);
+            h.Patch(dump,prefix:new HarmonyMethod(typeof(CombatJoinHostJournal),nameof(BeforeDump)));
+            h.Patch(recordGameAction,prefix:beforeObservation,postfix:afterObservation);
+            h.Patch(recordActionResume,prefix:beforeObservation,postfix:afterObservation);
+            h.Patch(recordPlayerChoice,prefix:beforeObservation,postfix:afterObservation);
+            h.Patch(recordChecksum,prefix:beforeObservation,postfix:afterObservation);
             installed=true;
             return true;
         }

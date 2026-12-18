@@ -9,19 +9,27 @@ namespace Sts2LanConnect.Scripts;
 // overlay. EasyTier's LAN transport still uses its original save/network IDs.
 internal static class EasyTierPlayerNameBridge
 {
+    private static bool _installed;
+
     internal static void Install()
     {
+        if (_installed) return;
         try
         {
+            var harmony = new Harmony("sts2_lan_connect.easytier_display_names");
+            var prefix = new HarmonyMethod(typeof(EasyTierPlayerNameBridge), nameof(UseRoomDisplayName));
+            var parameterTypes = new[] { typeof(PlatformType), typeof(ulong) };
+
+            var getPlayerName = AccessTools.Method(typeof(PlatformUtil), nameof(PlatformUtil.GetPlayerName), parameterTypes);
+            if (getPlayerName is not null)
+                harmony.Patch(getPlayerName, prefix: prefix);
+
             // Creature.Name and native nameplates call the raw overload directly.
-            foreach (var method in new[] { nameof(PlatformUtil.GetPlayerName), "GetPlayerNameRaw" })
-            {
-                var target = AccessTools.Method(typeof(PlatformUtil), method,
-                    new[] { typeof(PlatformType), typeof(ulong) });
-                if (target is null) continue;
-                new Harmony("sts2_lan_connect.easytier_display_names").Patch(target,
-                    prefix: new HarmonyMethod(typeof(EasyTierPlayerNameBridge), nameof(UseRoomDisplayName)));
-            }
+            var getPlayerNameRaw = AccessTools.Method(typeof(PlatformUtil), "GetPlayerNameRaw", parameterTypes);
+            if (getPlayerNameRaw is not null)
+                harmony.Patch(getPlayerNameRaw, prefix: prefix);
+
+            _installed = true;
         }
         catch (Exception ex)
         {

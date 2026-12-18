@@ -189,16 +189,20 @@ internal static class LanChatSync
             return string.Empty;
         }
 
-        StringBuilder builder = new(trimmed.Length);
+        StringBuilder builder = new(Math.Min(trimmed.Length, LanConnectConstants.MaxChatMessageLength));
         bool previousWasWhitespace = false;
-        foreach (char character in trimmed)
+        foreach (Rune rune in trimmed.EnumerateRunes())
         {
-            char normalizedCharacter = char.IsControl(character) ? ' ' : character;
-            if (char.IsWhiteSpace(normalizedCharacter))
+            if (Rune.IsControl(rune) || Rune.IsWhiteSpace(rune))
             {
-                if (previousWasWhitespace)
+                if (previousWasWhitespace || builder.Length == 0)
                 {
                     continue;
+                }
+
+                if (builder.Length + 1 > LanConnectConstants.MaxChatMessageLength)
+                {
+                    break;
                 }
 
                 builder.Append(' ');
@@ -206,16 +210,15 @@ internal static class LanChatSync
                 continue;
             }
 
-            builder.Append(normalizedCharacter);
+            if (builder.Length + rune.Utf16SequenceLength > LanConnectConstants.MaxChatMessageLength)
+            {
+                break;
+            }
+
+            builder.Append(rune);
             previousWasWhitespace = false;
         }
 
-        string normalized = builder.ToString().Trim();
-        if (normalized.Length <= LanConnectConstants.MaxChatMessageLength)
-        {
-            return normalized;
-        }
-
-        return normalized[..LanConnectConstants.MaxChatMessageLength];
+        return builder.ToString().Trim();
     }
 }

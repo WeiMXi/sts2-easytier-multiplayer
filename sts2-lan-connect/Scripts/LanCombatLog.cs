@@ -44,7 +44,11 @@ internal static class LanCombatLog
 
     public static void Tick()
     {
-        RunManager runManager = RunManager.Instance;
+        if (RunManager.Instance is not { } runManager)
+        {
+            Reset();
+            return;
+        }
         INetGameService? service = runManager.NetService;
         RunState? run = runManager.IsInProgress && !runManager.IsCleaningUp
             ? runManager.DebugOnlyGetState()
@@ -211,7 +215,7 @@ internal static class LanCombatLog
 
     private static bool IsCurrentRun(CombatState combat) =>
         _service?.IsConnected == true
-        && !RunManager.Instance.IsCleaningUp
+        && RunManager.Instance is { IsCleaningUp: false }
         && ReferenceEquals(combat.RunState, _run);
 
     private static void Capture(int round, Func<string?> getDescription)

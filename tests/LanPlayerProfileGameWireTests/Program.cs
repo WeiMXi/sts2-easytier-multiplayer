@@ -43,4 +43,24 @@ static void Run()
         Check(parsed.HudSteamId == id && identity ==
             (input.Custom, input.Custom.Length == 0 ? input.Persona : ""), "native wire preserves the automatic persona marker and Steam ID");
     }
+
+    // Oversized peer-supplied profile fields must be capped on Deserialize without splitting surrogate pairs.
+    string oversizedName = new string('a', 127) + "😀extra";
+    string oversizedSteamId = new string('9', 64);
+    var hostile = new LanPlayerProfileMessage
+    {
+        displayName = oversizedName,
+        HudToken = new string('t', 256),
+        HudHostname = new string('h', 256),
+        HudSteamId = oversizedSteamId
+    };
+    var hostileWriter = new PacketWriter();
+    hostile.Serialize(hostileWriter);
+    var hostileReader = new PacketReader();
+    hostileReader.Reset(hostileWriter.Buffer.AsSpan(0, hostileWriter.BytePosition).ToArray());
+    var capped = new LanPlayerProfileMessage();
+    capped.Deserialize(hostileReader);
+    Check(capped.displayName.Length == 127 && !char.IsHighSurrogate(capped.displayName[^1]) &&
+        capped.HudToken.Length == 128 && capped.HudHostname.Length == 128 && capped.HudSteamId.Length == 32,
+        "profile wire caps oversized fields without splitting surrogate pairs");
 }

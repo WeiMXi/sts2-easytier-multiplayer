@@ -63,33 +63,50 @@ internal static class LanExpandedLobby
         var harmony = new Harmony(PatchId);
         try
         {
-            foreach (var type in new[] { typeof(ClientLobbyJoinResponseMessage), typeof(LobbyBeginRunMessage), typeof(StartRunLobbyPlayer) })
-            {
-                PatchSerializer(harmony, type, "Serialize", typeof(PacketWriter));
-                PatchSerializer(harmony, type, "Deserialize", typeof(PacketReader));
-            }
+            var expandWire = new HarmonyMethod(typeof(LanExpandedLobby), nameof(ExpandWire));
+            var expandCombatTarget = new HarmonyMethod(typeof(LanExpandedLobby), nameof(ExpandCombatTarget));
+            var writerArgs = new[] { typeof(PacketWriter) };
+            var readerArgs = new[] { typeof(PacketReader) };
+
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(ClientLobbyJoinResponseMessage), "Serialize", writerArgs),
+                typeof(ClientLobbyJoinResponseMessage), "Serialize", expandWire);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(ClientLobbyJoinResponseMessage), "Deserialize", readerArgs),
+                typeof(ClientLobbyJoinResponseMessage), "Deserialize", expandWire);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(LobbyBeginRunMessage), "Serialize", writerArgs),
+                typeof(LobbyBeginRunMessage), "Serialize", expandWire);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(LobbyBeginRunMessage), "Deserialize", readerArgs),
+                typeof(LobbyBeginRunMessage), "Deserialize", expandWire);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(StartRunLobbyPlayer), "Serialize", writerArgs),
+                typeof(StartRunLobbyPlayer), "Serialize", expandWire);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(StartRunLobbyPlayer), "Deserialize", readerArgs),
+                typeof(StartRunLobbyPlayer), "Deserialize", expandWire);
 
             // The native, pre-lobby handshake already compares the gameplay mod's
             // manifest ID and version. A changed packet format requires a new Mod version.
-            foreach (var action in new[] { typeof(NetPlayCardAction), typeof(NetUsePotionAction) })
-            {
-                PatchSerializer(harmony, action, "Serialize", typeof(PacketWriter), nameof(ExpandCombatTarget));
-                PatchSerializer(harmony, action, "Deserialize", typeof(PacketReader), nameof(ExpandCombatTarget));
-            }
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(NetPlayCardAction), "Serialize", writerArgs),
+                typeof(NetPlayCardAction), "Serialize", expandCombatTarget);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(NetPlayCardAction), "Deserialize", readerArgs),
+                typeof(NetPlayCardAction), "Deserialize", expandCombatTarget);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(NetUsePotionAction), "Serialize", writerArgs),
+                typeof(NetUsePotionAction), "Serialize", expandCombatTarget);
+            PatchRequired(harmony, AccessTools.DeclaredMethod(typeof(NetUsePotionAction), "Deserialize", readerArgs),
+                typeof(NetUsePotionAction), "Deserialize", expandCombatTarget);
 
             var dailyCtor = AccessTools.Constructor(typeof(StartRunLobby),
                 new[] { typeof(GameMode), typeof(bool), typeof(INetGameService), typeof(IStartRunLobbyListener),
                     typeof(TimeServerResult), typeof(int) });
-            harmony.Patch(dailyCtor, prefix: Hook(nameof(ExpandDailyHost)));
+            harmony.Patch(dailyCtor, prefix: new HarmonyMethod(typeof(LanExpandedLobby), nameof(ExpandDailyHost)));
             if (RestSlots?.FieldType != typeof(List<Control>) || RestState?.FieldType != typeof(IRunState)
                 || ChestLayouts?.FieldType != typeof(List<Control>))
                 throw new MissingFieldException("The rest site or treasure room layout changed.");
             harmony.Patch(AccessTools.Method(typeof(NRestSiteRoom), nameof(NRestSiteRoom._Ready)),
-                transpiler: Hook(nameof(ExpandRestSite)), postfix: Hook(nameof(LayoutRestSite)));
+                transpiler: new HarmonyMethod(typeof(LanExpandedLobby), nameof(ExpandRestSite)),
+                postfix: new HarmonyMethod(typeof(LanExpandedLobby), nameof(LayoutRestSite)));
             harmony.Patch(AccessTools.Method(typeof(NMerchantRoom), "AfterRoomIsLoaded"),
-                postfix: Hook(nameof(LayoutMerchantRoom)));
+                postfix: new HarmonyMethod(typeof(LanExpandedLobby), nameof(LayoutMerchantRoom)));
             harmony.Patch(AccessTools.Method(typeof(NTreasureRoomRelicCollection), "InitializeRelics"),
-                prefix: Hook(nameof(ExpandTreasureRoom)), postfix: Hook(nameof(LinkExpandedRelicRows)));
+                prefix: new HarmonyMethod(typeof(LanExpandedLobby), nameof(ExpandTreasureRoom)),
+                postfix: new HarmonyMethod(typeof(LanExpandedLobby), nameof(LinkExpandedRelicRows)));
             Enabled = true;
         }
         catch
@@ -99,14 +116,10 @@ internal static class LanExpandedLobby
         }
     }
 
-    private static HarmonyMethod Hook(string name) => new(AccessTools.Method(typeof(LanExpandedLobby), name));
-
-    private static void PatchSerializer(Harmony harmony, Type type, string method, Type packet,
-        string transpiler = nameof(ExpandWire))
+    private static void PatchRequired(Harmony harmony, MethodInfo? target, Type type, string method, HarmonyMethod transpiler)
     {
-        var target = AccessTools.DeclaredMethod(type, method, new[] { packet })
-            ?? throw new MissingMethodException(type.FullName, method);
-        harmony.Patch(target, transpiler: Hook(transpiler));
+        if (target is null) throw new MissingMethodException(type.FullName, method);
+        harmony.Patch(target, transpiler: transpiler);
     }
 
     private static IEnumerable<CodeInstruction> ExpandWire(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
@@ -124,7 +137,7 @@ internal static class LanExpandedLobby
                     || code[i - 1].opcode != OpCodes.Ldc_I4_2) continue;
                 // Only the lobby seat field, not other integers on this player record.
                 int fieldIndex = writer ? i - 2 : i + 1;
-                if (fieldIndex >= code.Count || code[fieldIndex].operand is not FieldInfo field
+                if (fieldIndex < 0 || fieldIndex >= code.Count || code[fieldIndex].operand is not FieldInfo field
                     || field.DeclaringType != typeof(StartRunLobbyPlayer) || field.Name != "slotId") continue;
             }
             else
@@ -146,10 +159,14 @@ internal static class LanExpandedLobby
     {
         var code = instructions.ToList();
         bool writer = __originalMethod.Name == "Serialize";
-        MethodInfo io = AccessTools.Method(writer ? typeof(PacketWriter) : typeof(PacketReader),
-            writer ? nameof(PacketWriter.WriteUInt) : nameof(PacketReader.ReadUInt),
-            writer ? new[] { typeof(uint), typeof(int) } : new[] { typeof(int) });
-        FieldInfo? target = AccessTools.DeclaredField(__originalMethod.DeclaringType, "targetId");
+        MethodInfo io = writer
+            ? AccessTools.Method(typeof(PacketWriter), nameof(PacketWriter.WriteUInt), new[] { typeof(uint), typeof(int) })
+            : AccessTools.Method(typeof(PacketReader), nameof(PacketReader.ReadUInt), new[] { typeof(int) });
+        FieldInfo? target = __originalMethod.DeclaringType == typeof(NetPlayCardAction)
+            ? AccessTools.DeclaredField(typeof(NetPlayCardAction), "targetId")
+            : __originalMethod.DeclaringType == typeof(NetUsePotionAction)
+                ? AccessTools.DeclaredField(typeof(NetUsePotionAction), "targetId")
+                : null;
         if (target?.FieldType != typeof(uint?))
             throw new MissingFieldException(__originalMethod.DeclaringType?.FullName, "targetId");
 
@@ -179,7 +196,7 @@ internal static class LanExpandedLobby
 
     internal static bool IsRegisteredHost(INetGameService? service) => service is not null && Hosts.TryGetValue(service, out _);
 
-    internal static void RegisterHost(NetHostGameService host) => Hosts.Add(host, new object());
+    internal static void RegisterHost(NetHostGameService host) => Hosts.GetOrCreateValue(host);
 
     private static void ExpandDailyHost(INetGameService __2, ref int __5)
     {

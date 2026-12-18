@@ -646,6 +646,7 @@ internal static partial class EasyTierSteamInvites
         _guest = null;
         if (_connectingFriendRoom is { } connecting) connecting.Cancelled = true;
         _connectingFriendRoom = null;
+        _joinGeneration++;
         _joining = false;
         _coldChecked = false;
         _richInvite?.Dispose();
@@ -1075,35 +1076,39 @@ internal static partial class EasyTierSteamInvites
         if (guest.ResumeRequest is not null && !EasyTierResumeLobby.Matches(decoded, guest.DiscoveryMarker)) return;
         _guest = null;
         _joining = true;
+        int joinGeneration = ++_joinGeneration;
         _connectingFriendRoom = guest.DiscoveryScreen is not null ? guest : null;
-        TaskHelper.RunSafely(JoinAcceptedAsync(decoded, _connectingFriendRoom, resumeSeat));
+        TaskHelper.RunSafely(JoinAcceptedAsync(decoded, _connectingFriendRoom, resumeSeat, joinGeneration));
     }
+
+    private static int _joinGeneration;
 
     private static NMainMenu? ReadyMenu()
     {
-        if (RunManager.Instance.IsInProgress) return null;
+        if (RunManager.Instance is not { } run || run.IsInProgress) return null;
         NMainMenu? menu = NGame.Instance?.MainMenu;
         return menu is not null && GodotObject.IsInstanceValid(menu) && menu.IsNodeReady()
             && menu.IsVisibleInTree() ? menu : null;
     }
 
-    private static async Task JoinAcceptedAsync(EasyTierRoom room, GuestAttempt? discovery, ulong? resumeSeat)
+    private static async Task JoinAcceptedAsync(EasyTierRoom room, GuestAttempt? discovery, ulong? resumeSeat, int joinGeneration)
     {
         NJoinFriendScreen? discoveryScreen = discovery?.DiscoveryScreen;
-        bool CanContinue() => discoveryScreen is { } source
+        bool CanContinue() => joinGeneration == _joinGeneration && (discoveryScreen is { } source
             ? !discovery!.Cancelled && DiscoveryScreenCurrent(source)
-            : ReadyMenu() is not null;
+            : ReadyMenu() is not null);
         using var progress = EasyTierConnectProgress.Begin(false, EasyTierConnectProgress.Stage.GuestLocal, CanContinue);
         EasyTierSession.Lease? lease = null;
         try
         {
+            if (joinGeneration != _joinGeneration) return;
             if (!LanExpandedLobby.CheckAvailable()) return;
             if (discoveryScreen is { } source && (discovery!.Cancelled || !DiscoveryScreenCurrent(source))) return;
             if (ReadyMenu() is null)
                 throw new InvalidOperationException("请回到主菜单，再接受 Steam 邀请。");
             lease = await EasyTierSession.StartAsync(room, host: false, progress: progress);
             progress.Token.ThrowIfCancellationRequested();
-            if (discoveryScreen is { } from && (discovery!.Cancelled || !DiscoveryScreenCurrent(from)))
+            if (joinGeneration != _joinGeneration || (discoveryScreen is { } from && (discovery!.Cancelled || !DiscoveryScreenCurrent(from))))
             {
                 EasyTierSession.Stop(lease);
                 return;
@@ -1136,7 +1141,7 @@ internal static partial class EasyTierSteamInvites
         finally
         {
             if (discovery is not null && ReferenceEquals(_connectingFriendRoom, discovery)) _connectingFriendRoom = null;
-            _joining = false;
+            if (joinGeneration == _joinGeneration) _joining = false;
         }
     }
 }

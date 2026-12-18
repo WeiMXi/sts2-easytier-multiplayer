@@ -91,8 +91,7 @@ internal static class LiveRejoinSession
     {
         get
         {
-            var run=RunManager.Instance;
-            return installed && run.IsInProgress && !run.HasRunEnded &&
+            return installed && RunManager.Instance is { IsInProgress: true, HasRunEnded: false } run &&
                 run.DebugOnlyGetState() is { GameMode:GameMode.Standard, IsCustomGame:false } &&
                 run.NetService is NetHostGameService { IsConnected:true } h &&
                 EasyTierSession.GetRoomForService(h,true)!=null ? h : null;
@@ -137,8 +136,8 @@ internal static class LiveRejoinSession
     {
         var next=ActiveHost;
         var manager=RunManager.Instance;
-        var nextLobby=next is null ? null : manager.RunLobby;
-        var nextState=next is null ? null : manager.DebugOnlyGetState();
+        var nextLobby=next is null || manager is null ? null : manager.RunLobby;
+        var nextState=next is null || manager is null ? null : manager.DebugOnlyGetState();
         if(!ReferenceEquals(host,next) || !ReferenceEquals(lobby,nextLobby) || !ReferenceEquals(state,nextState))
         {
             pending=null;

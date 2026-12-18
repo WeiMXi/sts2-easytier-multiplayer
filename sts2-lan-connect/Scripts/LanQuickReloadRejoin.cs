@@ -27,14 +27,18 @@ internal static class LanQuickReloadRejoin
     private static readonly MessageHandlerDelegate<LanQuickReloadNotice> NoticeHandler = OnNotice;
     private static HostNotice? _hostNotice;
     private static GuestNotice? _guestNotice;
+    private static bool _installed;
+
     internal static void Install()
     {
+        if (_installed) return;
         try
         {
             var create = AccessTools.Method(typeof(NErrorPopup), nameof(NErrorPopup.Create), [typeof(NetErrorInfo)]);
             if (create is null) return;
             new Harmony("sts2_lan_connect.quick_reload_quit").Patch(create,
                 postfix: new HarmonyMethod(typeof(LanQuickReloadRejoin), nameof(CaptureQuitPopup)));
+            _installed = true;
         }
         catch (Exception ex)
         {
@@ -46,7 +50,7 @@ internal static class LanQuickReloadRejoin
     {
         if (__result is not null && !__0.SelfInitiated && __0.GetReason() == NetError.Quit
             && _guestNotice is { } offer && System.Environment.TickCount64 < offer.ExpiresAt
-            && (offer.HostQuit || ReferenceEquals(RunManager.Instance.NetService, offer.Client)))
+            && (offer.HostQuit || ReferenceEquals(RunManager.Instance?.NetService, offer.Client)))
             offer.QuitPopup = __result;
     }
 

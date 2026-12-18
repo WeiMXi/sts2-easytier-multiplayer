@@ -544,12 +544,22 @@ internal static class EasyTierSession
             },
                 !host && selection.EffectivePackets == ManagedProof.PacketPolicy.Smart ? GuestAvailability(room) : null);
             Task starting;
-            lock (Gate)
+            bool assigned = false;
+            try
             {
-                token.ThrowIfCancellationRequested();
-                if (!Lifecycle.Move(lease, SessionPhase.Starting)) throw new OperationCanceledException();
-                _process = managed;
-                starting = managed.Start(token);
+                lock (Gate)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!Lifecycle.Move(lease, SessionPhase.Starting)) throw new OperationCanceledException();
+                    _process = managed;
+                    assigned = true;
+                    starting = managed.Start(token);
+                }
+            }
+            catch
+            {
+                if (!assigned) managed.Stop();
+                throw;
             }
             await starting;
             lock(Gate)

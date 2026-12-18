@@ -53,8 +53,11 @@ internal static class EasyTierRunRecovery
 
     private static long Now => (long)Time.GetTicksMsec();
 
+    private static bool _installed;
+
     internal static void Install()
     {
+        if (_installed) return;
         try
         {
             var connect = AccessTools.DeclaredMethod(typeof(ENetClient), nameof(ENetClient.ConnectToHost));
@@ -67,17 +70,26 @@ internal static class EasyTierRunRecovery
         catch { _supportedGuestShape = false; }
 
         var harmony = new Harmony("sts2_lan_connect.run_recovery");
-        foreach (Type service in new[] { typeof(NetClientGameService), typeof(NetHostGameService) })
+        var prefix = new HarmonyMethod(typeof(EasyTierRunRecovery), nameof(ObservePacket));
+        var packetArgs = new[] { typeof(ulong), typeof(byte[]), typeof(NetTransferMode), typeof(int) };
+
+        try
         {
-            try
-            {
-                var packet = AccessTools.DeclaredMethod(service, "OnPacketReceived",
-                    [typeof(ulong), typeof(byte[]), typeof(NetTransferMode), typeof(int)]);
-                if (packet is not null)
-                    harmony.Patch(packet, prefix: new HarmonyMethod(typeof(EasyTierRunRecovery), nameof(ObservePacket)));
-            }
-            catch { EasyTierDiagnostics.Note(null, "game.recovery.packet_hook_unavailable"); }
+            var clientPacket = AccessTools.DeclaredMethod(typeof(NetClientGameService), "OnPacketReceived", packetArgs);
+            if (clientPacket is not null)
+                harmony.Patch(clientPacket, prefix: prefix);
         }
+        catch { EasyTierDiagnostics.Note(null, "game.recovery.packet_hook_unavailable"); }
+
+        try
+        {
+            var hostPacket = AccessTools.DeclaredMethod(typeof(NetHostGameService), "OnPacketReceived", packetArgs);
+            if (hostPacket is not null)
+                harmony.Patch(hostPacket, prefix: prefix);
+        }
+        catch { EasyTierDiagnostics.Note(null, "game.recovery.packet_hook_unavailable"); }
+
+        _installed = true;
     }
 
     private static bool UsesStockGuestTimeout(Type machine)

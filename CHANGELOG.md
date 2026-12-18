@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.55
+- 修复 Mega Crit 工坊 Rule 2 拒审触发点：将 `EasyTierPlayerNameBridge.Install()` 的反射查找拆分为显式字面量 `GetPlayerName` / `GetPlayerNameRaw`，并清理全仓其余 4 处动态反射与 `AccessTools.TypeByName` 调用，确保所有反射与 Harmony 补丁注册均编译为静态字面量（`ldstr`）。
+- 在 `PackageChecks` 中新增源码级与编译后 IL 字节码级的 `ReflectionPolicy` 策略校验，防止动态反射或 `TypeByName` 回归。
+- 为所有 Harmony `Install()` 入口补齐幂等保护，避免重复打补丁。
+- 修复传输与并发层问题：`LoopbackTransport` 的 `hostSockets` 改为并发字典；`ManagedDirectRendezvous` 超时与重复 `Dispose` 延迟释放保护；`Peer.Run` 补齐 `InvalidDataException` 重连捕获及跨线程原子读写；`BondTransport.Retire` 同步清理旧 `steamBackup` 条目，并扩展 `BondTransport`/`ManagedDirectLane` 瞬态 UDP 错误过滤；`ManagedStun` IPv6 解析补齐 `UriFormatException`/`NetworkInformationException` 捕获；`EasyTierConnectProgress` 补齐取消与释放竞态保护。
+- 修复对局生命周期与 UI/配置问题：原地 Quick SL 中途失败时主动断开残留 `NetService` 防止 `EasyTierSession` 卡死；`LanConnectConfig` 读取失败时禁止回写覆盖本机持久化 `ClientNetId`；对 `LanChatMessage`/`LanPlayerProfileMessage` 入口加长度上限且按 Unicode 码点截断不撕裂代理对；补齐 `EasyTierNetworkHud.Layout`、`EasyTierHealth`、`EasyTierSteamInvites` 及 `RunManager.Instance` 判空与生命周期保护。
+- 新增 `ReflectionPolicy`、`EasyTierPlayerNameBridgeTests`、`LanPlayerProfileGameWireTests` 及 `TransportAuditChecks` 回归测试；已在私有工坊条目完成 Mega Crit 审核通过验证。
+
 ## 0.2.52
 - 统一 Steam 和 GitHub 的运行文件，移除房间码保险箱。已有加密文件保留在原处，不再自动读取。
 - 联机体检可将脱敏报告和近期 Mod 日志保存到游戏 ModStorage 的 network-report.txt。仍可单独复制脱敏报告。

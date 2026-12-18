@@ -14,6 +14,8 @@ internal static class TransportAuditChecks
         CheckPeerHandshakeOverflowAsync(check).GetAwaiter().GetResult();
         CheckManagedDirectLaneLoopbackAsync(check).GetAwaiter().GetResult();
         CheckSteamBackupIndependentFromSmart(check);
+        CheckBondRetireClearsSteamBackup(check);
+        CheckConnectProgressConcurrency(check);
     }
 
     private static void CheckEndpointParsing(Action<bool, string> check)
@@ -228,5 +230,52 @@ internal static class TransportAuditChecks
             "ready Steam backup does not count as a Smart Acceleration route: " + strategy);
 
         bond.RemoveSteamBackup(binding!);
+    }
+
+    private static void CheckBondRetireClearsSteamBackup(Action<bool, string> check)
+    {
+        using var guestUdp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var bond = new BondTransport(
+            host: false,
+            port: 0,
+            name: "sts2-retire-steam-test",
+            secret: "secret",
+            token: "token",
+            endpoints: [(0, "0000000000000001", new RelayDiscovery.Endpoint(new Uri("tcp://127.0.0.1:11010"), false))],
+            allowed: () => 0,
+            report: _ => { },
+            mode: RoutingMode.Automatic);
+
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        typeof(BondTransport).GetField("_directGuestSocket", flags)!.SetValue(bond, guestUdp);
+
+        var pipe1 = new SteamBackupPipe(76561198000000109UL, Guid.NewGuid(), Guid.NewGuid());
+        var first = bond.AddSteamBackup(LoopbackTransport.HostIp, pipe1);
+        check(first is not null, "first Steam backup attaches to target IP");
+
+        var retire = typeof(BondTransport).GetMethod("Retire", flags)!;
+        retire.Invoke(bond, [LoopbackTransport.HostIp]);
+
+        var pipe2 = new SteamBackupPipe(76561198000000110UL, Guid.NewGuid(), Guid.NewGuid());
+        var second = bond.AddSteamBackup(LoopbackTransport.HostIp, pipe2);
+        check(second is not null, "Retire clears stale Steam backup so re-leased IP can attach a new pipe");
+        bond.RemoveSteamBackup(second!);
+    }
+
+    private static void CheckConnectProgressConcurrency(Action<bool, string> check)
+    {
+        var first = EasyTierConnectProgress.Begin(host: false, EasyTierConnectProgress.Stage.GuestLocal);
+        var second = EasyTierConnectProgress.Begin(host: false, EasyTierConnectProgress.Stage.GuestRelays);
+        first.Dispose();
+        first.Cancel();
+        first.Dispose();
+        var currentField = typeof(EasyTierConnectProgress).GetField("_current",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        check(ReferenceEquals(currentField.GetValue(null), second),
+            "disposing an earlier progress operation does not clobber a newer active operation");
+        second.Cancel();
+        check(second.Token.IsCancellationRequested, "active progress operation remains cancellable");
+        second.Dispose();
+        check(currentField.GetValue(null) is null, "disposing cancelled active operation clears _current");
     }
 }

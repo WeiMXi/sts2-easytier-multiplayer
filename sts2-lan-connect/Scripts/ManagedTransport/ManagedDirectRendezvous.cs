@@ -187,12 +187,15 @@ internal sealed class ManagedDirectRendezvous : IDisposable
             if(stage != Phase.Failed)
             {
                 failure=Progress+"（超时）";
-                discoveryLife.Cancel();
-                pendingSocket?.Dispose(); pendingSocket=null;
-                if(discovery is {} pending)
+                try { discoveryLife.Cancel(); } catch(ObjectDisposedException) {}
+                if(discovery is null)
                 {
-                    discovery=null;
-                    _=pending.ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                    pendingSocket?.Dispose(); pendingSocket=null;
+                }
+                else
+                {
+                    // Keep discovery referenced so Dispose() defers disposing pendingSocket and discoveryLife until Discover finishes.
+                    _=discovery.ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
                 }
                 stage = Phase.Failed;
             }
@@ -330,17 +333,25 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         catch(Exception e) when(e is ArgumentException or CryptographicException or InvalidOperationException or System.Net.Sockets.SocketException)
         { Rejected++; stage = Phase.Failed; pendingSocket?.Dispose();pendingSocket=null; } // keep the relay, do not print candidate details
     }
+    private bool disposed;
+
     public void Dispose()
     {
+        if(disposed) return;
+        disposed = true;
         if(stage == Phase.Active) _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
         try { discoveryLife.Cancel(); } catch(ObjectDisposedException) {}
-        pendingSocket?.Dispose();pendingSocket=null;
+        var socketToDispose = pendingSocket; pendingSocket = null;
         if(discovery is {} task)
         {
             discovery=null;
-            _=task.ContinueWith(t=>{ _ = t.Exception; discoveryLife.Dispose(); }, TaskContinuationOptions.ExecuteSynchronously);
+            _=task.ContinueWith(t=>{ _ = t.Exception; socketToDispose?.Dispose(); discoveryLife.Dispose(); }, TaskContinuationOptions.ExecuteSynchronously);
         }
-        else discoveryLife.Dispose();
+        else
+        {
+            socketToDispose?.Dispose();
+            discoveryLife.Dispose();
+        }
         ephemeral?.Dispose();ephemeral=null;
         if(key is not null)CryptographicOperations.ZeroMemory(key);
         key=null;stage = Phase.Failed;

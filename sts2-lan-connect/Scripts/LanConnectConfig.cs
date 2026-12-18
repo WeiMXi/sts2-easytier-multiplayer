@@ -136,10 +136,13 @@ internal static class LanConnectConfig
         }
     }
 
+    private static bool _loadFailed;
+
     public static void Load()
     {
         lock(Sync)
         {
+            _loadFailed=false;
             try
             {
                 var storage=ModStorage.For("sts2_lan_connect");
@@ -149,12 +152,15 @@ internal static class LanConnectConfig
                 if(string.IsNullOrWhiteSpace(json))return;
                 if(json.Length>65536) throw new JsonException("Settings size exceeds limit");
                 _data=JsonSerializer.Deserialize<LanConnectConfigData>(json)??new();
+                _data.LastEndpoint??=string.Empty;
                 _data.PreferredPlayerName=LanPlayerProfileRegistry.NormalizeDisplayName(_data.PreferredPlayerName);
                 if(!installed) SaveUnsafe();
             }
             catch(Exception ex)
             {
-                // Bad or temporarily inaccessible settings must never prevent mod initialization.
+                // Bad or temporarily inaccessible settings must never prevent mod initialization,
+                // and must not let subsequent saves clobber an existing identity file on disk.
+                _loadFailed=true;
                 Log.Warn($"sts2_lan_connect could not read settings: {ex.GetType().Name}");
             }
         }
@@ -162,6 +168,7 @@ internal static class LanConnectConfig
 
     private static void SaveUnsafe()
     {
+        if(_loadFailed)return;
         try
         {
             WorkshopStorage.Write(ConfigFileName,

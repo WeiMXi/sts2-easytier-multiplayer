@@ -568,6 +568,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         foreach (var path in paths) path.Peer.Forget(address);
         _natHints.TryRemove(address, out _);
         stages.TryRemove(address,out _);
+        if (steamBackup.TryRemove(address, out var steam)) steam.Pipe.Close();
         if (!guests.TryRemove(address, out var guest)) return;
         guest.Dispose();
         _ = guest.Pump.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
@@ -889,6 +890,11 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         }
     }
 
+    private static bool TransientUdpError(SocketError error) => error is
+        SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.MessageSize or
+        SocketError.WouldBlock or SocketError.TryAgain or SocketError.Interrupted or
+        SocketError.NoBufferSpaceAvailable or SocketError.HostUnreachable or SocketError.NetworkUnreachable;
+
     private async Task ReceiveLocal(UdpClient listener,CancellationToken ct)
     {
         while(!ct.IsCancellationRequested)
@@ -896,7 +902,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             UdpReceiveResult packet;
             try { packet=await listener.ReceiveAsync(ct); }
             catch(ObjectDisposedException) { return; }
-            catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused) { continue; }
+            catch(SocketException e) when(TransientUdpError(e.SocketErrorCode)) { continue; }
             if(packet.RemoteEndPoint.Port==allowed()) Send(HostIp,GuestPort,Game,packet.Buffer,null);
         }
     }
@@ -999,7 +1005,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             }
             catch (ObjectDisposedException) { return; }
             catch (SocketException) when (!guests.TryGetValue(who, out var current) || current != g) { return; }
-            catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused) {}
+            catch(SocketException e) when(TransientUdpError(e.SocketErrorCode)) {}
         }
     }
 }

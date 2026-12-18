@@ -16,6 +16,8 @@ internal static partial class EasyTierConnectProgress
     internal sealed class Operation(bool host, Stage initial, Func<bool>? stillOnScreen) : IDisposable
     {
         private readonly CancellationTokenSource _cancel = new();
+        private readonly object _cancelGate = new();
+        private bool _disposed;
         private Func<bool>? _stillOnScreen = stillOnScreen;
         private int _stage = (int)initial;
         private long _removeAt = long.MaxValue;
@@ -27,8 +29,12 @@ internal static partial class EasyTierConnectProgress
         internal bool Host { get; } = host;
         internal Stage Current => (Stage)Volatile.Read(ref _stage);
         internal long Started { get; } = System.Environment.TickCount64;
-        internal bool CanCancel => _canCancel;
-        internal bool IsVisible(long now) => now < _removeAt && !_cancel.IsCancellationRequested;
+        internal bool CanCancel => Volatile.Read(ref _canCancel);
+        internal bool IsVisible(long now)
+        {
+            if (now >= Interlocked.Read(ref _removeAt)) return false;
+            lock (_cancelGate) return !_disposed && !_cancel.IsCancellationRequested;
+        }
 
         internal void Set(Stage next) => Volatile.Write(ref _stage, (int)next);
 
@@ -51,19 +57,23 @@ internal static partial class EasyTierConnectProgress
         internal void MarkNativeEntry()
         {
             Set(Stage.GuestTransport);
-            _canCancel = false; // The existing native join screen provides Cancel from this point.
-            _stillOnScreen = null;
+            Volatile.Write(ref _canCancel, false); // The existing native join screen provides Cancel from this point.
+            Volatile.Write(ref _stillOnScreen, null);
         }
 
         internal void CheckSource()
         {
-            if (_stillOnScreen is not null && !_stillOnScreen())
+            if (Volatile.Read(ref _stillOnScreen) is { } check && !check())
                 Cancel();
         }
 
         internal void Cancel()
         {
-            if (_canCancel) _cancel.Cancel();
+            lock (_cancelGate)
+            {
+                if (!_disposed && Volatile.Read(ref _canCancel))
+                    _cancel.Cancel();
+            }
         }
 
         internal void NoteNativeFailure(string reason)
@@ -96,17 +106,17 @@ internal static partial class EasyTierConnectProgress
 
         internal void FinishCancelled()
         {
-            _stillOnScreen = null;
-            _canCancel = false;
-            _removeAt = 0;
+            Volatile.Write(ref _stillOnScreen, null);
+            Volatile.Write(ref _canCancel, false);
+            Interlocked.Exchange(ref _removeAt, 0);
         }
 
         internal void Finish(Stage next, int visibleForMs = 4000)
         {
-            _stillOnScreen = null;
-            _canCancel = false;
+            Volatile.Write(ref _stillOnScreen, null);
+            Volatile.Write(ref _canCancel, false);
             Set(next);
-            _removeAt = System.Environment.TickCount64 + visibleForMs;
+            Interlocked.Exchange(ref _removeAt, System.Environment.TickCount64 + visibleForMs);
         }
 
         internal string Text(long now)
@@ -122,19 +132,28 @@ internal static partial class EasyTierConnectProgress
 
         public void Dispose()
         {
-            _stillOnScreen = null;
-            _canCancel = false;
-            if (_removeAt == long.MaxValue || _cancel.IsCancellationRequested)
+            Volatile.Write(ref _stillOnScreen, null);
+            Volatile.Write(ref _canCancel, false);
+            bool cancelled;
+            lock (_cancelGate)
             {
-                if (ReferenceEquals(_current, this)) _current = null;
+                if (_disposed) return;
+                cancelled = _cancel.IsCancellationRequested;
+                _disposed = true;
+                _cancel.Dispose();
             }
-            _cancel.Dispose();
+            if (Interlocked.Read(ref _removeAt) == long.MaxValue || cancelled)
+                Interlocked.CompareExchange(ref _current, null, this);
         }
     }
 
     private static Operation? _current;
     internal static Operation Begin(bool host, Stage stage, Func<bool>? stillOnScreen = null)
-        => _current = new(host, stage, stillOnScreen);
+    {
+        var op = new Operation(host, stage, stillOnScreen);
+        Volatile.Write(ref _current, op);
+        return op;
+    }
 
     private static string Describe(Stage stage) => stage switch
     {

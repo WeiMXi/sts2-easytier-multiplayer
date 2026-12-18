@@ -27,14 +27,26 @@ internal sealed class LanPlayerProfileMessage : INetMessage
         writer.WriteString(HudSteamId);
     }
 
+    private const int MaxWireFieldLength = 128;
+    private const int MaxWireSteamIdLength = 32;
+
+    private static string CapWire(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        if (value.Length <= maxLength) return value;
+        int length = maxLength;
+        if (length > 0 && char.IsHighSurrogate(value[length - 1])) length--;
+        return value[..length];
+    }
+
     public void Deserialize(PacketReader reader)
     {
         try
         {
-            displayName = reader.ReadString() ?? string.Empty;
-            HudToken = reader.ReadString() ?? string.Empty;
-            HudHostname = reader.ReadString() ?? string.Empty;
-            HudSteamId = reader.ReadString() ?? string.Empty;
+            displayName = CapWire(reader.ReadString(), MaxWireFieldLength);
+            HudToken = CapWire(reader.ReadString(), MaxWireFieldLength);
+            HudHostname = CapWire(reader.ReadString(), MaxWireFieldLength);
+            HudSteamId = CapWire(reader.ReadString(), MaxWireSteamIdLength);
         }
         catch (Exception)
         {

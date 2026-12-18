@@ -126,11 +126,12 @@ internal static class RunNetworkAwards
 
     private static void OnClientDisconnected(ulong id, NetErrorInfo reason)
     {
-        if (_attached is not NetHostGameService || _final is not null || !ReferenceEquals(_run,RunManager.Instance.DebugOnlyGetState())
-            || RunManager.Instance.HasRunEnded || !Members.TryGetValue(id,out var current)) return;
+        if (RunManager.Instance is not { } manager) return;
+        if (_attached is not NetHostGameService || _final is not null || !ReferenceEquals(_run, manager.DebugOnlyGetState())
+            || manager.HasRunEnded || !Members.TryGetValue(id, out var current)) return;
         bool network = !reason.SelfInitiated && reason.GetReason() is NetError.Timeout or NetError.UnknownNetworkError;
         if (network) { current.Counter.Left(true); Present.Remove(id); }
-        else if (reason.GetReason() == NetError.Quit && RunManager.Instance.IsInProgress &&
+        else if (reason.GetReason() == NetError.Quit && manager.IsInProgress &&
             !EasyTierSession.AwardsQuickReloadHeld)
         {
             current.Counter.Left(false);

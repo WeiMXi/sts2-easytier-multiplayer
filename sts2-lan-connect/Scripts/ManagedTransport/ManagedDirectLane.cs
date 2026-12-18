@@ -34,8 +34,9 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     {
         _peers=endpoints;
         _udp=adopted;
-        _proof=new ManagedDirectPath(_peers,key,salt,host);
         _life=CancellationTokenSource.CreateLinkedTokenSource(parent);
+        try { _proof=new ManagedDirectPath(_peers,key,salt,host); }
+        catch { _life.Dispose(); throw; }
         _run=Run(receive);
     }
     internal bool Busy => _send.Reader.Count >= 8;
@@ -54,7 +55,9 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
             {
                 UdpReceiveResult datagram;
                 try { datagram = await _udp.ReceiveAsync(token); }
-                catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
+                catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused
+                    or SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.MessageSize
+                    or SocketError.WouldBlock or SocketError.TryAgain or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable)
                 {
                     // A delayed ICMP error may belong to a different candidate.
                     await Task.Delay(10, token);

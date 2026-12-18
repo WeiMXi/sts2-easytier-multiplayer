@@ -15,14 +15,20 @@ internal static class RunNetworkAwardsPanel
 
     private static readonly FieldInfo? NativeRunState = AccessTools.DeclaredField(typeof(NGameOverScreen), "_runState");
 
+    private static bool _installed;
+
     internal static void Install()
     {
+        if (_installed) return;
         try
         {
             var original = AccessTools.DeclaredMethod(typeof(NGameOverScreen), "OpenSummaryScreen");
             if (original is not null)
+            {
                 new Harmony("sts2_lan_connect.network_awards_ui").Patch(original,
                     postfix: new HarmonyMethod(typeof(RunNetworkAwardsPanel), nameof(SummaryOpened)));
+                _installed = true;
+            }
         }
         catch (Exception ex) { Log.Warn("SpireLink network awards view unavailable: " + ex.GetType().Name); }
     }

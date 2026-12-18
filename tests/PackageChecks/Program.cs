@@ -25,6 +25,8 @@ foreach (string file in notices)
     if (new FileInfo(file).Length == 0) throw new InvalidDataException(file);
 Console.WriteLine($"PASS version {version}, manifest and notices");
 ProcessPolicy.SelfTest();
+ReflectionPolicy.SelfTest();
+ReflectionPolicy.CheckSource(source + "Scripts");
 if (args.Length == 0) return;
 
 string folder = Path.GetFullPath(args[0]);
@@ -40,6 +42,7 @@ using (var pe = new PEReader(File.OpenRead(Mod("dll"))))
 {
     var metadata = pe.GetMetadataReader();
     ProcessPolicy.Check(metadata);
+    ReflectionPolicy.CheckAssembly(pe, metadata);
     if (pe.PEHeaders.CorHeader is not { } header || !header.Flags.HasFlag(CorFlags.ILOnly)
         || header.ManagedNativeHeaderDirectory.Size != 0 || metadata.ManifestResources.Count != 0)
         throw new InvalidDataException("Unexpected native or embedded payload");
@@ -59,7 +62,8 @@ using (var pe = new PEReader(File.OpenRead(Mod("dll"))))
     {
         foreach (var name in new[] { "File", "FileInfo", "FileStream", "Directory", "DirectoryInfo", "Path",
             "FileAccess", "DirAccess", "Process", "ProcessStartInfo", "NativeLibrary", "DynamicMethod",
-            "AssemblyBuilder", "TypeBuilder", "DynamicMethodDefinition", "AssemblyLoadContext" })
+            "AssemblyBuilder", "TypeBuilder", "DynamicMethodDefinition", "AssemblyLoadContext",
+            "DllImportAttribute", "LibraryImportAttribute" })
             if (types.Contains(name)) throw new InvalidDataException(name);
         foreach (var h in metadata.MemberReferences)
         {
@@ -67,7 +71,8 @@ using (var pe = new PEReader(File.OpenRead(Mod("dll"))))
             var name = metadata.GetString(m.Name);
             if (m.Parent.Kind != HandleKind.TypeReference) continue;
             var owner = metadata.GetString(metadata.GetTypeReference((TypeReferenceHandle)m.Parent).Name);
-            if (name is "LoadResourcePack" or "ShellOpen" or "GlobalizePath" or "GetFolderPath" or "CreateProcess"
+            if (name is "LoadResourcePack" or "ShellOpen" or "GlobalizePath" or "GetFolderPath" or "CreateProcess" or "TypeByName"
+                || (owner == "Type" && name == "GetType")
                 || owner == "Assembly" && name.StartsWith("Load")) throw new InvalidDataException(owner+"."+name);
         }
         if (!types.Contains("ModStorage") || !types.Contains("SaveManager")) throw new InvalidDataException("Missing game API");

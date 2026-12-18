@@ -491,7 +491,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private void Layout()
     {
-        if (_dock is null || _scroll is null) return;
+        if (!IsInstanceValid(this) || !IsInsideTree() || !IsInstanceValid(_dock) || !IsInstanceValid(_scroll)) return;
         Vector2 view = GetViewport().GetVisibleRect().Size;
         float width = Math.Min(_open && _miniBlend < 1 ? (_tab == 2 ? 430 : 1004) : 0, Math.Max(260, view.X - 32));
         float top = DefaultDockTop(view.Y);

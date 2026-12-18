@@ -110,12 +110,12 @@ internal static class ManagedStun
                 int port=uri.Port<0?3478:uri.Port;
                 IPAddress[] addresses;
                 try { addresses=await Dns.GetHostAddressesAsync(uri.IdnHost.Trim('[',']'),AddressFamily.InterNetworkV6,lookup.Token); }
-                catch(Exception e) when(e is SocketException or ArgumentException) { continue; }
+                catch(Exception e) when(e is SocketException or ArgumentException or UriFormatException) { continue; }
                 var endpoint=addresses.Select(a=>new IPEndPoint(a,port)).FirstOrDefault(ValidCandidate);
                 if(endpoint is not null)return endpoint;
             }
         }
-        catch(Exception e) when(e is SocketException or IOException or ArgumentException ||
+        catch(Exception e) when(e is SocketException or IOException or ArgumentException or System.Net.NetworkInformation.NetworkInformationException ||
             e is OperationCanceledException && !ct.IsCancellationRequested) {}
         return null;
     }
