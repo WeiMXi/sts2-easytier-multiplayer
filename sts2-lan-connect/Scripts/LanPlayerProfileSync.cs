@@ -93,13 +93,13 @@ internal static class LanPlayerProfileSync
             // Preserve the existing scope of the EasyTier identity hint. Do not
             // start transmitting Steam identities in plain LAN sessions.
             ulong steamId = hud?.SteamId ?? 0;
-            service.SendMessage(new LanPlayerProfileMessage
+            SpectatorSession.RunAllowedOutbound(() => service.SendMessage(new LanPlayerProfileMessage
             {
                 displayName = LanPlayerDisplayName.EncodeProfile(custom, localPersona),
                 HudToken = hud?.Token ?? string.Empty,
                 HudHostname = hud?.Hostname ?? string.Empty,
                 HudSteamId = steamId > 0 ? steamId.ToString(CultureInfo.InvariantCulture) : string.Empty
-            });
+            }));
         }
 
         Cadence.CompleteTick(lan);

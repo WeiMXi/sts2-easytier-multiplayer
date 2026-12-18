@@ -17,11 +17,12 @@ internal static class JoinFriendScreenPatches
     private const string SidebarName = "Sts2EasyTierJoinSidebar";
     private const string NarrowSidebarButton = "Sts2EasyTierNarrowSidebarButton";
     private const string RejoinButtonName = "Sts2RejoinLastEasyTierRoom";
+    private const string SpectateButtonName = "Sts2LanSpectateButton";
     private static EasyTierRoom? LastJoinedRoom => EasyTierRememberedRooms.Current.Guests.FirstOrDefault();
     private static bool _joiningRemote;
     private static readonly ConditionalWeakTable<NJoinFriendScreen, EasyTierFriendRoomBrowser> FriendRoomRows = new();
 
-    private static bool RoomJoinBusy => _joiningRemote || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
+    private static bool RoomJoinBusy => _joiningRemote || SpectatorSession.IsBusy || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
 
     private static void JoinDiscoveredRoom(NJoinFriendScreen screen, EasyTierSteamInvites.FriendRoom room)
     {
@@ -60,8 +61,10 @@ internal static class JoinFriendScreenPatches
             if (FindJoinContainer(screen)?.GetNodeOrNull<Button>(RejoinButtonName) is { } recent)
             {
                 recent.Visible = LastJoinedRoom is not null;
-                recent.Disabled = _joiningRemote || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
+                recent.Disabled = RoomJoinBusy;
             }
+            if (FindJoinContainer(screen)?.GetNodeOrNull<Button>(SpectateButtonName) is { } spectate)
+                spectate.Disabled = RoomJoinBusy;
         }
         catch (Exception ex)
         {
@@ -212,6 +215,15 @@ internal static class JoinFriendScreenPatches
         codeActions.AddChild(remoteJoin);
         container.AddChild(roomCode);
         container.AddChild(codeActions);
+        Button spectateButton = new()
+        {
+            Name = SpectateButtonName,
+            Text = "观战房间（实验）",
+            TooltipText = "实验性只读观战：需房主在节点设置中开启「允许观战」，并在选路地图安全点接入实时 3D 画面。",
+            CustomMinimumSize = new Vector2(0, 32)
+        };
+        spectateButton.Pressed += () => TaskHelper.RunSafely(SpectateRemoteAsync(screen, roomCode, spectateButton));
+        container.AddChild(spectateButton);
         Button rejoin = new() { Name = RejoinButtonName, Text = "重进上次远程房间", Visible = LastJoinedRoom is not null };
         rejoin.Pressed += () =>
         {
@@ -419,6 +431,28 @@ internal static class JoinFriendScreenPatches
     private static NMegaLineEdit? FindPlayerNameInput(NJoinFriendScreen screen)
     {
         return screen.FindChild(LanConnectConstants.PlayerNameInputName, recursive: true, owned: false) as NMegaLineEdit;
+    }
+
+    private static async Task SpectateRemoteAsync(NJoinFriendScreen screen, LineEdit roomCode, Button button)
+    {
+        if (_joiningRemote || SpectatorSession.IsBusy || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning) return;
+        SaveCurrentPlayerName(screen);
+        EasyTierRoom room;
+        try { room = EasyTierRoom.Decode(roomCode.Text); }
+        catch (InvalidOperationException ex) { EasyTierUi.ShowFailure(ex); return; }
+
+        button.Disabled = true;
+        try
+        {
+            await SpectatorSession.SpectateAsync(room);
+            RememberJoinedRoom(room);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { EasyTierUi.ShowFailure(ex); }
+        finally
+        {
+            if (GodotObject.IsInstanceValid(button)) button.Disabled = false;
+        }
     }
 
     private static void SaveCurrentPlayerName(NJoinFriendScreen screen)

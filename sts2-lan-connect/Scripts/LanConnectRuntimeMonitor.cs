@@ -44,6 +44,8 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             EasyTierGameQuality.Clear();
             EasyTierSteamInvites.Reset();
             EasyTierRunRecovery.Clear();
+            SpectatorOverlay.Clear();
+            SpectatorSession.Shutdown();
         }
         finally
         {
@@ -73,6 +75,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         SteamBackupSession.Tick();
         InPlaceReloadSession.Tick();
         LiveRejoinSession.Tick();
+        SpectatorSession.Tick();
 
         _timeUntilScan -= delta;
         if (_timeUntilScan > 0d)
@@ -88,6 +91,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         LanLobbyCharacterAssignmentUi.Tick();
         EasyTierLobbyRoomCode.Tick();
         EasyTierConnectProgress.Tick();
+        SpectatorOverlay.Tick();
         EasyTierSteamInvites.Tick();
         EasyTierGameQuality.Refresh();
         RunNetworkAwards.Tick();

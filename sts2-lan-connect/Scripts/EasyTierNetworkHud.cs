@@ -68,6 +68,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private double _untilState;
     private bool _open, _stale;
     private string? _readFailureHint;
+    private string? _lastSteamStatus;
     private int _tab = 2;
 
     internal bool IsExpanded => _open && _source is not null && _miniBlend < 1;
@@ -233,6 +234,12 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 if (_cancelRecovery.Text != title) _cancelRecovery.Text = title;
                 if (_cancelRecovery.Disabled != (seconds > 0)) _cancelRecovery.Disabled = seconds > 0;
             }
+            string? steamStatus = endpoint is not null ? SteamBackupSession.HudStatus() : null;
+            if (steamStatus != _lastSteamStatus)
+            {
+                _lastSteamStatus = steamStatus;
+                if (_open && endpoint is not null) RequestPaint();
+            }
         }
         // F9 draws above the game's normal canvas so it can be dragged anywhere.
         // Honor native fades on this existing UI frame, not on the slower data
@@ -252,7 +259,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _snapshot = null;
             _snapshotAt = null;
             _expandedConnectionDetails.Clear();
-            _mini.ShowRows([], GetViewport().GetVisibleRect().Size.Y);
+            Vector2 resetView = GetViewport().GetVisibleRect().Size;
+            _mini.ShowRows([], resetView.Y, resetView.X);
             ResetCompactPresentation();
             _graphCamera.Reset();
             _stale = false;
@@ -516,7 +524,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _scroll.HorizontalScrollMode = _tab != 2 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
         _scroll.VerticalScrollMode = _tab == 0 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
         if (_graphViewport is not null && IsInstanceValid(_graphViewport)) _graphViewport.SetHeight(_scroll.CustomMinimumSize.Y);
-        _mini.Fit(view.Y);
+        _mini.Fit(view.Y, view.X);
         FitDock();
     }
 
@@ -824,14 +832,19 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             var quality = frame?.Peers.ContainsKey(id) == true ? frame.For(id) :
                 peer is null ? new(null, null, false) : QualityForPeer(peer);
             rows.Add(new($"player:{id}", name, characters.GetValueOrDefault(id), quality.Delay(), quality.Drop,
-                MiniLink(peer), quality.Color));
+                MiniLink(peer, id), quality.Color));
         }
-        _mini.ShowRows(rows, GetViewport().GetVisibleRect().Size.Y);
+        Vector2 miniView = GetViewport().GetVisibleRect().Size;
+        _mini.ShowRows(rows, miniView.Y, miniView.X);
+        PlaceDock();
+        PublishChatObstacle();
     }
 
-    private string MiniLink(EasyTierHudPeer? peer)
+    private string MiniLink(EasyTierHudPeer? peer, ulong gameId = 0)
     {
-        if (peer is null) return "链路未知";
+        ulong id = gameId != 0 ? gameId : peer?.GameId ?? 0;
+        string steamSuffix = id != 0 && SteamBackupSession.PeerStatus(id) is { Ready: true } ? " + Steam" : "";
+        if (peer is null) return "链路未知" + steamSuffix;
         string link;
         if (peer.Tunnel is "P2P UDP/IPv6") link = "IPv6 直连";
         else if (peer.Tunnel is "P2P UDP") link = "IPv4 直连";
@@ -841,8 +854,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             link = hop?.Tunnel is "tcp" or "udp" or "wss" or "ws" ? $"{hop.Tunnel.ToUpperInvariant()} 中继" : "中继";
         }
         else if (peer.Hops == 1) link = "直连";
-        else return "链路未知";
-        return LinkSampleOld ? "上次" + link : link;
+        else return "链路未知" + steamSuffix;
+        return (LinkSampleOld ? "上次" + link : link) + steamSuffix;
     }
 
     private void PaintGameCompact(EasyTierGameQuality frame)
@@ -1056,6 +1069,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             stack.AddChild(link);
         }
         Label? policy = null;
+        Label? steamBackup = null;
+        Color lastSteamColor = Muted;
         if (!peer.Public)
         {
             policy = Text("发包 " + (peer.PacketStrategy ?? "—"), 12, Teal);
@@ -1064,6 +1079,16 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             policy.MouseFilter = Control.MouseFilterEnum.Pass;
             policy.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
             stack.AddChild(policy);
+            if (!peer.Local)
+            {
+                var initialSteam = SteamBackupSession.PeerStatus(peer.GameId);
+                lastSteamColor = initialSteam is null ? Muted : initialSteam.Value.Ready ? Teal : Amber;
+                steamBackup = Text("Steam 备用 " + (initialSteam?.Text ?? "—"), 12, lastSteamColor);
+                steamBackup.Name = "EasyTierSteamBackupStatus";
+                steamBackup.ClipText = true;
+                steamBackup.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+                stack.AddChild(steamBackup);
+            }
         }
         stack.AddChild(EasyTierOverlayStyle.Divider());
 
@@ -1216,6 +1241,17 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             {
                 UpdateText(policy, "发包 " + (updated.PacketStrategy ?? "—"));
                 if (policy.TooltipText != (updated.PacketStrategy ?? "")) policy.TooltipText = updated.PacketStrategy ?? "";
+            }
+            if (steamBackup is not null)
+            {
+                var nextSteam = SteamBackupSession.PeerStatus(updated.GameId);
+                UpdateText(steamBackup, "Steam 备用 " + (nextSteam?.Text ?? "—"));
+                Color nextSteamColor = nextSteam is null ? Muted : nextSteam.Value.Ready ? Teal : Amber;
+                if (nextSteamColor != lastSteamColor)
+                {
+                    lastSteamColor = nextSteamColor;
+                    steamBackup.AddThemeColorOverride("font_color", lastSteamColor);
+                }
             }
             if (ping is not null && loss is not null)
             {

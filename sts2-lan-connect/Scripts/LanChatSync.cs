@@ -40,6 +40,7 @@ internal static class LanChatSync
         UnregisterFromCurrentService();
         _registeredService = null;
         ClearEntries();
+        LanChatBubble.Clear();
     }
 
     public static void Tick() => ObserveService(LanActiveGameService.Resolve(_registeredService));
@@ -82,10 +83,10 @@ internal static class LanChatSync
 
         try
         {
-            service.SendMessage(new LanChatMessage
+            SpectatorSession.RunAllowedOutbound(() => service.SendMessage(new LanChatMessage
             {
                 text = normalized
-            });
+            }));
         }
         catch (Exception ex)
         {
@@ -164,6 +165,9 @@ internal static class LanChatSync
 
             _version++;
         }
+
+        LanChatBubble.ShowForPlayer(senderId, normalized);
+        SpectatorSession.MirrorChatToWaitingSpectators(senderId, normalized);
     }
 
     private static void ClearEntries()

@@ -160,7 +160,7 @@ internal static class LiveRejoinSession
         if(host is not { } h || state is not { } run || lobby is not { } l ||
            seat==h.NetId || l.Players.Any(p=>p.id==seat) ||
            !run.Players.Any(p=>p.NetId==seat))return false;
-        var others=h.ConnectedPeers.Where(p=>p.readyForBroadcasting).Select(p=>p.peerId).ToHashSet();
+        var others=h.ConnectedPeers.Where(p=>p.readyForBroadcasting && !SpectatorSession.IsHostSpectator(p.peerId)).Select(p=>p.peerId).ToHashSet();
         return others.Count==run.Players.Count-2 &&
             run.Players.All(p=>p.NetId==seat || p.NetId==h.NetId || others.Contains(p.NetId));
     }

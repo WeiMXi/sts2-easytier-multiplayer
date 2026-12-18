@@ -62,28 +62,55 @@ internal static class RunNetworkAwardsPanel
         if (summary.GetNodeOrNull<Control>(PanelName) is { } existing) return existing;
         var section = new VBoxContainer { Name = PanelName, Theme = EasyTierOverlayStyle.Controls,
             MouseFilter = Control.MouseFilterEnum.Pass };
-        section.AddThemeConstantOverride("separation", 0);
+        section.AddThemeConstantOverride("separation", 6);
+
+        var header = new HBoxContainer
+        {
+            Name = "NetworkAwardsHeader",
+            Alignment = BoxContainer.AlignmentMode.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        header.AddThemeConstantOverride("separation", 10);
+        header.AddChild(MakeCyberRule(new Color("#3bf0e480")));
         var title = new Label
         {
             Name = "NetworkAwardsTitle",
-            Text = "四海联机·网络结算",
+            Text = "◆ 四海联机 · 网络结算 ◆",
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
-        title.AddThemeFontSizeOverride("font_size", 20);
-        title.AddThemeColorOverride("font_color", new Color("#e8d4ad"));
-        title.AddThemeColorOverride("font_outline_color", new Color("#201715"));
-        title.AddThemeConstantOverride("outline_size", 3);
-        section.AddChild(title);
+        title.AddThemeFontSizeOverride("font_size", 19);
+        title.AddThemeColorOverride("font_color", new Color("#f3cf68"));
+        title.AddThemeColorOverride("font_outline_color", new Color("#161114"));
+        title.AddThemeConstantOverride("outline_size", 4);
+        header.AddChild(title);
+        header.AddChild(MakeCyberRule(new Color("#3bf0e480")));
+        section.AddChild(header);
+
         var row = new HBoxContainer { Name = "NetworkAwardBadges", Alignment = BoxContainer.AlignmentMode.Center,
             MouseFilter = Control.MouseFilterEnum.Pass };
-        row.AddThemeConstantOverride("separation", 4);
+        row.AddThemeConstantOverride("separation", 8);
+
+        var hoverCard = new HoverCardHost(section);
         foreach (var award in awards.DistinctBy(x => x.Award).OrderBy(x => x.Award))
-            row.AddChild(MakeBadge(award));
+            row.AddChild(MakeBadge(award, hoverCard));
         section.AddChild(row);
+        EasyTierOverlayFont.Apply(section);
         summary.AddChild(section);
         KeepClearOfActions(summary, section);
         return section;
+    }
+
+    private static Control MakeCyberRule(Color color)
+    {
+        var line = new ColorRect
+        {
+            Color = color,
+            CustomMinimumSize = new Vector2(46, 2),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        return line;
     }
 
     private static void KeepClearOfActions(VBoxContainer summary, Control section)
@@ -166,20 +193,281 @@ internal static class RunNetworkAwardsPanel
         Queue();
     }
 
-    private static Control MakeBadge(RunNetworkAwardResult award)
+    private static Control MakeBadge(RunNetworkAwardResult award, HoverCardHost hoverCard)
     {
-        string title = RunNetworkAwardCatalog.Title(award.Award);
-        string desc = RunNetworkAwardCatalog.Description(award.Award);
-        return new TextureRect
+        Color accent = RunNetworkAwardCatalog.AccentColor(award.Award);
+        var slot = new PanelContainer
         {
             Name = award.Award.ToString(),
+            CustomMinimumSize = new Vector2(64, 64),
+            PivotOffset = new Vector2(32, 32),
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+        };
+        var idleStyle = MakeBadgeFrame(new Color("#121d2690"), new Color(accent.R, accent.G, accent.B, 0.30f), shadow: 2);
+        var hoverStyle = MakeBadgeFrame(new Color("#182c38d8"), new Color(accent.R, accent.G, accent.B, 0.92f), shadow: 8, shadowColor: new Color(accent.R, accent.G, accent.B, 0.35f));
+        slot.AddThemeStyleboxOverride("panel", idleStyle);
+
+        var icon = new TextureRect
+        {
+            Name = "Icon",
             Texture = RunNetworkAwardIcons.Get(award.Award),
-            CustomMinimumSize = new Vector2(58,58),
+            CustomMinimumSize = new Vector2(56, 56),
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            MouseFilter = Control.MouseFilterEnum.Stop,
-            TooltipText = string.IsNullOrWhiteSpace(award.Value)
-                ? $"{title}，{desc}" : $"{title}，{desc}\n{award.Value}",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
+        slot.AddChild(icon);
+
+        slot.MouseEntered += () =>
+        {
+            slot.AddThemeStyleboxOverride("panel", hoverStyle);
+            slot.Scale = new Vector2(1.12f, 1.12f);
+            hoverCard.Show(slot, award);
+        };
+        slot.MouseExited += () =>
+        {
+            slot.AddThemeStyleboxOverride("panel", idleStyle);
+            slot.Scale = Vector2.One;
+            hoverCard.Hide(slot);
+        };
+        return slot;
+    }
+
+    private static StyleBoxFlat MakeBadgeFrame(Color fill, Color border, int shadow, Color? shadowColor = null) => new()
+    {
+        BgColor = fill,
+        BorderColor = border,
+        BorderWidthLeft = 2,
+        BorderWidthRight = 2,
+        BorderWidthTop = 2,
+        BorderWidthBottom = 2,
+        CornerRadiusTopLeft = 10,
+        CornerRadiusTopRight = 10,
+        CornerRadiusBottomLeft = 10,
+        CornerRadiusBottomRight = 10,
+        ContentMarginLeft = 3,
+        ContentMarginRight = 3,
+        ContentMarginTop = 3,
+        ContentMarginBottom = 3,
+        ShadowSize = shadow,
+        ShadowColor = shadowColor ?? new Color("#05090d80"),
+    };
+
+    // Official STS2-inspired beveled slate hover card with Cyberpunk neon accents.
+    private sealed class HoverCardHost
+    {
+        private readonly Control _owner;
+        private CanvasLayer? _layer;
+        private PanelContainer? _outer;
+        private ColorRect? _accentBar;
+        private Label? _title;
+        private Label? _desc;
+        private PanelContainer? _metricBox;
+        private Label? _metric;
+        private Control? _anchor;
+
+        internal HoverCardHost(Control owner)
+        {
+            _owner = owner;
+            _owner.TreeExiting += DisposeLayer;
+        }
+
+        internal void Show(Control anchor, RunNetworkAwardResult award)
+        {
+            if (!GodotObject.IsInstanceValid(_owner) || !_owner.IsInsideTree()) return;
+            EnsureBuilt();
+            if (!GodotObject.IsInstanceValid(_outer) || !GodotObject.IsInstanceValid(_title) ||
+                !GodotObject.IsInstanceValid(_desc) || !GodotObject.IsInstanceValid(_accentBar)) return;
+
+            _anchor = anchor;
+            Color accent = RunNetworkAwardCatalog.AccentColor(award.Award);
+            _accentBar!.Color = accent;
+            _title!.Text = RunNetworkAwardCatalog.Title(award.Award);
+            _desc!.Text = RunNetworkAwardCatalog.Description(award.Award);
+
+            bool hasValue = !string.IsNullOrWhiteSpace(award.Value);
+            if (GodotObject.IsInstanceValid(_metricBox) && GodotObject.IsInstanceValid(_metric))
+            {
+                _metricBox!.Visible = hasValue;
+                if (hasValue)
+                {
+                    _metric!.Text = $"▸ {award.Value}";
+                    _metric.AddThemeColorOverride("font_color", accent);
+                    _metricBox.AddThemeStyleboxOverride("panel", MakeMetricStyle(accent));
+                }
+            }
+
+            _outer!.Visible = true;
+            _outer.ResetSize();
+            Callable.From(() => PositionAbove(anchor)).CallDeferred();
+        }
+
+        internal void Hide(Control anchor)
+        {
+            if (!ReferenceEquals(_anchor, anchor)) return;
+            _anchor = null;
+            if (GodotObject.IsInstanceValid(_outer)) _outer!.Visible = false;
+        }
+
+        private void PositionAbove(Control anchor)
+        {
+            if (!ReferenceEquals(_anchor, anchor) || !GodotObject.IsInstanceValid(_outer) ||
+                !GodotObject.IsInstanceValid(anchor) || !anchor.IsInsideTree()) return;
+            var viewport = anchor.GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
+            var anchorRect = anchor.GetGlobalRect();
+            Vector2 cardSize = _outer!.GetCombinedMinimumSize();
+            cardSize.X = Math.Max(cardSize.X, 240f);
+            _outer.Size = cardSize;
+            float x = anchorRect.Position.X + (anchorRect.Size.X - cardSize.X) * 0.5f;
+            float y = anchorRect.Position.Y - cardSize.Y - 12f;
+            if (y < 12f) y = anchorRect.End.Y + 12f;
+            x = Math.Clamp(x, 12f, Math.Max(12f, viewport.X - cardSize.X - 12f));
+            _outer.Position = new Vector2(MathF.Round(x), MathF.Round(y));
+        }
+
+        private void EnsureBuilt()
+        {
+            if (GodotObject.IsInstanceValid(_outer)) return;
+            if (Engine.GetMainLoop() is not SceneTree tree) return;
+            DisposeLayer();
+
+            var layer = new CanvasLayer { Name = "SpireLinkAwardTooltipLayer", Layer = 70 };
+            var outer = new PanelContainer
+            {
+                Name = "SpireLinkAwardTooltip",
+                Visible = false,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                CustomMinimumSize = new Vector2(248, 0),
+            };
+            outer.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+            {
+                BgColor = new Color("#1c323df5"),
+                BorderColor = new Color("#569cb0"),
+                BorderWidthLeft = 2,
+                BorderWidthRight = 2,
+                BorderWidthTop = 2,
+                BorderWidthBottom = 2,
+                CornerRadiusTopLeft = 7,
+                CornerRadiusTopRight = 7,
+                CornerRadiusBottomLeft = 7,
+                CornerRadiusBottomRight = 7,
+                ContentMarginLeft = 3,
+                ContentMarginRight = 3,
+                ContentMarginTop = 3,
+                ContentMarginBottom = 3,
+                ShadowSize = 12,
+                ShadowColor = new Color("#050a0ec8"),
+            });
+
+            var inner = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+            inner.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+            {
+                BgColor = new Color("#12212af7"),
+                BorderColor = new Color("#0a141b"),
+                BorderWidthLeft = 2,
+                BorderWidthRight = 2,
+                BorderWidthTop = 2,
+                BorderWidthBottom = 2,
+                CornerRadiusTopLeft = 5,
+                CornerRadiusTopRight = 5,
+                CornerRadiusBottomLeft = 5,
+                CornerRadiusBottomRight = 5,
+                ContentMarginLeft = 14,
+                ContentMarginRight = 14,
+                ContentMarginTop = 10,
+                ContentMarginBottom = 12,
+            });
+
+            var box = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+            box.AddThemeConstantOverride("separation", 6);
+
+            var accentBar = new ColorRect
+            {
+                CustomMinimumSize = new Vector2(0, 2),
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                Color = new Color("#3bf0e4")
+            };
+            var title = new Label
+            {
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart
+            };
+            title.AddThemeFontSizeOverride("font_size", 20);
+            title.AddThemeColorOverride("font_color", new Color("#f3cf68"));
+            title.AddThemeColorOverride("font_outline_color", new Color("#0d151b"));
+            title.AddThemeConstantOverride("outline_size", 3);
+
+            var desc = new Label
+            {
+                CustomMinimumSize = new Vector2(220, 0),
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart
+            };
+            desc.AddThemeFontSizeOverride("font_size", 16);
+            desc.AddThemeColorOverride("font_color", new Color("#edf5f8"));
+
+            var metricBox = new PanelContainer
+            {
+                Visible = false,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
+            var metric = new Label
+            {
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart
+            };
+            metric.AddThemeFontSizeOverride("font_size", 14);
+            metricBox.AddChild(metric);
+
+            box.AddChild(accentBar);
+            box.AddChild(title);
+            box.AddChild(desc);
+            box.AddChild(metricBox);
+            inner.AddChild(box);
+            outer.AddChild(inner);
+            EasyTierOverlayFont.Apply(outer);
+            layer.AddChild(outer);
+            tree.Root.AddChild(layer);
+
+            _layer = layer;
+            _outer = outer;
+            _accentBar = accentBar;
+            _title = title;
+            _desc = desc;
+            _metricBox = metricBox;
+            _metric = metric;
+        }
+
+        private static StyleBoxFlat MakeMetricStyle(Color accent) => new()
+        {
+            BgColor = new Color("#0b151cc8"),
+            BorderColor = new Color(accent.R, accent.G, accent.B, 0.45f),
+            BorderWidthLeft = 2,
+            BorderWidthRight = 1,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+            ContentMarginLeft = 8,
+            ContentMarginRight = 8,
+            ContentMarginTop = 3,
+            ContentMarginBottom = 3,
+        };
+
+        private void DisposeLayer()
+        {
+            _anchor = null;
+            if (GodotObject.IsInstanceValid(_layer)) _layer!.QueueFree();
+            _layer = null;
+            _outer = null;
+            _accentBar = null;
+            _title = null;
+            _desc = null;
+            _metricBox = null;
+            _metric = null;
+        }
     }
 }

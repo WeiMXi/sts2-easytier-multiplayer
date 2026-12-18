@@ -207,14 +207,14 @@ internal static class EasyTierRunRecovery
         else if (service is NetHostGameService host)
         {
             foreach (var peer in host.ConnectedPeers)
-                if (peer.readyForBroadcasting) Sample(peer.peerId);
+                if (peer.readyForBroadcasting && !SpectatorSession.IsHostSpectator(peer.peerId)) Sample(peer.peerId);
 
             // Keep a single game's prior peer state from escaping to a kicked/replaced peer.
             if (Peers.Count > host.ConnectedPeers.Count || Peers.Keys.Any(id =>
-                !host.ConnectedPeers.Any(p => p.readyForBroadcasting && p.peerId == id)))
+                !host.ConnectedPeers.Any(p => p.readyForBroadcasting && !SpectatorSession.IsHostSpectator(p.peerId) && p.peerId == id)))
             {
                 foreach (ulong id in Peers.Keys.Where(id => !host.ConnectedPeers.Any(p =>
-                    p.readyForBroadcasting && p.peerId == id)).ToArray())
+                    p.readyForBroadcasting && !SpectatorSession.IsHostSpectator(p.peerId) && p.peerId == id)).ToArray())
                 {
                     var previous = Peers[id];
                     if (previous.Waiting)

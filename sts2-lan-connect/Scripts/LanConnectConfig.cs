@@ -17,6 +17,8 @@ internal sealed class LanConnectConfigData
     public float? ChatPanelPositionX { get; set; }
 
     public float? ChatPanelPositionY { get; set; }
+
+    public bool ExperimentalSpectator { get; set; }
 }
 
 internal static class LanConnectConfig
@@ -133,6 +135,20 @@ internal static class LanConnectConfig
             _data.ChatPanelPositionX = position.X;
             _data.ChatPanelPositionY = position.Y;
             SaveUnsafe();
+        }
+    }
+
+    public static bool ExperimentalSpectator
+    {
+        get { lock (Sync) return _data.ExperimentalSpectator; }
+        set
+        {
+            lock (Sync)
+            {
+                if (_data.ExperimentalSpectator == value) return;
+                _data.ExperimentalSpectator = value;
+                SaveUnsafe();
+            }
         }
     }
 

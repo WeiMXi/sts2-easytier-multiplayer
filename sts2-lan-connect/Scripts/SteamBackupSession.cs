@@ -82,7 +82,8 @@ internal static class SteamBackupSession
     private static bool IsLive(INetGameService s, ulong game) => game != 0 && s switch
     {
         NetClientGameService client => client.HostNetId == game,
-        NetHostGameService host => host.ConnectedPeers.Any(p=>p.peerId==game && p.readyForBroadcasting),
+        NetHostGameService host => !SpectatorSession.IsHostSpectator(game) &&
+            host.ConnectedPeers.Any(p=>p.peerId==game && p.readyForBroadcasting),
         _ => false,
     };
 
@@ -127,12 +128,49 @@ internal static class SteamBackupSession
         finally { pin.Free(); }
     }
 
+    internal static string? FormatHudStatus(bool connected, bool steamInitialized, bool hasBond, int ready, int total)
+    {
+        if (!connected) return null;
+        if (!steamInitialized) return "Steam 备用未登录";
+        if (!hasBond) return "Steam 备用未启用";
+        if (total <= 0) return "Steam 备用待命";
+        return ready <= 0 ? $"Steam 备用 0/{total} · 探测中" : $"Steam 备用 {ready}/{total} · 1.2 倍";
+    }
+
+    internal static (string Text, bool Ready) FormatPeerStatus(bool steamInitialized, bool hasBond, bool knownPeer, bool ready)
+    {
+        if (!steamInitialized) return ("Steam 未登录", false);
+        if (!hasBond) return ("未启用（单线模式）", false);
+        if (!knownPeer) return ("等待握手", false);
+        return ready ? ("就绪 · 1.2 倍", true) : ("探测中", false);
+    }
+
     internal static string? HudStatus()
     {
-        if (service is not { IsConnected:true } || Peers.Count==0 || !SteamInitializer.Initialized) return null;
-        long now=Environment.TickCount64;
-        int ready=Peers.Values.Count(p=>p.Lane?.Pipe.Ready(now)==true);
-        return ready==0 ? "Steam 备用未就绪" : $"Steam 备用 {ready}/{Peers.Count} · 1.2 倍";
+        bool connected = (service ?? EasyTierSession.GetHudGameService()) is { IsConnected: true };
+        if (!connected) return null;
+        bool steamReady = SteamInitializer.Initialized;
+        bool hasBond = service is { IsConnected: true } && bond is not null;
+        int total = hasBond ? Peers.Count : 0;
+        int ready = 0;
+        if (steamReady && hasBond && total > 0)
+        {
+            long now = Environment.TickCount64;
+            ready = Peers.Values.Count(p => p.Lane is { } lane && bond!.SteamBindingCurrent(lane) && lane.Pipe.Ready(now));
+        }
+        return FormatHudStatus(connected, steamReady, hasBond, ready, total);
+    }
+
+    internal static (string Text, bool Ready)? PeerStatus(ulong gameId)
+    {
+        if (gameId == 0 || (service ?? EasyTierSession.GetHudGameService()) is not { IsConnected: true }) return null;
+        bool steamReady = SteamInitializer.Initialized;
+        bool hasBond = service is { IsConnected: true } && bond is not null;
+        if (!steamReady || !hasBond) return FormatPeerStatus(steamReady, hasBond, false, false);
+        if (!Peers.TryGetValue(gameId, out var entry)) return FormatPeerStatus(true, true, false, false);
+        long now = Environment.TickCount64;
+        bool ready = entry.Lane is { } lane && bond!.SteamBindingCurrent(lane) && lane.Pipe.Ready(now);
+        return FormatPeerStatus(true, true, true, ready);
     }
 
     internal static void Tick()

@@ -105,7 +105,7 @@ internal static class InPlaceReloadSession
 
     private static bool CompleteRoster(NetHostGameService host,ulong[] peers)
     {
-        var ids=host.ConnectedPeers.Where(p=>p.readyForBroadcasting).Select(p=>p.peerId).Distinct().Order().ToArray();
+        var ids=host.ConnectedPeers.Where(p=>p.readyForBroadcasting && !SpectatorSession.IsHostSpectator(p.peerId)).Select(p=>p.peerId).Distinct().Order().ToArray();
         return ids.SequenceEqual(peers) && peers.Length is >0 and <=15;
     }
 

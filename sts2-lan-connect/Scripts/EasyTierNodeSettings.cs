@@ -136,6 +136,14 @@ internal static partial class EasyTierNodeSettings
         };
         direct.Name = "direct";
         advanced.AddChild(direct);
+        var spectator = new CheckBox
+        {
+            Name = "ExperimentalSpectator",
+            Text = "实验性：允许观战（地图安全点进入原生 3D 只读视角，默认关闭）",
+            ButtonPressed = LanConnectConfig.ExperimentalSpectator,
+            TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，其他玩家可在加入界面粘贴房间码以只读观战身份在选路地图接入当前对局观看实时 3D 画面，不占席位、不影响存档与锁步。"
+        };
+        advanced.AddChild(spectator);
         var packets = new OptionButton { Name = "PacketPolicy",
             TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。智能模式按探测丢包与抖动调整，拥塞时优先单发。极端弱网为相邻两包增加一份校验，可恢复其中一包。额外流量受限。" };
         packets.AddItem("节省流量 · 单路 1.2 倍", (int)PacketPolicy.Economy120);
@@ -606,6 +614,7 @@ internal static partial class EasyTierNodeSettings
                 var mode = (RoutingMode)strategy.GetSelectedId();
                 EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
                     recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy()));
+                LanConnectConfig.ExperimentalSpectator = spectator.ButtonPressed;
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

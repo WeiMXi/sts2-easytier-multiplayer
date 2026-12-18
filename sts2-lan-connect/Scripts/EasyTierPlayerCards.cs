@@ -2,14 +2,14 @@ using Godot;
 
 namespace Sts2LanConnect.Scripts;
 
-// A separate compact surface, never an invisible copy of the large F9 panel.
-internal sealed partial class EasyTierPlayerCards : ScrollContainer
+// A separate compact background surface that shows every player card at once
+// without scrollbars or intercepting game clicks/hover/scroll input.
+internal sealed partial class EasyTierPlayerCards : GridContainer
 {
     internal readonly record struct Row(string Key, string Name, string? Character, string Delay, string Loss,
         string Link, Color QualityColor);
-    internal const int Width = 228;
-    private const int Height = 44, Gap = 4, VisibleRows = 4;
-    private VBoxContainer _rows = null!;
+    internal const int Width = 216;
+    private const int Height = 40, Gap = 4;
     private readonly List<(Row Value, TextureRect Icon, Label Name, Label Metrics)> _cards = [];
     private Font _font = null!;
 
@@ -17,32 +17,34 @@ internal sealed partial class EasyTierPlayerCards : ScrollContainer
     {
         _font = font;
         Name = "EasyTierCompactPlayerCards";
-        HorizontalScrollMode = ScrollMode.Disabled;
-        VerticalScrollMode = ScrollMode.Auto;
-        MouseFilter = MouseFilterEnum.Pass;
-        MouseForcePassScrollEvents = true;
-        ClipContents = true;
-        var scrollbar = GetVScrollBar();
-        var track = EasyTierOverlayStyle.Box(new Color("#1e2d39"), Colors.Transparent, 2, 1);
-        var thumb = EasyTierOverlayStyle.Box(new Color("#5a7184"), Colors.Transparent, 2, 2);
-        scrollbar.AddThemeStyleboxOverride("scroll", track);
-        scrollbar.AddThemeStyleboxOverride("scroll_focus", track);
-        foreach (string state in new[] { "grabber", "grabber_highlight", "grabber_pressed" })
-            scrollbar.AddThemeStyleboxOverride(state, thumb);
-        _rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
-        _rows.AddThemeConstantOverride("separation", Gap);
-        AddChild(_rows);
+        Columns = 1;
+        MouseFilter = MouseFilterEnum.Ignore;
+        AddThemeConstantOverride("h_separation", Gap);
+        AddThemeConstantOverride("v_separation", Gap);
     }
 
-    internal void ShowRows(IReadOnlyList<Row> rows, float viewportHeight)
+    internal static (int Columns, int Rows, float TotalWidth, float TotalHeight) ComputeGrid(
+        int count, float viewportHeight, float viewportWidth = 1920f)
     {
-        if (_rows is null) return;
-        // Keep slots and scroll position when a peer leaves or returns.
+        if (count <= 0) return (1, 0, 0f, 0f);
+        // Stay within the upper-right safe band above the bottom hand / End Turn area.
+        float safeHeight = Math.Max(Height, viewportHeight * 0.44f);
+        int maxRowsPerColumn = Math.Max(1, (int)MathF.Floor((safeHeight + Gap) / (Height + Gap)));
+        int maxColumns = Math.Max(1, (int)MathF.Floor((Math.Max(Width, viewportWidth * 0.45f) + Gap) / (Width + Gap)));
+        int columns = Math.Clamp((count + maxRowsPerColumn - 1) / maxRowsPerColumn, 1, maxColumns);
+        int rows = (count + columns - 1) / columns;
+        float totalWidth = columns * Width + (columns - 1) * Gap;
+        float totalHeight = rows * Height + (rows - 1) * Gap;
+        return (columns, rows, totalWidth, totalHeight);
+    }
+
+    internal void ShowRows(IReadOnlyList<Row> rows, float viewportHeight, float viewportWidth = 1920f)
+    {
         while (_cards.Count > rows.Count)
         {
             int index = _cards.Count - 1;
-            var old = _rows.GetChild(index);
-            _rows.RemoveChild(old);
+            var old = GetChild(index);
+            RemoveChild(old);
             old.QueueFree();
             _cards.RemoveAt(index);
         }
@@ -55,15 +57,14 @@ internal sealed partial class EasyTierPlayerCards : ScrollContainer
             Update(row, card.Icon, card.Name, card.Metrics);
             _cards[i] = (row, card.Icon, card.Name, card.Metrics);
         }
-        if (rows.Count == 0) ScrollVertical = 0;
-        Fit(viewportHeight);
+        Fit(viewportHeight, viewportWidth);
     }
 
-    internal void Fit(float viewportHeight)
+    internal void Fit(float viewportHeight, float viewportWidth = 1920f)
     {
-        int visible = Math.Min(_cards.Count, _cards.Count > 8 ? VisibleRows + 2 : VisibleRows);
-        float height = Math.Min(visible * (Height + Gap) - Gap, Math.Max(Height, viewportHeight * 0.29f));
-        Vector2 size = new(Width, Math.Max(0, height));
+        var (columns, _, totalWidth, totalHeight) = ComputeGrid(_cards.Count, viewportHeight, viewportWidth);
+        if (Columns != columns) Columns = columns;
+        Vector2 size = new(totalWidth, totalHeight);
         if (Size != size) Size = size;
     }
 
@@ -71,20 +72,20 @@ internal sealed partial class EasyTierPlayerCards : ScrollContainer
     {
         var frame = new PanelContainer
         {
-            CustomMinimumSize = new Vector2(0, Height),
-            SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore
+            CustomMinimumSize = new Vector2(Width, Height),
+            SizeFlagsHorizontal = SizeFlags.Fill, MouseFilter = MouseFilterEnum.Ignore
         };
         frame.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(
-            new Color("#202f3ce8"), new Color("#5b7489"), 6, 3));
+            new Color("#17232d8c"), new Color("#5b748966"), 6, 2));
         var line = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         line.AddThemeConstantOverride("separation", 6);
         var iconSlot = new PanelContainer
         {
-            CustomMinimumSize = new Vector2(28, 28), SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            CustomMinimumSize = new Vector2(26, 26), SizeFlagsVertical = SizeFlags.ShrinkCenter,
             MouseFilter = MouseFilterEnum.Ignore
         };
         iconSlot.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.Box(
-            new Color("#14202bb8"), new Color("#4a6073"), 4, 1));
+            new Color("#14202b90"), new Color("#4a607366"), 4, 1));
         var icon = new TextureRect
         {
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
@@ -93,8 +94,8 @@ internal sealed partial class EasyTierPlayerCards : ScrollContainer
         iconSlot.AddChild(icon);
         var details = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
         details.AddThemeConstantOverride("separation", 0);
-        var name = EasyTierNetworkHud.MakeLabel(_font, "", 14, EasyTierOverlayStyle.Ink);
-        var metrics = EasyTierNetworkHud.MakeLabel(_font, "", 12, EasyTierOverlayStyle.Muted);
+        var name = EasyTierNetworkHud.MakeLabel(_font, "", 13, EasyTierOverlayStyle.Ink);
+        var metrics = EasyTierNetworkHud.MakeLabel(_font, "", 11, EasyTierOverlayStyle.Muted);
         foreach (var label in new[] { name, metrics })
         {
             label.MouseFilter = MouseFilterEnum.Ignore;
@@ -105,7 +106,7 @@ internal sealed partial class EasyTierPlayerCards : ScrollContainer
         line.AddChild(iconSlot);
         line.AddChild(details);
         frame.AddChild(line);
-        _rows.AddChild(frame);
+        AddChild(frame);
         Update(row, icon, name, metrics);
         return (row, icon, name, metrics);
     }

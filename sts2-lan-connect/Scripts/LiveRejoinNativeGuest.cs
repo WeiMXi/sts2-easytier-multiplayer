@@ -42,7 +42,25 @@ internal static class LiveRejoinNativeGuest
         return true;
     }
 
-    internal static bool TryReadCursor(RunManager manager,out Cursor cursor)
+    internal static bool TryCaptureForSpectator(RunManager manager,out SerializableRun save,out Cursor cursor)
+    {
+        save=null!;
+        cursor=default;
+        if(!TryReadCursorCore(manager,requireSingleMissingSeat:false,out var position))return false;
+        var snapshot=manager.ToSave(null);
+        if(!CanRestore(snapshot,position))return false;
+        save=snapshot;
+        cursor=position;
+        return true;
+    }
+
+    internal static bool TryReadSpectatorCursor(RunManager manager,out Cursor cursor) =>
+        TryReadCursorCore(manager,requireSingleMissingSeat:false,out cursor);
+
+    internal static bool TryReadCursor(RunManager manager,out Cursor cursor) =>
+        TryReadCursorCore(manager,requireSingleMissingSeat:true,out cursor);
+
+    private static bool TryReadCursorCore(RunManager manager,bool requireSingleMissingSeat,out Cursor cursor)
     {
         cursor=default;
         if(!NativeApiReady || !manager.IsInProgress || manager.HasRunEnded || manager.IsChangingRooms ||
@@ -52,7 +70,8 @@ internal static class LiveRejoinNativeGuest
             state.CurrentRoom.Id is not int currentRoomId)
             return false;
         var lobby=manager.RunLobby;
-        if(lobby is null || state.Players.Count!=lobby.Players.Count+1 ||
+        if(lobby is null ||
+            (requireSingleMissingSeat ? state.Players.Count!=lobby.Players.Count+1 : lobby.Players.Count>state.Players.Count) ||
             lobby.Players.Select(p=>p.id).Distinct().Count()!=lobby.Players.Count ||
             lobby.Players.Any(p=>!state.Players.Any(x=>x.NetId==p.id)))
             return false;
@@ -78,7 +97,13 @@ internal static class LiveRejoinNativeGuest
             acts[save.CurrentActIndex].SavedMap is not null;
     }
 
-    internal static async Task Restore(INetClientGameService client,SerializableRun save,Cursor cursor)
+    internal static Task Restore(INetClientGameService client,SerializableRun save,Cursor cursor) =>
+        RestoreCore(client,save,cursor,spectatorWatchedSeat:null);
+
+    internal static Task RestoreForSpectator(INetClientGameService client,SerializableRun save,Cursor cursor,ulong watchedSeat) =>
+        RestoreCore(client,save,cursor,spectatorWatchedSeat:watchedSeat);
+
+    private static async Task RestoreCore(INetClientGameService client,SerializableRun save,Cursor cursor,ulong? spectatorWatchedSeat)
     {
         var game=NGame.Instance ?? throw new InvalidOperationException("No game scene is available for live rejoin.");
         var manager=RunManager.Instance;
@@ -88,9 +113,10 @@ internal static class LiveRejoinNativeGuest
             if(!client.IsConnected)throw new OperationCanceledException("The live rejoin connection closed during load.");
         }
 
+        ulong expectedLocalSeat = spectatorWatchedSeat ?? client.NetId;
         if(!CanRestore(save,cursor) || manager.DebugOnlyGetState() is not null ||
             client is not NetClientGameService native || native.HostNetId==client.NetId ||
-            !save.Players.Any(p=>p.NetId==native.HostNetId) || !save.Players.Any(p=>p.NetId==client.NetId))
+            !save.Players.Any(p=>p.NetId==native.HostNetId) || !save.Players.Any(p=>p.NetId==expectedLocalSeat))
             throw new InvalidOperationException("This snapshot cannot be restored onto this client.");
         EnsureConnected();
 

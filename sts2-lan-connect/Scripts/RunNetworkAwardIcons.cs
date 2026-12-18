@@ -23,19 +23,27 @@ internal static class RunNetworkAwardCatalog
 
     internal static string Description(RunNetworkAward award) => award switch
     {
-        RunNetworkAward.Fastest => "平均延迟最低",
-        RunNetworkAward.Slowest => "平均延迟最高",
-        RunNetworkAward.MostLoss => "丢包最多",
-        RunNetworkAward.LeastLoss => "丢包最少",
-        RunNetworkAward.MostSwitches => "切换线路最多",
-        RunNetworkAward.MostDisconnects => "掉线最多",
-        RunNetworkAward.PerfectAttendance => "没有掉线",
-        RunNetworkAward.MostTraffic => "流量最多",
-        RunNetworkAward.LeastTraffic => "流量最少",
-        RunNetworkAward.FewestHops => "平均跳数最少",
-        RunNetworkAward.MostHops => "平均跳数最多",
-        RunNetworkAward.NoSwitches => "没有切换过线路",
+        RunNetworkAward.Fastest => "在多人游戏中，本局平均网络延迟最低。",
+        RunNetworkAward.Slowest => "在多人游戏中，本局平均网络延迟最高。",
+        RunNetworkAward.MostLoss => "在多人游戏中，本局累计丢包率最高。",
+        RunNetworkAward.LeastLoss => "在多人游戏中，本局累计丢包率最低。",
+        RunNetworkAward.MostSwitches => "在多人游戏中，本局线路切换次数最多。",
+        RunNetworkAward.MostDisconnects => "在多人游戏中，本局意外掉线次数最多。",
+        RunNetworkAward.PerfectAttendance => "在多人游戏中，全程在线没有意外掉线。",
+        RunNetworkAward.MostTraffic => "在多人游戏中，本局联机流量消耗最多。",
+        RunNetworkAward.LeastTraffic => "在多人游戏中，本局联机流量消耗最少。",
+        RunNetworkAward.FewestHops => "在多人游戏中，本局平均中继跳数最少。",
+        RunNetworkAward.MostHops => "在多人游戏中，本局平均中继跳数最多。",
+        RunNetworkAward.NoSwitches => "在多人游戏中，全程稳定未切换过线路。",
         _ => "",
+    };
+
+    internal static Color AccentColor(RunNetworkAward award) => award switch
+    {
+        RunNetworkAward.Fastest or RunNetworkAward.LeastLoss or RunNetworkAward.PerfectAttendance
+            or RunNetworkAward.FewestHops or RunNetworkAward.NoSwitches => new Color("#3bf0e4"),
+        RunNetworkAward.MostTraffic or RunNetworkAward.LeastTraffic => new Color("#f3cf68"),
+        _ => new Color("#ff6b93"),
     };
 }
 

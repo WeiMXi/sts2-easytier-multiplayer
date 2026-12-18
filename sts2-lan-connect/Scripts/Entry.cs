@@ -15,6 +15,7 @@ public static class Entry
         LanQuickReloadRejoin.Install();
         InPlaceNativeReload.Install();
         LiveRejoinSession.Install();
+        SpectatorSession.Install();
         LanConnectConfig.Load();
         LanExpandedLobby.Install();
         MultiplayerSubmenuPatches.InstallNativeLoadGuard();

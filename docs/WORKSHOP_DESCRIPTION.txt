@@ -1,0 +1,103 @@
+[b]四海之内，皆可爬塔。[/b]
+[i]Across the world, up the Spire together.[/i]
+
+🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ Steam 备用
+
+💬 聊天气泡　📜 战斗日志　🔄 快速 SL　👻 夺舍重生　👁 实验观战
+
+跨网联机时，SpireLink 可以在当前线路出问题时自动切换到可用的备用线路，并常驻独立 Steam 备用链路。房间最多支持 16 人，支持局域网联机、Steam 邀请、好友房间列表与房间码加入，内置队内聊天（含战斗人物语音气泡）、战斗日志、快速 SL、读档续局、好友接手旧角色、赛博朋克 × 尖塔风格网络结算勋章与实验性原生 3D 只读观战；按 F9 可通过拓扑图、连接列表或全员平铺透明背景卡片查看每位队友的角色头像、延迟、丢包与 Steam 备用状态。
+
+[h2]🌐 和朋友一起爬塔[/h2]
+
+房主在多人游戏菜单创建远程联机房间，队友可以直接接受 Steam 邀请、从好友房间列表加入，或输入房间码。
+
+支持最多 [b]16 人同房联机[/b]，也支持局域网联机。
+
+联机过程中会自动选择合适的线路。当所用线路出现异常且有可用的备用线路时，可以自动切换；同时常驻独立 [b]Steam 备用链路[/b]（约 1.2 倍发包），不受智能加速升降档影响，尽量减少网络波动对游戏的影响。
+
+[h2]📶 网络时好时坏？[/h2]
+偶尔丢包？先试试默认的「智能加速」。它会按线路状况调整发包量，网络稳定后会逐档降低。想少用点流量，可以选「节省流量」；想让两条线路一起发，试试「主备双发」。频繁丢包时也可以试试「高可用」，但会多用流量。加入房间前，在「多人 → 四海联机设置」展开高级选项就能切换。
+
+[h2]💬 队内聊天、人物气泡与战斗日志[/h2]
+
+不用切出游戏，就能和队友商量路线、讨论选牌，或者互相甩锅。战斗中发送的聊天消息还会同步以[b]原生语音气泡[/b]浮现在对应角色头顶。
+
+聊天窗口还可以切换到「战斗日志」，看看队友出了什么牌、打了多少伤害、叠了多少格挡，还剩多少血。
+
+[h2]🏅 赛博 × 尖塔网络结算勋章[/h2]
+
+对局结束时，总结界面下方会展示本局联机的网络结算勋章（如「6G时代」「顺丰快递」「天翼3G太快啦」「左右横跳」「全勤」等），鼠标悬停即可查看与原版融为一体的赛博尖塔双层斜角详情卡与实测数据。
+
+[h2]🔄 快速 SL 与读档续局[/h2]
+
+[b]想再打一次？[/b] 房主可以使用「快速 SL」回到上一个自动存档，和队友重新挑战。现在还能看到谁已经归队、还在等谁。
+
+[b]今天先打到这里？[/b] 下次由原房主读档开启续局，房主可查看各席位的角色、血量和归队状态，队友就可以从「加入」列表回到房间。如果找不到房间，也可以使用房主当前的房间码加入。
+
+[h2]👻 借尸还魂 / 夺舍重生[/h2]
+
+存档还在，队友却没空来了？
+
+续局时，经过房主批准，另一位 Steam 好友可以接手旧存档中尚未绑定的空席位，继承原来的角色和进度，陪大家继续爬塔。
+
+席位绑定后，即使换了电脑，使用同一个 Steam 账号也能认回自己的席位。
+
+[h2]👁 实验性原生 3D 只读观战[/h2]
+
+房主在「多人 → 四海联机设置 → 高级网络设置」中勾选「实验性：允许观战」（默认关闭）后，其他玩家可在加入界面粘贴房间码点击「观战房间（实验）」：
+
+- 随时提前连入网络与队内聊天室并自动等待，无需卡时间点；
+- 房主到达选路地图安全点后自动切入只读原生 3D 画面，支持随时切换观看视角；
+- 不占正式玩家席位、完全屏蔽操作发包，不影响原版存档、锁步、重连与快速 SL。
+
+[h2]📊 按 F9，看看谁在卡[/h2]
+
+在连接详情里可以查看直连进度、重试提示、可用线路数以及每位队友的 Steam 备用链路状态。内置中继优先显示地区和运营商。
+
+随时查看队友的角色头像、网络延迟和丢包情况，支持三种显示方式：
+
+- [b]网络拓扑图[/b] — 看看大家是怎么连在一起的。
+- [b]连接列表[/b] — 逐个查看队友的网络状况与 Steam 备用状态。
+- [b]背景卡片[/b] — 全员平铺展示于右上角安全区，半透明背景且交互完全穿透，不挡游戏操作。
+
+不需要的时候，还可以把面板收起来。
+
+还是连不上？去「多人 → 四海联机设置 → 联机体检」跑一次检查。可以直接复制脱敏报告，也可以把报告和近期 Mod 日志保存到游戏存储。每次保存都会覆盖上一份 network-report.txt。反馈问题时，记得别把房间码和完整日志一起发出来。
+
+[h2]📦 安装说明[/h2]
+
+当前版本 [b]0.2.56[/b]（Steam 创意工坊与 GitHub 手动安装版共用同一套文件）
+
+- 请确保全队使用相同的游戏版本和 Mod 版本。
+- 如果以前手动安装过旧版，请先移除手动安装的版本，再使用工坊版。
+- 房间码只在本次游戏运行期间保留。以前用过 GitHub 版保险箱的朋友，升级前记得先取出需要的房间码。旧加密文件会留在原处。
+
+[h2]❤️ 源码与致谢[/h2]
+
+SpireLink · 四海联机（原名 STS2 LAN Connect · EasyTier）基于 Yang LIU 的 [url=https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod]STS2 LAN Connect[/url] 扩展开发，感谢原作者的开源贡献，也感谢 [url=https://github.com/EasyTier/EasyTier]EasyTier[/url] 项目。
+
+[url=https://github.com/WeiMXi/sts2-easytier-multiplayer]项目源码与问题反馈[/url]
+
+本 Mod 为玩家制作的非官方模组，与 Mega Crit 无官方关联。
+
+图集为界面演示。
+
+[h1]English[/h1]
+
+SpireLink adds co-op rooms for up to 16 players over LAN, Steam invites, a friends' room list, or private room codes, with multipath EasyTier routing, an always-on independent Steam backup lane, in-game team chat with combat character speech bubbles, a combat log, Quick Reload, saved-run comebacks, friend character takeover, Cyberpunk × Spire run network award badges, and opt-in experimental native 3D read-only spectating. Press F9 to view character icons, latency, packet loss, and Steam backup status in a network map, connection list, or click-through multi-column background cards.
+
+[h2]🌐 Play with friends[/h2]
+Host a remote room from the multiplayer menu. Friends can accept a Steam invite, join from the friends' room list, or enter a room code. Supports up to 16 players including local LAN play, automatic backup route switching, and an independent always-on Steam backup lane (~1.2×).
+
+[h2]💬 Chat bubbles, combat log & network awards[/h2]
+Plan moves in team chat—messages sent during combat also pop up as native speech bubbles above each player's character. Switch to the Combat Log tab for cards played, damage, block, and HP. At run end, hover over the Cyberpunk × Spire network award badges for beveled detail cards and measured stats.
+
+[h2]👁 Experimental native 3D spectating[/h2]
+When the host enables Experimental Spectating in advanced settings (off by default), spectators can join the room and team chat anytime and wait automatically until the host reaches a map checkpoint, then enter a read-only 3D view with perspective switching—without occupying a player seat or affecting saves, lockstep, rejoin, or Quick Reload.
+
+[h2]📦 Installation[/h2]
+Current version [b]0.2.56[/b]. Steam Workshop and GitHub installs share identical game files. Match game and mod versions and install only one copy.
+
+[h2]❤️ Source and credits[/h2]
+SpireLink (formerly STS2 LAN Connect · EasyTier) is built on [url=https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod]STS2 LAN Connect by Yang LIU[/url], with thanks to the [url=https://github.com/EasyTier/EasyTier]EasyTier project[/url].
+[url=https://github.com/WeiMXi/sts2-easytier-multiplayer]Source code and issue tracker[/url]. Unofficial and not affiliated with Mega Crit. Gallery images use demo data.

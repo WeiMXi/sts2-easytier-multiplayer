@@ -9,17 +9,17 @@
 **四海之内，皆可爬塔。**\
 *Across the world, up the Spire together.*
 
-🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ 多路冗余
+🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ Steam 备用
 
-💬 队内聊天　📜 战斗日志　🔄 快速 SL　👻 夺舍重生
+💬 聊天气泡　📜 战斗日志　🔄 快速 SL　👻 夺舍重生　👁 实验观战
 
 [在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 手动安装版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
 
 SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非官方联机 Mod，支持最多 **16 人**（含房主）。同一局域网可以直接输入 IP 加入。异地联机可以用 Steam 邀请、好友房间列表或房间码。无需另开 EasyTier 客户端，也无需安装虚拟网卡。
 
-在队内聊天里商量路线，或切到战斗日志查看队友出牌、伤害与格挡。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。
+在队内聊天里商量路线——战斗中发出的消息还会直接以**人物语音气泡**浮现在对应角色头顶；切到战斗日志可查看队友出牌、伤害与格挡；对局结束时展示融合赛博朋克与尖塔风格的**网络结算勋章**。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。房主还可在高级设置中开启**实验性原生 3D 只读观战**，观战者随时连入聊天室并自动等待房主进入选路地图安全点后切入画面。
 
-**v0.2.52** 工坊订阅和 GitHub 手动安装使用同一套游戏文件。你和队友可以各选一种安装方式，只要游戏和 Mod 版本一致，就能一起爬塔。
+**v0.2.56** 工坊订阅和 GitHub 手动安装使用同一套游戏文件。你和队友可以各选一种安装方式，只要游戏和 Mod 版本一致，就能一起爬塔。
 
 <details>
 <summary>工坊审核记录与测试范围 · Workshop review & test coverage</summary>
@@ -67,7 +67,7 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 | 高可用 | 优先使用三条已验证线路，每路 1.5–3 倍，步长 0.25 倍 |
 | 主备双发 | 用两条已验证线路，各发 1.2 倍；只有一条时按单路 1.2 倍 |
 
-**Steam 备用链路**在 Steam 登录并完成双向验证后默认常驻启用（固定约 1.2 倍发包），独立于上述策略之外运行，不受智能加速升降档或限流影响，也不计入智能加速的可用/备用线路中。
+**Steam 备用链路**在 Steam 登录并完成双向验证后默认常驻启用（固定约 1.2 倍发包），独立于上述策略之外运行，不受智能加速升降档或限流影响，也不计入智能加速的可用/备用线路中。按 **F9** 可在顶部状态栏、队友详情卡和右上角全员平铺透明背景卡片（交互完全穿透游戏）中实时查看 Steam 备用与各路延迟状态。
 
 额外副本和校验包会增加流量。中继拥堵时建议先换节点。直连中断时，若游戏仍在线且中继可用，可切回中继。游戏已提示掉线时请重新入房。
 
@@ -82,13 +82,13 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 
 ## English
 
-🌐 16-player co-op · ⚡ Adaptive networking · 🔗 Multipath support · 🛡️ Packet recovery
+🌐 16-player co-op · ⚡ Adaptive networking · 🔗 Multipath & Steam backup · 🛡️ Packet recovery
 
-💬 Team chat · 📜 Combat log · 🔄 Quick Reload · 👻 Character takeover
+💬 Chat bubbles · 📜 Combat log · 🔄 Quick Reload · 👻 Seat takeover · 👁 Experimental spectate
 
 SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
-**v0.2.52** Steam and GitHub players can join the same room. Both installs use identical game files. If you used the old room code vault, retrieve any codes you need before upgrading. Your old encrypted files stay in place.
+**v0.2.56** adds Cyberpunk × Spire-styled run network award badges, full Steam backup status across the F9 HUD, in-combat character chat speech bubbles, click-through multi-column player status cards, updated SpireLink in-game cover art, and opt-in experimental native 3D read-only spectating (join chat anytime and auto-enter at the next map checkpoint). Steam and GitHub players use identical game files.
 
 ### Install and play
 
