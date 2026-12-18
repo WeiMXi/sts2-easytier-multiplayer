@@ -5,7 +5,7 @@
 
 💬 聊天气泡　📜 战斗日志　🔄 快速 SL　👻 夺舍重生　👁 实验观战
 
-跨网联机时，SpireLink 可以在当前线路出问题时自动切换到可用的备用线路，并常驻独立 Steam 备用链路。房间最多支持 16 人，支持局域网联机、Steam 邀请、好友房间列表与房间码加入，内置队内聊天（含战斗人物语音气泡）、战斗日志、快速 SL、读档续局、好友接手旧角色、赛博朋克 × 尖塔风格网络结算勋章与实验性原生 3D 只读观战；按 F9 可通过拓扑图、连接列表或全员平铺透明背景卡片查看每位队友的角色头像、延迟、丢包与 Steam 备用状态。
+跨网联机时，SpireLink 可在当前线路异常时自动切换备用线路，并常驻独立 Steam 备用链路。支持最多 16 人局域网、Steam 邀请、好友列表与房间码联机，内置队内聊天（含战斗人物气泡）、战斗日志、快速 SL、读档续局、好友接手旧角色、赛博 × 尖塔网络结算勋章与实验性原生 3D 只读观战；按 F9 查看拓扑图、连接列表或右上角全员平铺背景卡片。
 
 [h2]🌐 和朋友一起爬塔[/h2]
 
@@ -84,7 +84,7 @@ SpireLink · 四海联机（原名 STS2 LAN Connect · EasyTier）基于 Yang LI
 
 [h1]English[/h1]
 
-SpireLink adds co-op rooms for up to 16 players over LAN, Steam invites, a friends' room list, or private room codes, with multipath EasyTier routing, an always-on independent Steam backup lane, in-game team chat with combat character speech bubbles, a combat log, Quick Reload, saved-run comebacks, friend character takeover, Cyberpunk × Spire run network award badges, and opt-in experimental native 3D read-only spectating. Press F9 to view character icons, latency, packet loss, and Steam backup status in a network map, connection list, or click-through multi-column background cards.
+SpireLink supports up to 16-player co-op over LAN, Steam invites, friends' rooms, or private codes, with multipath routing, an always-on Steam backup lane, team chat + combat speech bubbles, combat log, Quick Reload, saved-run comebacks, friend takeover, Cyberpunk × Spire network awards, and opt-in experimental 3D read-only spectating. Press F9 for network map, list, or click-through background cards.
 
 [h2]🌐 Play with friends[/h2]
 Host a remote room from the multiplayer menu. Friends can accept a Steam invite, join from the friends' room list, or enter a room code. Supports up to 16 players including local LAN play, automatic backup route switching, and an independent always-on Steam backup lane (~1.2×).
