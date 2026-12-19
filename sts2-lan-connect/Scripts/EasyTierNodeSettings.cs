@@ -144,6 +144,28 @@ internal static partial class EasyTierNodeSettings
             TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，其他玩家可在加入界面粘贴房间码以只读观战身份在选路地图接入当前对局观看实时 3D 画面，不占席位、不影响存档与锁步。"
         };
         advanced.AddChild(spectator);
+        var teammateLoan = new CheckBox
+        {
+            Name = "ExperimentalTeammateLoan",
+            Text = "实验性：允许队友之间借钱（仅非战斗时，默认关闭）",
+            ButtonPressed = LanConnectConfig.ExperimentalTeammateLoan,
+            TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，非战斗期间队友可在局内聊天面板的「借钱」页签发起借款请求，经对方同意并由房主核验后全队同步转账。"
+        };
+        advanced.AddChild(teammateLoan);
+        var loanTaxCurse = new CheckBox
+        {
+            Name = "ExperimentalLoanTaxCurse",
+            Text = "实验性：借钱时塞入 [税务] 诅咒牌（总税额 5% 向 10 上取整，默认关闭）",
+            ButtonPressed = LanConnectConfig.ExperimentalLoanTaxCurse,
+            Disabled = !teammateLoan.ButtonPressed,
+            TooltipText = "需先开启队友借钱（仅房主侧生效）。开启后，每次借款都会向借款人牌组塞入一张新的 [税务] 诅咒牌：回合结束仍在手牌中时扣 10 金币，总税额为借款的 5%（向 10 上取整，只多不少），收齐后从手牌与主牌组永久移除。"
+        };
+        teammateLoan.Toggled += enabledLoan =>
+        {
+            loanTaxCurse.Disabled = !enabledLoan;
+            if (!enabledLoan) loanTaxCurse.ButtonPressed = false;
+        };
+        advanced.AddChild(loanTaxCurse);
         var packets = new OptionButton { Name = "PacketPolicy",
             TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。智能模式按探测丢包与抖动调整，拥塞时优先单发。极端弱网为相邻两包增加一份校验，可恢复其中一包。额外流量受限。" };
         packets.AddItem("节省流量 · 单路 1.2 倍", (int)PacketPolicy.Economy120);
@@ -613,6 +635,8 @@ internal static partial class EasyTierNodeSettings
                 EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
                     recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy()));
                 LanConnectConfig.ExperimentalSpectator = spectator.ButtonPressed;
+                LanConnectConfig.ExperimentalTeammateLoan = teammateLoan.ButtonPressed;
+                LanConnectConfig.ExperimentalLoanTaxCurse = teammateLoan.ButtonPressed && loanTaxCurse.ButtonPressed;
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

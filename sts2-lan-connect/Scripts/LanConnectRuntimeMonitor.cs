@@ -46,6 +46,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             EasyTierRunRecovery.Clear();
             SpectatorOverlay.Clear();
             SpectatorSession.Shutdown();
+            LanLoanSync.Reset();
         }
         finally
         {
@@ -71,6 +72,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         EasyTierDiagnostics.Tick();
         LanChatSync.Tick();
         LanCombatLog.Tick();
+        LanLoanSync.Tick();
         LanPlayerProfileSync.Tick(delta);
         SteamBackupSession.Tick();
         InPlaceReloadSession.Tick();

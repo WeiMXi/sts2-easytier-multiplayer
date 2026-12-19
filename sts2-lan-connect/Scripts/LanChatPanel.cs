@@ -26,10 +26,24 @@ internal sealed partial class LanChatPanel : PanelContainer
     private RichTextLabel? _transcript;
     private RichTextLabel? _combatLog;
     private Control? _chatPage;
+    private VBoxContainer? _loanPage;
+    private Label? _loanStatusLabel;
+    private OptionButton? _loanTargetPicker;
+    private LineEdit? _loanAmountInput;
+    private Button? _loanRequestButton;
+    private VBoxContainer? _loanPendingBox;
+    private RichTextLabel? _loanNoticesLabel;
     private Label? _titleLabel;
     private Button? _chatTab;
     private Button? _combatLogTab;
+    private Button? _loanTab;
     private int _lastCombatLogVersion = -1;
+    private int _lastLoanVersion = -1;
+    private int _lastLoanIncomingCount = -1;
+    private bool _lastLoanInCombat;
+    private bool _lastLoanFeatureEnabled;
+    private readonly List<ulong> _loanTargetIds = new();
+    private readonly List<LanLoanPeerInfo> _renderedLoanPeers = new();
     private IReadOnlyList<string>? _renderedLog;
     private IReadOnlyList<LanChatEntry>? _renderedChat;
     private Dictionary<ulong, string> _renderedNames = new();
@@ -56,10 +70,15 @@ internal sealed partial class LanChatPanel : PanelContainer
     private void UpdateTabVisibility()
     {
         bool showTabs = _combatLogEnabled && !_collapsed;
+        bool showLoan = showTabs && LanLoanSync.IsFeatureEnabled;
         if (_chatTab != null)
             _chatTab.Visible = showTabs;
         if (_combatLogTab != null)
             _combatLogTab.Visible = showTabs;
+        if (_loanTab != null)
+            _loanTab.Visible = showLoan;
+        if (!showLoan && _loanPage?.Visible == true)
+            SelectTab(0);
     }
     private NMegaLineEdit? _input;
     private Control? _content;
@@ -129,13 +148,25 @@ internal sealed partial class LanChatPanel : PanelContainer
         if (!IsVisibleInTree())
             return;
 
+        bool loanEnabled = LanLoanSync.IsFeatureEnabled;
+        if (loanEnabled != _lastLoanFeatureEnabled)
+        {
+            _lastLoanFeatureEnabled = loanEnabled;
+            UpdateTabVisibility();
+        }
+
         if (_collapsed)
         {
             UpdateUnreadTitle();
             return;
         }
 
-        if (_combatLog?.IsVisibleInTree() == true)
+        if (_loanPage?.IsVisibleInTree() == true)
+        {
+            RefreshLoanPage();
+            UpdateUnreadTitle();
+        }
+        else if (_combatLog?.IsVisibleInTree() == true)
         {
             RefreshCombatLog();
             UpdateUnreadTitle();
@@ -152,7 +183,16 @@ internal sealed partial class LanChatPanel : PanelContainer
             return;
 
         int chatVersion = LanChatSync.Version;
-        if (chatVersion == _lastUnreadVersion && _seenChatVersion == _lastUnreadSeenVersion)
+        int loanIncoming = LanLoanSync.PendingIncomingCount;
+        if (_loanTab != null)
+        {
+            string tabText = loanIncoming > 0 ? $"借钱 ({loanIncoming})" : "借钱";
+            if (_loanTab.Text != tabText)
+                _loanTab.Text = tabText;
+        }
+
+        if (chatVersion == _lastUnreadVersion && _seenChatVersion == _lastUnreadSeenVersion &&
+            loanIncoming == _lastLoanIncomingCount)
             return;
 
         if (chatVersion < _seenChatVersion)
@@ -170,7 +210,10 @@ internal sealed partial class LanChatPanel : PanelContainer
 
         _lastUnreadVersion = chatVersion;
         _lastUnreadSeenVersion = _seenChatVersion;
+        _lastLoanIncomingCount = loanIncoming;
         string text = unread > 0 ? $"队内聊天 ({Math.Min(unread, 99)}{(unread > 99 ? "+" : "")})" : "队内聊天";
+        if (loanIncoming > 0)
+            text += $" · 借钱({loanIncoming})";
         if (_titleLabel.Text != text)
             _titleLabel.Text = text;
     }
@@ -220,8 +263,17 @@ internal sealed partial class LanChatPanel : PanelContainer
             FocusMode = FocusModeEnum.None,
             Visible = false
         };
-        _chatTab.Pressed += () => ShowCombatLog(show: false);
-        _combatLogTab.Pressed += () => ShowCombatLog(show: true);
+        _loanTab = new Button
+        {
+            Text = "借钱",
+            ToggleMode = true,
+            ButtonGroup = tabs,
+            FocusMode = FocusModeEnum.None,
+            Visible = false
+        };
+        _chatTab.Pressed += () => SelectTab(0);
+        _combatLogTab.Pressed += () => SelectTab(1);
+        _loanTab.Pressed += () => SelectTab(2);
 
         _transcript = new RichTextLabel
         {
@@ -305,13 +357,16 @@ internal sealed partial class LanChatPanel : PanelContainer
         titleBar.AddChild(_titleLabel);
         titleBar.AddChild(_chatTab);
         titleBar.AddChild(_combatLogTab);
+        titleBar.AddChild(_loanTab);
         titleBar.AddChild(_toggleButton);
         inputRow.AddChild(_input);
         inputRow.AddChild(sendButton);
         _chatPage.AddChild(_transcript);
         _chatPage.AddChild(inputRow);
+        _loanPage = BuildLoanPage();
         _content.AddChild(_chatPage);
         _content.AddChild(_combatLog);
+        _content.AddChild(_loanPage);
         root.AddChild(titleBar);
         root.AddChild(_content);
         EasyTierOverlayFont.Apply(root);
@@ -389,7 +444,10 @@ internal sealed partial class LanChatPanel : PanelContainer
         if (_content != null)
             _content.Visible = !collapsed;
         if (collapsed)
+        {
             _input?.ReleaseFocus();
+            _loanAmountInput?.ReleaseFocus();
+        }
         if (_toggleButton != null)
             _toggleButton.Text = collapsed ? "展开" : "收起";
 
@@ -483,16 +541,275 @@ internal sealed partial class LanChatPanel : PanelContainer
         return new Vector2(x, Mathf.Clamp(requested.Y, PanelMargin, Mathf.Max(PanelMargin, maxY)));
     }
 
-    private void ShowCombatLog(bool show)
+    private void SelectTab(int tabIndex)
     {
-        if (_chatPage == null || _combatLog == null)
+        if (_chatPage == null || _combatLog == null || _loanPage == null)
             return;
 
-        if (show)
+        if (tabIndex != 0)
             _input?.ReleaseFocus();
-        _chatPage.Visible = !show;
-        _combatLog.Visible = show;
+        if (tabIndex != 2)
+            _loanAmountInput?.ReleaseFocus();
+
+        _chatPage.Visible = tabIndex == 0;
+        _combatLog.Visible = tabIndex == 1;
+        _loanPage.Visible = tabIndex == 2;
+        if (_chatTab != null && tabIndex == 0) _chatTab.ButtonPressed = true;
+        if (_combatLogTab != null && tabIndex == 1) _combatLogTab.ButtonPressed = true;
+        if (_loanTab != null && tabIndex == 2) _loanTab.ButtonPressed = true;
         RefreshVisibleTranscript();
+    }
+
+    private VBoxContainer BuildLoanPage()
+    {
+        VBoxContainer page = new()
+        {
+            Name = "LanLoanPage",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            Visible = false
+        };
+        page.AddThemeConstantOverride("separation", 5);
+
+        _loanStatusLabel = new Label
+        {
+            Text = "非战斗期间可向队友借钱。",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        _loanStatusLabel.AddThemeFontSizeOverride("font_size", 13);
+        page.AddChild(_loanStatusLabel);
+
+        HBoxContainer requestRow = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        requestRow.AddThemeConstantOverride("separation", 6);
+
+        _loanTargetPicker = new OptionButton
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            FocusMode = FocusModeEnum.None
+        };
+        _loanAmountInput = new LineEdit
+        {
+            PlaceholderText = "金额",
+            MaxLength = 5,
+            CustomMinimumSize = new Vector2(74f, 0f)
+        };
+        _loanAmountInput.Connect(LineEdit.SignalName.TextSubmitted, Callable.From<string>(_ => SubmitLoanRequest()));
+        _loanAmountInput.Connect(Control.SignalName.GuiInput, Callable.From<InputEvent>(OnLoanAmountGuiInput));
+        _loanRequestButton = new Button
+        {
+            Text = "借钱",
+            FocusMode = FocusModeEnum.None,
+            CustomMinimumSize = new Vector2(64f, 0f)
+        };
+        _loanRequestButton.Pressed += SubmitLoanRequest;
+
+        requestRow.AddChild(_loanTargetPicker);
+        requestRow.AddChild(_loanAmountInput);
+        requestRow.AddChild(_loanRequestButton);
+        page.AddChild(requestRow);
+
+        ScrollContainer pendingScroll = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0f, 54f)
+        };
+        _loanPendingBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _loanPendingBox.AddThemeConstantOverride("separation", 4);
+        pendingScroll.AddChild(_loanPendingBox);
+        page.AddChild(pendingScroll);
+
+        _loanNoticesLabel = new RichTextLabel
+        {
+            Text = "暂无借贷记录。",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            FitContent = false,
+            ScrollFollowing = true,
+            SelectionEnabled = true,
+            FocusMode = FocusModeEnum.None,
+            BbcodeEnabled = false,
+            CustomMinimumSize = new Vector2(0f, 52f)
+        };
+        page.AddChild(_loanNoticesLabel);
+        return page;
+    }
+
+    private void SubmitLoanRequest()
+    {
+        if (_loanTargetPicker == null || _loanAmountInput == null)
+            return;
+
+        int selected = _loanTargetPicker.Selected;
+        if (selected < 0 || selected >= _loanTargetIds.Count)
+        {
+            LanConnectPopupUtil.ShowInfo("当前没有可借款的队友。");
+            return;
+        }
+
+        if (!int.TryParse(_loanAmountInput.Text.Trim(), out int amount) || amount <= 0)
+        {
+            LanConnectPopupUtil.ShowInfo("请输入有效的正整数借款金额。");
+            return;
+        }
+
+        ulong lenderNetId = _loanTargetIds[selected];
+        if (!LanLoanSync.TryRequestLoan(lenderNetId, amount, out string error))
+        {
+            if (!string.IsNullOrWhiteSpace(error))
+                LanConnectPopupUtil.ShowInfo(error);
+            return;
+        }
+
+        _loanAmountInput.Text = string.Empty;
+        _loanAmountInput.ReleaseFocus();
+        RefreshLoanPage(force: true);
+    }
+
+    private void RefreshLoanPage(bool force = false)
+    {
+        if (_loanPage == null || _loanStatusLabel == null || _loanTargetPicker == null ||
+            _loanRequestButton == null || _loanPendingBox == null || _loanNoticesLabel == null)
+            return;
+
+        bool inCombat = LanLoanSync.IsCurrentlyInCombat;
+        int version = LanLoanSync.Version;
+        int profileVersion = LanPlayerProfileRegistry.Version;
+
+        LanLoanPolicy policy = LanLoanSync.CurrentPolicy;
+        string taxHint = policy.TaxCurseEnabled ? "附加 [税务] 诅咒（5% 向上取整至 10）" : "无 [税务] 诅咒";
+        string statusText = inCombat
+            ? $"战斗中暂不可借钱 · 当前 {LanLoanSync.GetLocalGold()} 金币"
+            : $"非战斗可借钱 · {taxHint} · 你有 {LanLoanSync.GetLocalGold()} 金币";
+        if (_loanStatusLabel.Text != statusText)
+            _loanStatusLabel.Text = statusText;
+
+        IReadOnlyList<LanLoanPeerInfo> teammates = LanLoanSync.GetTeammates();
+        bool popupOpen = _loanTargetPicker.GetPopup()?.Visible == true;
+        if (!popupOpen && !TeammatesEqual(_renderedLoanPeers, teammates))
+        {
+            ulong prevSelectedId = _loanTargetPicker.Selected >= 0 && _loanTargetPicker.Selected < _loanTargetIds.Count
+                ? _loanTargetIds[_loanTargetPicker.Selected]
+                : 0;
+            _loanTargetPicker.Clear();
+            _loanTargetIds.Clear();
+            _renderedLoanPeers.Clear();
+            int restoreIndex = 0;
+            for (int i = 0; i < teammates.Count; i++)
+            {
+                LanLoanPeerInfo peer = teammates[i];
+                _loanTargetIds.Add(peer.NetId);
+                _renderedLoanPeers.Add(peer);
+                _loanTargetPicker.AddItem($"{peer.DisplayName} ({peer.Gold} 金)");
+                if (peer.NetId == prevSelectedId)
+                    restoreIndex = i;
+            }
+            if (_loanTargetIds.Count > 0)
+                _loanTargetPicker.Select(restoreIndex);
+        }
+
+        bool canSend = policy.Enabled && !inCombat && _loanTargetIds.Count > 0;
+        _loanRequestButton.Disabled = !canSend;
+        if (_loanAmountInput != null)
+            _loanAmountInput.Editable = canSend;
+
+        if (!force && version == _lastLoanVersion && inCombat == _lastLoanInCombat && profileVersion == _lastProfileVersion)
+            return;
+
+        _lastLoanVersion = version;
+        _lastLoanInCombat = inCombat;
+
+        foreach (Node child in _loanPendingBox.GetChildren())
+            child.QueueFree();
+
+        ulong localId = LanLoanSync.LocalNetId;
+        IReadOnlyList<LanLoanRequest> pending = LanLoanSync.GetPendingRequests();
+        int visibleRows = 0;
+        foreach (LanLoanRequest req in pending)
+        {
+            if (req.LenderNetId == localId)
+            {
+                visibleRows++;
+                HBoxContainer row = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+                row.AddThemeConstantOverride("separation", 4);
+                string borrowerName = LanPlayerProfileRegistry.Resolve(req.BorrowerNetId);
+                Label text = new()
+                {
+                    Text = $"{borrowerName} 请求借 {req.Amount} 金",
+                    SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                    ClipText = true,
+                    TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+                };
+                Button accept = new()
+                {
+                    Text = "同意",
+                    FocusMode = FocusModeEnum.None,
+                    Disabled = inCombat
+                };
+                Button reject = new()
+                {
+                    Text = "拒绝",
+                    FocusMode = FocusModeEnum.None
+                };
+                ulong reqId = req.RequestId;
+                accept.Pressed += () =>
+                {
+                    if (!LanLoanSync.TryRespondLoan(reqId, accept: true, out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                };
+                reject.Pressed += () =>
+                {
+                    if (!LanLoanSync.TryRespondLoan(reqId, accept: false, out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                };
+                row.AddChild(text);
+                row.AddChild(accept);
+                row.AddChild(reject);
+                _loanPendingBox.AddChild(row);
+            }
+            else if (req.BorrowerNetId == localId)
+            {
+                visibleRows++;
+                string lenderName = LanPlayerProfileRegistry.Resolve(req.LenderNetId);
+                Label waiting = new()
+                {
+                    Text = $"等待 {lenderName} 同意你的 {req.Amount} 金币借款请求...",
+                    ClipText = true,
+                    TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+                };
+                _loanPendingBox.AddChild(waiting);
+            }
+        }
+
+        if (visibleRows == 0)
+        {
+            Label empty = new() { Text = "暂无待处理的借钱请求。" };
+            empty.AddThemeFontSizeOverride("font_size", 12);
+            _loanPendingBox.AddChild(empty);
+        }
+
+        EasyTierOverlayFont.Apply(_loanPendingBox);
+
+        string[] notices = LanLoanSync.GetNoticesSnapshot();
+        _loanNoticesLabel.Text = notices.Length == 0 ? "暂无借贷记录。" : string.Join('\n', notices);
+    }
+
+    private void OnLoanAmountGuiInput(InputEvent inputEvent)
+    {
+        if (inputEvent is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape } && _loanAmountInput != null)
+        {
+            _loanAmountInput.ReleaseFocus();
+            _loanAmountInput.AcceptEvent();
+        }
+    }
+
+    private static bool TeammatesEqual(List<LanLoanPeerInfo> rendered, IReadOnlyList<LanLoanPeerInfo> current)
+    {
+        if (rendered.Count != current.Count) return false;
+        for (int i = 0; i < rendered.Count; i++)
+        {
+            if (rendered[i] != current[i]) return false;
+        }
+        return true;
     }
 
     private void RefreshCombatLog()

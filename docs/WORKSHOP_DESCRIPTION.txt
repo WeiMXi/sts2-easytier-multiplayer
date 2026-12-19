@@ -3,9 +3,9 @@
 
 🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ Steam 备用
 
-💬 聊天气泡　📜 战斗日志　🔄 快速 SL　👻 夺舍重生　👁 实验观战
+💬 聊天气泡　📜 战斗日志　🔄 快速 SL　👻 夺舍重生　👁 实验观战　💰 实验借钱
 
-跨网联机时，SpireLink 可在当前线路异常时自动切换备用线路，并常驻独立 Steam 备用链路。支持最多 16 人局域网、Steam 邀请、好友列表与房间码联机，内置队内聊天（含战斗人物气泡）、战斗日志、快速 SL、读档续局、好友接手旧角色、赛博 × 尖塔网络结算勋章与实验性原生 3D 只读观战；按 F9 查看拓扑图、连接列表或右上角全员平铺背景卡片。
+跨网联机自动切换备用线路并常驻独立 Steam 备用链路。支持最多 16 人局域网、Steam 邀请、好友列表与房间码联机，内置队内聊天（含战斗气泡）、战斗日志、快速 SL、读档续局、夺舍重生、赛博 × 尖塔结算勋章、实验观战与实验借钱；按 F9 查看拓扑图、连接列表或右上角透明背景卡片。
 
 [h2]🌐 和朋友一起爬塔[/h2]
 
@@ -42,13 +42,10 @@
 
 席位绑定后，即使换了电脑，使用同一个 Steam 账号也能认回自己的席位。
 
-[h2]👁 实验性原生 3D 只读观战[/h2]
+[h2]👁 实验观战与 💰 队友借钱[/h2]
 
-房主在「多人 → 四海联机设置 → 高级网络设置」中勾选「实验性：允许观战」（默认关闭）后，其他玩家可在加入界面粘贴房间码点击「观战房间（实验）」：
-
-- 随时提前连入网络与队内聊天室并自动等待，无需卡时间点；
-- 房主到达选路地图安全点后自动切入只读原生 3D 画面，支持随时切换观看视角；
-- 不占正式玩家席位、完全屏蔽操作发包，不影响原版存档、锁步、重连与快速 SL。
+- [b]原生 3D 只读观战[/b]（房主高级设置开启，默认关闭）：观战者随时粘贴房间码加入聊天室，待房主进入选路地图安全点后自动切入只读 3D 视角，不占席位、不影响存档与锁步。
+- [b]队友之间借钱[/b]（房主高级设置开启，默认关闭）：非战斗期间在聊天面板「借钱」页签发起借款，经对方同意并由房主核验后全队同步转账。可选开启 [b][税务] 诅咒牌[/b]：每次借款塞入一张带「永恒（没人可以逃税。）」的 [税务] 牌，总税额为借款 5% 向 10 上取整，回合末仍在手牌扣 10 金，收齐后从手牌与牌组永久删除。
 
 [h2]📊 按 F9，看看谁在卡[/h2]
 
@@ -66,7 +63,7 @@
 
 [h2]📦 安装说明[/h2]
 
-当前版本 [b]0.2.56[/b]（Steam 创意工坊与 GitHub 手动安装版共用同一套文件）
+当前版本 [b]0.2.57[/b]（Steam 创意工坊与 GitHub 手动安装版共用同一套文件）
 
 - 请确保全队使用相同的游戏版本和 Mod 版本。
 - 如果以前手动安装过旧版，请先移除手动安装的版本，再使用工坊版。
@@ -92,11 +89,11 @@ Host a remote room from the multiplayer menu. Friends can accept a Steam invite,
 [h2]💬 Chat bubbles, combat log & network awards[/h2]
 Plan moves in team chat—messages sent during combat also pop up as native speech bubbles above each player's character. Switch to the Combat Log tab for cards played, damage, block, and HP. At run end, hover over the Cyberpunk × Spire network award badges for beveled detail cards and measured stats.
 
-[h2]👁 Experimental native 3D spectating[/h2]
-When the host enables Experimental Spectating in advanced settings (off by default), spectators can join the room and team chat anytime and wait automatically until the host reaches a map checkpoint, then enter a read-only 3D view with perspective switching—without occupying a player seat or affecting saves, lockstep, rejoin, or Quick Reload.
+[h2]👁 Experimental spectating & teammate loans[/h2]
+Enable Experimental Spectating (host-side, off by default) for read-only 3D spectating at map checkpoints. Host can also opt into Experimental Teammate Loans (non-combat gold lending in the chat panel) with an optional Eternal [Tax] curse (5% rounded up to 10, -10 Gold at end of turn in hand, permanently removed once paid off).
 
 [h2]📦 Installation[/h2]
-Current version [b]0.2.56[/b]. Steam Workshop and GitHub installs share identical game files. Match game and mod versions and install only one copy.
+Current version [b]0.2.57[/b]. Steam Workshop and GitHub installs share identical game files. Match game and mod versions and install only one copy.
 
 [h2]❤️ Source and credits[/h2]
 SpireLink (formerly STS2 LAN Connect · EasyTier) is built on [url=https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod]STS2 LAN Connect by Yang LIU[/url], with thanks to the [url=https://github.com/EasyTier/EasyTier]EasyTier project[/url].

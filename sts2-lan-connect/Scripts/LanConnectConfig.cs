@@ -19,6 +19,10 @@ internal sealed class LanConnectConfigData
     public float? ChatPanelPositionY { get; set; }
 
     public bool ExperimentalSpectator { get; set; }
+
+    public bool ExperimentalTeammateLoan { get; set; }
+
+    public bool ExperimentalLoanTaxCurse { get; set; }
 }
 
 internal static class LanConnectConfig
@@ -147,6 +151,34 @@ internal static class LanConnectConfig
             {
                 if (_data.ExperimentalSpectator == value) return;
                 _data.ExperimentalSpectator = value;
+                SaveUnsafe();
+            }
+        }
+    }
+
+    public static bool ExperimentalTeammateLoan
+    {
+        get { lock (Sync) return _data.ExperimentalTeammateLoan; }
+        set
+        {
+            lock (Sync)
+            {
+                if (_data.ExperimentalTeammateLoan == value) return;
+                _data.ExperimentalTeammateLoan = value;
+                SaveUnsafe();
+            }
+        }
+    }
+
+    public static bool ExperimentalLoanTaxCurse
+    {
+        get { lock (Sync) return _data.ExperimentalLoanTaxCurse; }
+        set
+        {
+            lock (Sync)
+            {
+                if (_data.ExperimentalLoanTaxCurse == value) return;
+                _data.ExperimentalLoanTaxCurse = value;
                 SaveUnsafe();
             }
         }

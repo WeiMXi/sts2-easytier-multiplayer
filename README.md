@@ -11,7 +11,7 @@
 
 🌐 16 人联机　⚡ 智能加速　🔗 多路传输　🛡️ Steam 备用
 
-💬 聊天气泡　📜 战斗日志　🔄 快速 SL　👻 夺舍重生　👁 实验观战
+💬 聊天气泡　📜 战斗日志　🔄 快速 SL　👻 夺舍重生　👁 实验观战　💰 实验借钱
 
 [在 Steam 创意工坊订阅](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) · [下载 GitHub 手动安装版](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases) · [反馈问题](https://github.com/WeiMXi/sts2-easytier-multiplayer/issues)
 
@@ -19,7 +19,7 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 
 在队内聊天里商量路线——战斗中发出的消息还会直接以**人物语音气泡**浮现在对应角色头顶；切到战斗日志可查看队友出牌、伤害与格挡；对局结束时展示融合赛博朋克与尖塔风格的**网络结算勋章**。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。房主还可在高级设置中开启**实验性原生 3D 只读观战**，观战者随时连入聊天室并自动等待房主进入选路地图安全点后切入画面。
 
-**v0.2.56** 工坊订阅和 GitHub 手动安装使用同一套游戏文件。你和队友可以各选一种安装方式，只要游戏和 Mod 版本一致，就能一起爬塔。
+**v0.2.57** 新增房主可选的**实验性队友借钱**（非战斗时经房主校验全队同步转账）与可选 **`[税务]` 诅咒牌**（总税额 5% 向 10 上取整、回合末手牌扣 10 金、专属「永恒 · 没人可以逃税。」悬停说明、收齐后永久删除），以及托管直连 P2P / 端口预测优化。工坊订阅和 GitHub 手动安装使用同一套游戏文件。你和队友可以各选一种安装方式，只要游戏和 Mod 版本一致，就能一起爬塔。
 
 <details>
 <summary>工坊审核记录与测试范围 · Workshop review & test coverage</summary>
@@ -84,11 +84,11 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 
 🌐 16-player co-op · ⚡ Adaptive networking · 🔗 Multipath & Steam backup · 🛡️ Packet recovery
 
-💬 Chat bubbles · 📜 Combat log · 🔄 Quick Reload · 👻 Seat takeover · 👁 Experimental spectate
+💬 Chat bubbles · 📜 Combat log · 🔄 Quick Reload · 👻 Seat takeover · 👁 Experimental spectate · 💰 Experimental loans
 
 SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
-**v0.2.56** adds Cyberpunk × Spire-styled run network award badges, full Steam backup status across the F9 HUD, in-combat character chat speech bubbles, click-through multi-column player status cards, updated SpireLink in-game cover art, and opt-in experimental native 3D read-only spectating (join chat anytime and auto-enter at the next map checkpoint). Steam and GitHub players use identical game files.
+**v0.2.57** adds opt-in experimental non-combat teammate gold loans (host-validated and synchronized across all peers) with an optional `[Tax]` curse card (5% rounded up to a multiple of 10, Eternal with custom hover text, loses 10 Gold at end of turn in hand and is permanently removed once paid off), plus managed direct P2P and handshake probe improvements. Steam and GitHub players use identical game files.
 
 ### Install and play
 

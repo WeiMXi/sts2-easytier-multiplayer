@@ -21,6 +21,8 @@ public static class Entry
         MultiplayerSubmenuPatches.InstallNativeLoadGuard();
         LanChatSync.Reset();
         LanCombatLog.Reset();
+        LanLoanSync.Reset();
+        LanTaxCurseCard.Install();
         LanPlayerProfileSync.Reset();
         EasyTierPlayerNameBridge.Install();
         LanConnectRuntimeMonitor.Install();
