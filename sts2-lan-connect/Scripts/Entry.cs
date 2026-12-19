@@ -26,6 +26,7 @@ public static class Entry
         LanPlayerProfileSync.Reset();
         EasyTierPlayerNameBridge.Install();
         LanConnectRuntimeMonitor.Install();
+        SteamBackupSession.InstallShutdownGuard();
         Log.Info("sts2_lan_connect initialized with runtime monitor.");
     }
 }

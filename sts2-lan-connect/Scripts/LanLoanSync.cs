@@ -25,7 +25,7 @@ internal static class LanLoanSync
     private const long PolicySyncIntervalMs = 5_000;
 
     private readonly record struct PendingLoanCommit(
-        ulong BorrowerNetId, ulong LenderNetId, int Amount, bool WithTaxCurse, int TaxTotal);
+        int SessionGeneration, ulong BorrowerNetId, ulong LenderNetId, int Amount, bool WithTaxCurse, int TaxTotal, bool ReservedByHost);
 
     private static readonly MessageHandlerDelegate<LanLoanMessage> LoanHandler = HandleMessage;
     private static readonly LanLoanBook Book = new();
@@ -39,6 +39,7 @@ internal static class LanLoanSync
     private static long _lastPolicyBroadcastMs;
     private static long _requestSeq;
     private static int _noticeVersion;
+    private static int _sessionGeneration;
     private static bool _drainingCommits;
 
     private static long NowMs => System.Environment.TickCount64;
@@ -64,6 +65,7 @@ internal static class LanLoanSync
 
     internal static void Reset()
     {
+        Interlocked.Increment(ref _sessionGeneration);
         UnregisterFromCurrentService();
         _service = null;
         _run = null;
@@ -225,6 +227,12 @@ internal static class LanLoanSync
             return false;
         }
 
+        if (accept && IsInCombat(run))
+        {
+            error = "仅非战斗时才能同意借钱。";
+            return false;
+        }
+
         if (service is NetHostGameService)
         {
             HostResolveResponse(requestId, service.NetId, accept);
@@ -299,6 +307,7 @@ internal static class LanLoanSync
 
             case LanLoanOp.Request:
                 if (msg.BorrowerNetId != senderId) return;
+                if (_run.GetPlayer(msg.BorrowerNetId) == null || _run.GetPlayer(msg.LenderNetId) == null) return;
                 var req = new LanLoanRequest(msg.RequestId, msg.BorrowerNetId, msg.LenderNetId, msg.Amount, NowMs);
                 if (!Book.TryAddRequest(req, req.CreatedAtMs, out _)) return;
                 if (msg.LenderNetId == _service.NetId)
@@ -318,7 +327,7 @@ internal static class LanLoanSync
                 if (msg.BorrowerNetId == 0 || msg.LenderNetId == 0 || msg.BorrowerNetId == msg.LenderNetId ||
                     msg.Amount < LanLoanBook.MinLoanAmount) return;
                 bool withTax = (msg.Flags & LanLoanMessage.FlagPrimary) != 0;
-                ScheduleApplyCommit(msg.RequestId, msg.BorrowerNetId, msg.LenderNetId, msg.Amount, withTax, msg.TaxTotal);
+                ScheduleApplyCommit(msg.RequestId, msg.BorrowerNetId, msg.LenderNetId, msg.Amount, withTax, msg.TaxTotal, reservedByHost: false);
                 break;
 
             case LanLoanOp.Reject:
@@ -363,8 +372,9 @@ internal static class LanLoanSync
         }
 
         LanLoanPolicy policy = Book.Policy;
+        int availableGold = Book.GetAvailableLenderGold(req.LenderNetId, lender.Gold);
         if (!LanLoanBook.ValidateRequestInputs(
-                policy, IsInCombat(run), req.BorrowerNetId, req.LenderNetId, req.Amount, lender.Gold, out string error))
+                policy, IsInCombat(run), req.BorrowerNetId, req.LenderNetId, req.Amount, availableGold, out string error))
         {
             SendReject(host, req, $"借款失败：{error}");
             return;
@@ -372,6 +382,7 @@ internal static class LanLoanSync
 
         bool withTax = policy.TaxCurseEnabled;
         int taxTotal = withTax ? LanLoanBook.CalculateTaxTotal(req.Amount) : 0;
+        Book.ReserveLenderGold(req.LenderNetId, req.Amount);
 
         try
         {
@@ -388,11 +399,12 @@ internal static class LanLoanSync
         }
         catch (Exception ex)
         {
+            Book.ReleaseReservedLenderGold(req.LenderNetId, req.Amount);
             Log.Warn($"sts2_lan_connect loan commit broadcast failed: {ex.GetType().Name}");
             return;
         }
 
-        ScheduleApplyCommit(req.RequestId, req.BorrowerNetId, req.LenderNetId, req.Amount, withTax, taxTotal);
+        ScheduleApplyCommit(req.RequestId, req.BorrowerNetId, req.LenderNetId, req.Amount, withTax, taxTotal, reservedByHost: true);
     }
 
     private static void SendReject(NetHostGameService host, LanLoanRequest req, string reason)
@@ -419,17 +431,24 @@ internal static class LanLoanSync
     }
 
     private static void ScheduleApplyCommit(
-        ulong requestId, ulong borrowerNetId, ulong lenderNetId, int amount, bool withTaxCurse, int taxTotal)
+        ulong requestId, ulong borrowerNetId, ulong lenderNetId, int amount, bool withTaxCurse, int taxTotal, bool reservedByHost)
     {
         if (!Book.TryMarkCommitted(requestId))
+        {
+            if (reservedByHost) Book.ReleaseReservedLenderGold(lenderNetId, amount);
             return;
+        }
 
-        var commit = new PendingLoanCommit(borrowerNetId, lenderNetId, amount, withTaxCurse, taxTotal);
+        int sessionGen = Volatile.Read(ref _sessionGeneration);
+        var commit = new PendingLoanCommit(sessionGen, borrowerNetId, lenderNetId, amount, withTaxCurse, taxTotal, reservedByHost);
         Callable.From(() => EnqueueCommitOnMainThread(commit)).CallDeferred();
     }
 
     private static void EnqueueCommitOnMainThread(PendingLoanCommit commit)
     {
+        if (commit.SessionGeneration != Volatile.Read(ref _sessionGeneration))
+            return;
+
         CommitQueue.Enqueue(commit);
         if (_drainingCommits) return;
         _drainingCommits = true;
@@ -443,8 +462,7 @@ internal static class LanLoanSync
             while (CommitQueue.Count > 0)
             {
                 PendingLoanCommit commit = CommitQueue.Dequeue();
-                await ApplyCommitAsync(
-                    commit.BorrowerNetId, commit.LenderNetId, commit.Amount, commit.WithTaxCurse, commit.TaxTotal);
+                await ApplyCommitAsync(commit);
             }
         }
         finally
@@ -453,42 +471,49 @@ internal static class LanLoanSync
         }
     }
 
-    private static async Task ApplyCommitAsync(
-        ulong borrowerNetId, ulong lenderNetId, int amount, bool withTaxCurse, int taxTotal)
+    private static async Task ApplyCommitAsync(PendingLoanCommit commit)
     {
-        RunState? run = _run;
-        INetGameService? service = _service;
-        if (run == null || service == null) return;
-
-        Player? lender = run.GetPlayer(lenderNetId);
-        Player? borrower = run.GetPlayer(borrowerNetId);
-        if (lender == null || borrower == null || amount <= 0 || lender.Gold < amount)
-            return;
-
         try
         {
-            await PlayerCmd.LoseGold(amount, lender, GoldLossType.Lost);
-            await PlayerCmd.GainGold(amount, borrower);
+            if (commit.SessionGeneration != Volatile.Read(ref _sessionGeneration))
+                return;
+
+            RunState? run = _run;
+            INetGameService? service = _service;
+            if (run == null || service == null) return;
+
+            Player? lender = run.GetPlayer(commit.LenderNetId);
+            Player? borrower = run.GetPlayer(commit.BorrowerNetId);
+            if (lender == null || borrower == null || commit.Amount <= 0 || lender.Gold < commit.Amount)
+                return;
+
+            await PlayerCmd.LoseGold(commit.Amount, lender, GoldLossType.Lost);
+            await PlayerCmd.GainGold(commit.Amount, borrower);
 
             bool taxAdded = false;
-            if (withTaxCurse && taxTotal > 0 && LanTaxCurseCard.EnsureRegistered())
+            if (commit.WithTaxCurse && commit.TaxTotal > 0 && LanTaxCurseCard.EnsureRegistered())
             {
                 LanTaxCurseCard taxCard = run.CreateCard<LanTaxCurseCard>(borrower);
-                taxCard.RemainingTax = taxTotal;
+                taxCard.RemainingTax = commit.TaxTotal;
                 CardPileAddResult result = await CardPileCmd.Add(taxCard, PileType.Deck);
-                if (borrowerNetId == service.NetId)
+                if (commit.BorrowerNetId == service.NetId)
                     CardCmd.PreviewCardPileAdd(result);
                 taxAdded = true;
             }
 
-            string lenderName = ResolveName(lenderNetId);
-            string borrowerName = ResolveName(borrowerNetId);
-            string suffix = taxAdded ? $"（已塞入 [税务] 诅咒，总税额 {taxTotal} 金币）" : string.Empty;
-            AddNotice($"{lenderName} 借给 {borrowerName} {amount} 金币{suffix}。");
+            string lenderName = ResolveName(commit.LenderNetId);
+            string borrowerName = ResolveName(commit.BorrowerNetId);
+            string suffix = taxAdded ? $"（已塞入 [税务] 诅咒，总税额 {commit.TaxTotal} 金币）" : string.Empty;
+            AddNotice($"{lenderName} 借给 {borrowerName} {commit.Amount} 金币{suffix}。");
         }
         catch (Exception ex)
         {
             Log.Warn($"sts2_lan_connect loan commit execution failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (commit.ReservedByHost)
+                Book.ReleaseReservedLenderGold(commit.LenderNetId, commit.Amount);
         }
     }
 

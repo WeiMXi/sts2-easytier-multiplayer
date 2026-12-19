@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.59
+- **修复退出游戏时 Steam 无法检测退出的问题**：`SteamBackupSession` 断开队友时补齐 `CloseSessionWithUser`，并在 `Entry.Init()` 中通过静态 Harmony 前置补丁挂钩 `SteamInitializer.Uninitialize()`，在 `SteamAPI.Shutdown()` 关闭 IPC 管道前先关闭全部 SteamNetworkingMessages 会话与传输层，彻底消除退出时的 Valve IPC 断言及挂起的 minidump 上传进程。
+- **消除 F9 网络面板周期性主线程卡顿**：将 `EasyTierHudReader.ReadAsync` 改为后台线程池执行（`Task.Run`），并将 `EasyTierNetworkHud` 收到 `GameQuality` 更新时的同步重绘合并为 `RequestPaint()`，避免与 4 秒快照刷新重叠触发主线程卡顿。
+- **修复原地快速 SL 后队友鼠标同步刷屏空引用**：`InPlaceNativeReload.RestoreScene` 重建前主动调用 `NRemoteMouseCursorContainer.Deinitialize()` 与 `NReactionContainer.DeinitializeNetworking()`，并新增 `NRemoteMouseCursorContainer.OnInputStateChanged` 前置空指针防护。
+- **测试扩充**：新增 `EasyTierHudTests` 后台线程快照测试与 `LanQuickReloadTests` 中的光标/表情清理反射校验及 `SteamBackupSession` 关机守卫测试。
+
+## 0.2.58
+- **修复启动报错 (`DuplicateModelException`)**：移除 `Entry.Init()` 阶段在 `ModelDb.Init()` 之前对 `LanTaxCurseCard` 的提前注入，改为交由游戏本体 `ModelDb.Init()` 自动发现注册，并为运行时兜底注入与卡面路径增加 `ModelDb` 初始化守卫。
+- **修复借钱与 `[税务]` 诅咒细节**：在 `LanConnectRuntimeMonitor` 定时扫描中补齐 `[税务]` 牌本地化订阅（主菜单/战绩历史等非联机场景同样生效）；修复 `LanChatPanel` 借钱页签因共用 `_lastProfileVersion` 导致的待处理按钮每帧重建闪烁；房主侧新增出借人金币预占与跨局代际校验，防止并发审批超发或跨局提交；补充线协议 `TaxTotal` 上限校验与客户端战斗中同意拦截。
+- **测试扩充**：在 `LanLoanWireTests` 中补充启动顺序回归测试、兜底注入测试与 `TaxTotal` 边界测试，在 `LanLoanTests` 中补充出借人金币预占并发测试。
+
 ## 0.2.57
 - **实验性：队友之间借钱（仅非战斗时，默认关闭）**：房主可在「多人 → 四海联机设置 → 高级选项」开启；开启后局内聊天面板新增「借钱」页签，支持选择队友、填写金额发起借款请求、一键同意/拒绝，并由房主二次校验非战斗状态与金币余额后广播全队串行同步转账（观战者自动屏蔽）。
 - **实验性：可选 `[税务]` 诅咒牌（默认关闭）**：房主可随借钱开关一并启用；每次借款向借款人主牌组塞入一张新的不可打出且带有「永恒」词条（专属悬停提示：`没人可以逃税。`）的 `[税务]` 诅咒牌，总税额为借款的 5% 并向 10 上取整（只多不少），回合结束仍在手牌中时按实际失金量每次扣 10 金币，税款收齐后自动从手牌与主牌组永久删除，进度支持存档与快速 SL 持久化。

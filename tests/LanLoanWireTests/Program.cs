@@ -74,6 +74,18 @@ foreach (string opName in new[] { "Policy", "Request", "Respond", "Commit", "Rej
     msgType.GetField("Amount", flags)!.SetValue(badAmount, 100_000);
     Check(!IsValid(RoundTrip(badAmount).Packet), "over-cap amount rejected on wire");
 
+    object badTax = Activator.CreateInstance(msgType, true)!;
+    msgType.GetField("Op", flags)!.SetValue(badTax, Enum.Parse(opType, "Commit"));
+    msgType.GetField("Amount", flags)!.SetValue(badTax, 100);
+    msgType.GetField("TaxTotal", flags)!.SetValue(badTax, 5001);
+    Check(!IsValid(RoundTrip(badTax).Packet), "over-cap TaxTotal rejected on wire");
+
+    object negTax = Activator.CreateInstance(msgType, true)!;
+    msgType.GetField("Op", flags)!.SetValue(negTax, Enum.Parse(opType, "Commit"));
+    msgType.GetField("Amount", flags)!.SetValue(negTax, 100);
+    msgType.GetField("TaxTotal", flags)!.SetValue(negTax, -10);
+    Check(!IsValid(RoundTrip(negTax).Packet), "negative TaxTotal rejected on wire");
+
     object longReason = Activator.CreateInstance(msgType, true)!;
     msgType.GetField("Op", flags)!.SetValue(longReason, Enum.Parse(opType, "Reject"));
     msgType.GetField("Reason", flags)!.SetValue(longReason, new string('A', 300));
@@ -86,15 +98,27 @@ foreach (string opName in new[] { "Policy", "Request", "Respond", "Commit", "Rej
     Check(!IsValid(RoundTrip(validPkt, truncateBytes: 4).Packet), "truncated packet rejected");
 }
 
-// 2. LanTaxCurseCard ModelDb registration, keywords, cloning & serialization round-trip
+// 2. LanTaxCurseCard startup-order safety, ModelDb registration, keywords, cloning & serialization round-trip
 var modelDb = game.GetType("MegaCrit.Sts2.Core.Models.ModelDb", true)!;
 var cardModelType = game.GetType("MegaCrit.Sts2.Core.Models.CardModel", true)!;
 var savedPropAttrType = game.GetType("MegaCrit.Sts2.Core.Saves.Runs.SavedPropertyAttribute", true)!;
 var taxCardType = mod.GetType("Sts2LanConnect.Scripts.LanTaxCurseCard", true)!;
+var staticFlags = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
+
+// 2a. Simulate real STS2 startup order: Entry.Init calls LanTaxCurseCard.Install() during
+// ExecuteVeryEarly BEFORE OneTimeInitialization.ExecuteEssential calls ModelDb.Init.
+// Early Install/EnsureRegistered must NOT pre-inject into ModelDb or ModelDb.Init will throw DuplicateModelException.
+taxCardType.GetMethod("Install", staticFlags)!.Invoke(null, null);
+bool registeredEarly = (bool)taxCardType.GetMethod("EnsureRegistered", staticFlags)!.Invoke(null, null)!;
+Check(!registeredEarly, "EnsureRegistered returns false before ModelDb.Init");
+bool containsBeforeInit = (bool)modelDb.GetMethod("Contains", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [taxCardType])!;
+Check(!containsBeforeInit, "LanTaxCurseCard is not pre-injected before ModelDb.Init");
 
 modelDb.GetMethod("Init", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [new[] { taxCardType }]);
 bool contains = (bool)modelDb.GetMethod("Contains", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [taxCardType])!;
-Check(contains, "ModelDb contains injected LanTaxCurseCard");
+Check(contains, "ModelDb.Init registers LanTaxCurseCard without DuplicateModelException");
+bool registeredAfterInit = (bool)taxCardType.GetMethod("EnsureRegistered", staticFlags)!.Invoke(null, null)!;
+Check(registeredAfterInit, "EnsureRegistered returns true after ModelDb.Init");
 
 object canonical = modelDb.GetMethod("Card", BindingFlags.Public | BindingFlags.Static)!.MakeGenericMethod(taxCardType).Invoke(null, null)!;
 object card = cardModelType.GetMethod("ToMutable")!.Invoke(canonical, null)!;
@@ -116,3 +140,13 @@ Check((int)remProp.GetValue(cloned)! == 30, "MutableClone preserves RemainingTax
 object? savedAttr = remProp.GetCustomAttribute(savedPropAttrType);
 Check(savedAttr != null && savedAttr.GetType().GetProperty("defaultBehaviour")?.GetValue(savedAttr)?.ToString() != "Never",
     "RemainingTax is annotated with SavedPropertyAttribute for save/load & Quick SL persistence");
+
+// 2b. Verify fallback injection when ModelDb is already initialized with base cards (Debt) but lacks LanTaxCurseCard
+modelDb.GetMethod("ResetForTest", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, null);
+var debtCardType = game.GetType("MegaCrit.Sts2.Core.Models.Cards.Debt", true)!;
+modelDb.GetMethod("Init", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [new[] { debtCardType }]);
+Check(!(bool)modelDb.GetMethod("Contains", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [taxCardType])!,
+    "after ResetForTest + base Init, LanTaxCurseCard is absent");
+bool fallbackRegistered = (bool)taxCardType.GetMethod("EnsureRegistered", staticFlags)!.Invoke(null, null)!;
+Check(fallbackRegistered && (bool)modelDb.GetMethod("Contains", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [taxCardType])!,
+    "EnsureRegistered fallback injects LanTaxCurseCard once ModelDb is initialized");

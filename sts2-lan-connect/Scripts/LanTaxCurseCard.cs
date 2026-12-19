@@ -46,15 +46,24 @@ public sealed class LanTaxCurseCard : CardModel
 
     public override CardPoolModel Pool => ModelDb.CardPool<CurseCardPool>();
 
-    public override string PortraitPath => ModelDb.Card<Debt>().PortraitPath;
+    public override string PortraitPath =>
+        ModelDb.Contains(typeof(Debt)) ? ModelDb.Card<Debt>().PortraitPath : base.PortraitPath;
 
     public override IEnumerable<CardKeyword> CanonicalKeywords => [CardKeyword.Unplayable, CardKeyword.Eternal];
 
     internal static void Install()
     {
-        EnsureRegistered();
+        // Do NOT call ModelDb.Inject here: Entry.Init runs during ExecuteVeryEarly before
+        // ModelDb.Init, which automatically discovers and instantiates all mod AbstractModel
+        // subtypes. Injecting early causes ModelDb.Init to throw DuplicateModelException.
         InstallLocalization();
         InstallHoverTipPatch();
+    }
+
+    internal static void EnsureLocalizationInstalled()
+    {
+        if (_locSubscribed) return;
+        InstallLocalization();
     }
 
     private static void InstallHoverTipPatch()
@@ -119,8 +128,12 @@ public sealed class LanTaxCurseCard : CardModel
     {
         try
         {
-            if (!ModelDb.Contains(typeof(LanTaxCurseCard)))
-                ModelDb.Inject(typeof(LanTaxCurseCard));
+            if (ModelDb.Contains(typeof(LanTaxCurseCard)))
+                return true;
+            // Only inject as a fallback after ModelDb.Init has already populated base models.
+            if (!ModelDb.Contains(typeof(Debt)))
+                return false;
+            ModelDb.Inject(typeof(LanTaxCurseCard));
             return true;
         }
         catch (Exception ex)

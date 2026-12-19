@@ -39,6 +39,7 @@ internal sealed partial class LanChatPanel : PanelContainer
     private Button? _loanTab;
     private int _lastCombatLogVersion = -1;
     private int _lastLoanVersion = -1;
+    private int _lastLoanProfileVersion = -1;
     private int _lastLoanIncomingCount = -1;
     private bool _lastLoanInCombat;
     private bool _lastLoanFeatureEnabled;
@@ -712,11 +713,12 @@ internal sealed partial class LanChatPanel : PanelContainer
         if (_loanAmountInput != null)
             _loanAmountInput.Editable = canSend;
 
-        if (!force && version == _lastLoanVersion && inCombat == _lastLoanInCombat && profileVersion == _lastProfileVersion)
+        if (!force && version == _lastLoanVersion && inCombat == _lastLoanInCombat && profileVersion == _lastLoanProfileVersion)
             return;
 
         _lastLoanVersion = version;
         _lastLoanInCombat = inCombat;
+        _lastLoanProfileVersion = profileVersion;
 
         foreach (Node child in _loanPendingBox.GetChildren())
             child.QueueFree();

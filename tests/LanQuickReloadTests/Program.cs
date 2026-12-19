@@ -274,6 +274,23 @@ static void Run(Assembly mod, string[] paths)
     }
 
     Check(mod.GetType("Sts2LanConnect.Scripts.RoomCodeEnvelope") is null, "workshop has no vault");
+
+    // Verify InPlaceNativeReload cursor/reaction teardown & null-cursor guard hooks resolve against sts2.dll
+    var inPlace = mod.GetType("Sts2LanConnect.Scripts.InPlaceNativeReload", throwOnError: true)!;
+    Check(inPlace.GetField("CursorSyncField", s)!.GetValue(null) is FieldInfo, "InPlaceNativeReload resolves NRemoteMouseCursorContainer._synchronizer");
+    Check(inPlace.GetField("CursorGetMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NRemoteMouseCursorContainer.GetCursor");
+    Check(inPlace.GetField("CursorDeinitMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NRemoteMouseCursorContainer.Deinitialize");
+    Check(inPlace.GetField("ReactionDeinitMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NReactionContainer.DeinitializeNetworking");
+    var cursorGuard = inPlace.GetMethod("GuardRemoteCursorInputStateChanged", s)!;
+    Check(!(bool)cursorGuard.Invoke(null, [null, 1UL])!, "GuardRemoteCursorInputStateChanged rejects null cursor container");
+
+    // Verify SteamBackupSession shutdown guard hooks SteamInitializer.Uninitialize cleanly
+    var steamBackup = mod.GetType("Sts2LanConnect.Scripts.SteamBackupSession", throwOnError: true)!;
+    steamBackup.GetMethod("InstallShutdownGuard", s)!.Invoke(null, null);
+    Check((bool)steamBackup.GetField("shutdownGuardInstalled", s)!.GetValue(null)!, "SteamBackupSession installs SteamInitializer.Uninitialize prefix");
+    steamBackup.GetMethod("Shutdown", s)!.Invoke(null, null);
+    Check((bool)steamBackup.GetField("shuttingDown", s)!.GetValue(null)!, "SteamBackupSession.Shutdown marks session shuttingDown safely");
+
     var startChild = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
     foreach (string a in new[] { Assembly.GetExecutingAssembly().Location, paths[0], paths[1], "--read-rooms", "workshop" })
         startChild.ArgumentList.Add(a);

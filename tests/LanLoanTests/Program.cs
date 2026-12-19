@@ -102,6 +102,24 @@ Assert(LanLoanBook.CalculateTaxTotal(LanLoanBook.MaxLoanAmount) == 5000, "MaxLoa
     book.Reset();
     Assert(book.SetPolicy(new LanLoanPolicy(true, false)), "re-enable policy after reset");
     Assert(book.TryAddRequest(req1, 300_000, out _), "req1 allowed again after full reset");
+
+    // 5. Reserved lender gold prevents concurrent over-commit before deferred execution
+    Assert(book.GetAvailableLenderGold(1, 100) == 100, "no reservation -> full gold available");
+    book.ReserveLenderGold(1, 80);
+    Assert(book.GetAvailableLenderGold(1, 100) == 20, "after reserving 80 of 100 -> 20 available");
+    Assert(!LanLoanBook.ValidateRequestInputs(new LanLoanPolicy(true, false), false, 3, 1, 50, book.GetAvailableLenderGold(1, 100), out _),
+        "second concurrent 50g loan rejected against remaining 20g");
+    Assert(LanLoanBook.ValidateRequestInputs(new LanLoanPolicy(true, false), false, 3, 1, 20, book.GetAvailableLenderGold(1, 100), out _),
+        "second concurrent 20g loan accepted against remaining 20g");
+    book.ReserveLenderGold(1, 50);
+    Assert(book.GetAvailableLenderGold(1, 100) == 0, "over-reserved clamped to 0");
+    book.ReleaseReservedLenderGold(1, 80);
+    Assert(book.GetAvailableLenderGold(1, 100) == 50, "partial release restores 50 available");
+    book.ReleaseReservedLenderGold(1, 100);
+    Assert(book.GetAvailableLenderGold(1, 100) == 100, "over-release removes reservation cleanly");
+    book.ReserveLenderGold(1, 40);
+    book.Reset();
+    Assert(book.GetAvailableLenderGold(1, 100) == 100, "Reset clears reserved lender gold");
 }
 
-Console.WriteLine("PASS LanLoanTests (tax rounding, turn-end deduction, validation, book state machine, cap & expiry)");
+Console.WriteLine("PASS LanLoanTests (tax rounding, turn-end deduction, validation, book state machine, cap, expiry & reservation)");

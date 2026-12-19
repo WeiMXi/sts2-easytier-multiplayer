@@ -177,8 +177,14 @@ Check(EasyTierHudReader.Parse("\uFEFF\r\n" + summary, verbose).Peers.Count == 3,
 Check(EasyTierHudIdentity.Clean("a😀b\u202E", 3) == "a😀", "preserve UTF-16 pairs");
 Check(EasyTierHudIdentity.Clean("abcdef", 0) == "", "zero length limit");
 var managed = EasyTierHudReader.Parse(summary, verbose);
-var endpoint211 = new EasyTierHudEndpoint(0, "", localToken, "本机", localId) { ManagedSnapshot = () => managed };
+int callerThread = Environment.CurrentManagedThreadId;
+int snapshotThread = callerThread;
+var endpoint211 = new EasyTierHudEndpoint(0, "", localToken, "本机", localId)
+{
+    ManagedSnapshot = () => { snapshotThread = Environment.CurrentManagedThreadId; return managed; }
+};
 Check(ReferenceEquals(await EasyTierHudReader.ReadAsync(endpoint211), managed), "use live managed snapshot");
+Check(snapshotThread != callerThread, "managed snapshot runs off caller thread");
 try
 {
     await EasyTierHudReader.ReadAsync(fastEndpoint);

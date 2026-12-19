@@ -120,8 +120,7 @@ internal static class EasyTierHudReader
         if(endpoint.ManagedSnapshot is not { } managed)
             return Task.FromException<EasyTierHudSnapshot>(new EasyTierHudReadException(
                 EasyTierHudIssue.RpcFailed,EasyTierHudIssue.RpcFailed));
-        try{return Task.FromResult(managed());}
-        catch(Exception e){return Task.FromException<EasyTierHudSnapshot>(e);}
+        return Task.Run(managed);
     }
 
     internal static JsonDocument ReadArray(string output)

@@ -68,7 +68,8 @@ internal sealed class LanLoanMessage : INetMessage
 
             if (Version != CurrentVersion || Op is < LanLoanOp.Policy or > LanLoanOp.Reject)
                 return;
-            if (Amount < 0 || Amount > LanLoanBook.MaxLoanAmount || TaxTotal < 0)
+            if (Amount < 0 || Amount > LanLoanBook.MaxLoanAmount ||
+                TaxTotal < 0 || TaxTotal > LanLoanBook.CalculateTaxTotal(LanLoanBook.MaxLoanAmount))
                 return;
             Valid = true;
         }

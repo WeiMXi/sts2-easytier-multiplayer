@@ -26,6 +26,7 @@ internal sealed class LanLoanBook
     private readonly object _sync = new();
     private readonly Dictionary<ulong, LanLoanRequest> _pending = new();
     private readonly HashSet<ulong> _committed = new();
+    private readonly Dictionary<ulong, int> _reservedLenderGold = new();
     private LanLoanPolicy _policy;
     private int _version;
 
@@ -120,7 +121,39 @@ internal sealed class LanLoanBook
             _policy = default;
             _pending.Clear();
             _committed.Clear();
+            _reservedLenderGold.Clear();
             _version++;
+        }
+    }
+
+    internal int GetAvailableLenderGold(ulong lenderNetId, int currentGold)
+    {
+        lock (_sync)
+        {
+            int reserved = _reservedLenderGold.GetValueOrDefault(lenderNetId);
+            return Math.Max(0, currentGold - reserved);
+        }
+    }
+
+    internal void ReserveLenderGold(ulong lenderNetId, int amount)
+    {
+        if (lenderNetId == 0 || amount <= 0) return;
+        lock (_sync)
+        {
+            long next = (long)_reservedLenderGold.GetValueOrDefault(lenderNetId) + amount;
+            _reservedLenderGold[lenderNetId] = next > int.MaxValue ? int.MaxValue : (int)next;
+        }
+    }
+
+    internal void ReleaseReservedLenderGold(ulong lenderNetId, int amount)
+    {
+        if (lenderNetId == 0 || amount <= 0) return;
+        lock (_sync)
+        {
+            if (!_reservedLenderGold.TryGetValue(lenderNetId, out int current)) return;
+            int next = current - amount;
+            if (next <= 0) _reservedLenderGold.Remove(lenderNetId);
+            else _reservedLenderGold[lenderNetId] = next;
         }
     }
 

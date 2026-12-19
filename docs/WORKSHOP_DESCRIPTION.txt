@@ -63,7 +63,7 @@
 
 [h2]📦 安装说明[/h2]
 
-当前版本 [b]0.2.57[/b]（Steam 创意工坊与 GitHub 手动安装版共用同一套文件）
+当前版本 [b]0.2.59[/b]（Steam 创意工坊与 GitHub 手动安装版共用同一套文件）
 
 - 请确保全队使用相同的游戏版本和 Mod 版本。
 - 如果以前手动安装过旧版，请先移除手动安装的版本，再使用工坊版。
@@ -93,7 +93,7 @@ Plan moves in team chat—messages sent during combat also pop up as native spee
 Enable Experimental Spectating (host-side, off by default) for read-only 3D spectating at map checkpoints. Host can also opt into Experimental Teammate Loans (non-combat gold lending in the chat panel) with an optional Eternal [Tax] curse (5% rounded up to 10, -10 Gold at end of turn in hand, permanently removed once paid off).
 
 [h2]📦 Installation[/h2]
-Current version [b]0.2.57[/b]. Steam Workshop and GitHub installs share identical game files. Match game and mod versions and install only one copy.
+Current version [b]0.2.59[/b]. Steam Workshop and GitHub installs share identical game files. Match game and mod versions and install only one copy.
 
 [h2]❤️ Source and credits[/h2]
 SpireLink (formerly STS2 LAN Connect · EasyTier) is built on [url=https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod]STS2 LAN Connect by Yang LIU[/url], with thanks to the [url=https://github.com/EasyTier/EasyTier]EasyTier project[/url].

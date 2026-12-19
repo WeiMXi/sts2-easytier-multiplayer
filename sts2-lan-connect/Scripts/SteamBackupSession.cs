@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using HarmonyLib;
 using ManagedProof;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
@@ -20,6 +21,45 @@ internal static class SteamBackupSession
     private static long nextRoster, drainUntil;
     private static int roundRobin;
     private static bool notified;
+    private static bool shutdownGuardInstalled;
+    private static volatile bool shuttingDown;
+
+    internal static void InstallShutdownGuard()
+    {
+        if (shutdownGuardInstalled) return;
+        var uninit = AccessTools.DeclaredMethod(typeof(SteamInitializer), nameof(SteamInitializer.Uninitialize), Type.EmptyTypes);
+        if (uninit is null) return;
+        var harmony = new Harmony("sts2_lan_connect.steam_shutdown_guard");
+        try
+        {
+            harmony.Patch(uninit, prefix: new HarmonyMethod(typeof(SteamBackupSession), nameof(BeforeSteamUninitialize))
+            {
+                priority = Priority.First
+            });
+            shutdownGuardInstalled = true;
+        }
+        catch (Exception ex)
+        {
+            harmony.UnpatchAll("sts2_lan_connect.steam_shutdown_guard");
+            MegaCrit.Sts2.Core.Logging.Log.Warn("SpireLink Steam shutdown guard unavailable: " + ex.GetType().Name);
+        }
+    }
+
+    private static void BeforeSteamUninitialize()
+    {
+        try { Shutdown(); } catch (Exception) { }
+        try { EasyTierSession.Stop(); } catch (Exception) { }
+    }
+
+    internal static void Shutdown()
+    {
+        shuttingDown = true;
+        Attach(null, null);
+        if (SteamInitializer.Initialized)
+        {
+            try { SteamAPI.RunCallbacks(); } catch (Exception) { }
+        }
+    }
 
     private sealed class Binding(ulong game)
     {
@@ -53,6 +93,7 @@ internal static class SteamBackupSession
 
     internal static void Attach(INetGameService? candidate, BondTransport? transport)
     {
+        if (shuttingDown) { candidate = null; transport = null; }
         if (ReferenceEquals(service,candidate) && ReferenceEquals(bond,transport)) return;
         if (service is { } old) old.UnregisterMessageHandler(Handler);
         foreach (var p in Peers.Values) Remove(p);
@@ -73,7 +114,8 @@ internal static class SteamBackupSession
             {
                 var identity = new SteamNetworkingIdentity();
                 identity.SetSteamID64(entry.Steam);
-                SteamNetworkingMessages.CloseChannelWithUser(ref identity,Channel);
+                SteamNetworkingMessages.CloseChannelWithUser(ref identity, Channel);
+                SteamNetworkingMessages.CloseSessionWithUser(ref identity);
             }
             catch (Exception) { }
         }
@@ -175,7 +217,7 @@ internal static class SteamBackupSession
 
     internal static void Tick()
     {
-        if (bond is not { } transport) return;
+        if (shuttingDown || bond is not { } transport) return;
         if (!SteamInitializer.Initialized)
         {
             if (me != 0)

@@ -3,7 +3,7 @@
   "name": "SpireLink · 四海联机",
   "author": "Slay-the-Spire-2-multiplayer-LAN-mod",
   "description": "Session-only room codes. Adds LAN and experimental Steam-invited EasyTier multiplayer.",
-  "version": "0.2.57",
+  "version": "0.2.59",
   "has_pck": true,
   "has_dll": true,
   "dependencies": [],

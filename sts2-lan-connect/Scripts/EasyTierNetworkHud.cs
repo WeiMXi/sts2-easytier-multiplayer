@@ -304,12 +304,10 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             _paintedGameQuality = gameQuality;
             PaintDock(gameQuality);
-            // A native sample doesn't have to wait for a CLI response or tab switch.
+            // Coalesce with any pending snapshot refresh instead of forcing
+            // back-to-back full HUD renders on the same tick window.
             if (show && _open && _source is not null)
-            {
-                _paintAfter = -1;
-                Render();
-            }
+                RequestPaint();
         }
         _poll.Advance(delta);
         if (_source is null) return;

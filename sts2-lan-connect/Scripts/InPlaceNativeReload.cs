@@ -1,4 +1,5 @@
 using HarmonyLib;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Multiplayer.Game.PeerInput;
 using Godot;
@@ -7,6 +8,8 @@ using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Multiplayer;
+using MegaCrit.Sts2.Core.Nodes.Reaction;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
@@ -20,6 +23,10 @@ internal static class InPlaceNativeReload
     [ThreadStatic] private static bool intercepted;
     private static bool installed;
     private static readonly ConditionalWeakTable<PeerInputSynchronizer, object> RetiredInput=new();
+    private static readonly FieldInfo? CursorSyncField=AccessTools.DeclaredField(typeof(NRemoteMouseCursorContainer),"_synchronizer");
+    private static readonly MethodInfo? CursorGetMethod=AccessTools.DeclaredMethod(typeof(NRemoteMouseCursorContainer),"GetCursor",[typeof(ulong)]);
+    private static readonly MethodInfo? CursorDeinitMethod=AccessTools.DeclaredMethod(typeof(NRemoteMouseCursorContainer),"Deinitialize",Type.EmptyTypes);
+    private static readonly MethodInfo? ReactionDeinitMethod=AccessTools.DeclaredMethod(typeof(NReactionContainer),"DeinitializeNetworking",Type.EmptyTypes);
     internal static bool Available=>installed;
 
     internal static void Install()
@@ -37,6 +44,8 @@ internal static class InPlaceNativeReload
             h.Patch(menu,prefix:new HarmonyMethod(typeof(InPlaceNativeReload),nameof(ReturnPrefix)) { priority=Priority.First });
             if(AccessTools.DeclaredMethod(typeof(PeerInputSynchronizer),"SendSyncMessage",Type.EmptyTypes) is { } send)
                 h.Patch(send,prefix:new HarmonyMethod(typeof(InPlaceNativeReload),nameof(RejectRetiredInput)));
+            if(AccessTools.DeclaredMethod(typeof(NRemoteMouseCursorContainer),"OnInputStateChanged",[typeof(ulong)]) is { } cursorChanged)
+                h.Patch(cursorChanged,prefix:new HarmonyMethod(typeof(InPlaceNativeReload),nameof(GuardRemoteCursorInputStateChanged)));
             installed=true;
         }
         catch(Exception ex)
@@ -61,6 +70,18 @@ internal static class InPlaceNativeReload
     }
 
     private static bool RejectRetiredInput(PeerInputSynchronizer __instance)=>!RetiredInput.TryGetValue(__instance,out _);
+
+    private static bool GuardRemoteCursorInputStateChanged(NRemoteMouseCursorContainer __instance,ulong __0)
+    {
+        if(__instance is null || !GodotObject.IsInstanceValid(__instance)) return false;
+        if(CursorSyncField is not null && CursorSyncField.GetValue(__instance) is null) return false;
+        if(CursorGetMethod is not null)
+        {
+            var cursor = CursorGetMethod.Invoke(__instance,[__0]) as GodotObject;
+            if(cursor is null || !GodotObject.IsInstanceValid(cursor)) return false;
+        }
+        return true;
+    }
 
     internal static LoadRunLobby ResetRun(RunManager manager,INetGameService connection,SerializableRun save)
     {
@@ -102,6 +123,8 @@ internal static class InPlaceNativeReload
 
     internal static async Task RestoreScene(NGame game,RunManager manager,RunState state,LoadRunLobby lobby,Func<bool> canLoad)
     {
+        CursorDeinitMethod?.Invoke(game.RemoteCursorContainer,null);
+        ReactionDeinitMethod?.Invoke(game.ReactionContainer,null);
         game.RemoteCursorContainer.Initialize(lobby.InputSynchronizer,lobby.PlayerIds);
         game.ReactionContainer.InitializeNetworking(lobby.NetService);
         await manager.SetUpSavedMultiplayer(state,lobby);

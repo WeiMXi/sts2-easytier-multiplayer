@@ -47,6 +47,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             SpectatorOverlay.Clear();
             SpectatorSession.Shutdown();
             LanLoanSync.Reset();
+            SteamBackupSession.Shutdown();
         }
         finally
         {
@@ -86,6 +87,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         }
 
         _timeUntilScan = ScanIntervalSeconds;
+        LanTaxCurseCard.EnsureLocalizationInstalled();
         EasyTierSession.TickLifecycle();
         EasyTierSession.TickDirectConnections();
         EasyTierRunRecovery.Tick();
