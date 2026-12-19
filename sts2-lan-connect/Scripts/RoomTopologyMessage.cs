@@ -14,7 +14,11 @@ internal sealed class RoomTopologyMessage : INetMessage
 {
     internal const int MaxRelays = 16, MaxGuests = 15, LabelBytes = 21, StrategyBytes = 21;
     internal readonly record struct Relay(uint Id, string Label, ushort Rtt);
-    internal readonly record struct Player(ulong Id, uint Relay, bool Direct, ushort Rtt, ushort Loss, string Strategy);
+    internal readonly record struct Player(ulong Id, uint Relay, bool Direct, ushort Rtt, ushort Loss, string Strategy, uint BackupRelay, bool BackupDirect)
+    {
+        public Player(ulong id, uint relay, bool direct, ushort rtt, ushort loss, string strategy)
+            : this(id, relay, direct, rtt, loss, strategy, 0, false) { }
+    }
     internal ulong Sequence;
     internal string HostStrategy = "";
     internal Relay[] Relays = [];
@@ -76,7 +80,9 @@ internal sealed class RoomTopologyMessage : INetMessage
         {
             writer.WriteULong(player.Id, 64);
             writer.WriteULong(player.Relay, 32);
-            writer.WriteByte(player.Direct ? (byte)1 : (byte)0, 8);
+            writer.WriteULong(player.BackupRelay, 32);
+            byte flags = (byte)((player.Direct ? 1 : 0) | (player.BackupDirect ? 2 : 0));
+            writer.WriteByte(flags, 8);
             writer.WriteULong(player.Rtt, 16);
             writer.WriteULong(player.Loss, 16);
             WriteText(writer, player.Strategy, StrategyBytes);
@@ -111,16 +117,21 @@ internal sealed class RoomTopologyMessage : INetMessage
         var playerIds = new HashSet<ulong>();
         for (int i=0; i<count; i++)
         {
-            if (!HasBytes(reader, 18)) return;
+            if (!HasBytes(reader, 22)) return;
             ulong id = reader.ReadULong(64);
             uint relay = (uint)reader.ReadULong(32);
-            byte direct = reader.ReadByte(8);
+            uint backupRelay = (uint)reader.ReadULong(32);
+            byte flags = reader.ReadByte(8);
+            bool direct = (flags & 1) != 0;
+            bool backupDirect = (flags & 2) != 0;
             ushort rtt = (ushort)reader.ReadULong(16), loss = (ushort)reader.ReadULong(16);
             string? strategy = ReadText(reader, StrategyBytes);
-            if (id == 0 || !playerIds.Add(id) || direct > 1 ||
-                relay != 0 && (!relayIds.Contains(relay) || direct == 1) ||
+            if (id == 0 || !playerIds.Add(id) || flags > 3 ||
+                relay != 0 && (!relayIds.Contains(relay) || direct) ||
+                backupRelay != 0 && (!relayIds.Contains(backupRelay) || backupDirect) ||
+                direct && backupDirect ||
                 loss > 10_000 && loss != ushort.MaxValue || strategy is null) return;
-            players[i] = new(id, relay, direct == 1, rtt, loss, strategy);
+            players[i] = new(id, relay, direct, rtt, loss, strategy, backupRelay, backupDirect);
         }
         HostStrategy = hostStrategy;
         Relays = relays;
@@ -210,10 +221,14 @@ internal static class RoomTopologySession
                 {
                     routes.TryGetValue(id, out var peer);
                     var quality = EasyTierNetworkHud.SampleGame(host, id, (long)Godot.Time.GetTicksMsec());
+                    bool isDirect = peer?.Hops == 1;
+                    bool isBackupDirect = !isDirect && peer is not null && peer.BackupHop == peer.Id && peer.Id != 0;
+                    uint backupRelay = !isBackupDirect && peer is not null && relayIds.Contains(peer.BackupHop) ? peer.BackupHop : 0;
                     return new RoomTopologyMessage.Player(id,
                         peer is { Hops: not 1 } && relayIds.Contains(peer.NextHop) ? peer.NextHop : 0,
-                        peer?.Hops == 1, RoomTopologyMessage.Metric(quality.Rtt), RoomTopologyMessage.Metric(quality.Loss, 10_000),
-                        RoomTopologyMessage.CompactStrategy(peer?.PacketStrategy));
+                        isDirect, RoomTopologyMessage.Metric(quality.Rtt), RoomTopologyMessage.Metric(quality.Loss, 10_000),
+                        RoomTopologyMessage.CompactStrategy(peer?.PacketStrategy),
+                        backupRelay, isBackupDirect);
                 }).ToArray(),
             };
             foreach (ulong id in members) host.SendMessage(packet, id);
@@ -238,12 +253,15 @@ internal static class RoomTopologySession
         int index = 0;
         foreach (var player in packet.Players)
         {
+            uint graphId = (uint)100 + (uint)index;
             uint hop = player.Direct ? 1 : relayIds.GetValueOrDefault(player.Relay);
-            result.Add(new((uint)100+ (uint)index,"玩家 "+(++index),0,player.Id,null,null,false,false,hop,
+            uint backupHop = player.BackupDirect ? graphId : relayIds.GetValueOrDefault(player.BackupRelay);
+            result.Add(new(graphId,"玩家 "+(++index),0,player.Id,null,null,false,false,hop,
                 player.Direct ? 1 : hop != 0 ? 2 : 0,RoomTopologyMessage.Metric(player.Rtt),null,null,null,null)
             {
                 LinkLoss = RoomTopologyMessage.Metric(player.Loss,10_000),
                 ManagedFirstHop = hop != 0 && !player.Direct,
+                BackupHop = backupHop,
                 PacketStrategy = player.Strategy,
             });
         }

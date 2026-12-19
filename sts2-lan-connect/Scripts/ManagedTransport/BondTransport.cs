@@ -68,8 +68,13 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if (host && !guests.TryGetValue(target, out guest)) return "";
         if (!host && target != 0 && target != HostIp) return "";
         long now = Environment.TickCount64;
+        var policy = guest?.Policy ?? localPolicy;
         var state = (guest?.Pacing ?? localPacing).Availability.Snapshot(now);
-        string own = route + " · " + PolicyLabel(guest?.Policy ?? localPolicy, state.Tier, SecondsLeft(state.RemainingMs), state.Waiting);
+        bool healthyDirectLight = policy == PacketPolicy.Smart && DirectSelected(target) &&
+            _direct.TryGetValue(target, out var directLane) && !directLane.Suspect &&
+            DirectHealthyLightCopy(directLane.Quality(now));
+        string own = route + " · " + PolicyLabel(policy, state.Tier, SecondsLeft(state.RemainingMs), state.Waiting) +
+            (healthyDirectLight ? " · 直连稳定（1.2×）" : "");
         if (!host) return own;
         if (guest!.ReportedStrategy is not { } remote || now - remote.At > 12_000) return "房主发往成员 · " + own;
         long seconds = remote.Seconds == uint.MaxValue ? -1 : Math.Max(0, remote.Seconds - (now-remote.At)/1000);
@@ -163,7 +168,33 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         return (host ? guests.TryGetValue(target,out var guest) && paths.Any(p=>Viable(p,target,guest)) :
             target==HostIp && paths.Any(p=>Viable(p,target,null))) ? target : 0;
     }
-    internal void StartManagedDirect(uint target,IPEndPoint[] endpoints,byte[] key,byte[] salt,UdpClient socket)
+    internal static bool DirectHealthyLightCopy(PathQuality quality) =>
+        quality.Samples >= 6 && quality.Loss < 0.02 && quality.Jitter < 30;
+
+    internal int DirectPunchDelayMs(uint target)
+    {
+        Guest? guest = null;
+        if (host && !guests.TryGetValue(target, out guest)) return 0;
+        if (!host && target != HostIp) return 0;
+        long now = Environment.TickCount64;
+        int current = (guest?.Choice ?? _guestChoice).Current;
+        if (current >= 0 && current < paths.Length)
+        {
+            var q = Quality(paths[current], guest, now);
+            if (q.Samples > 0) return Math.Clamp((int)(q.Rtt / 2), 0, 250);
+        }
+        double bestRtt = double.PositiveInfinity;
+        foreach (var p in paths)
+        {
+            if (!Viable(p, target, guest)) continue;
+            var q = Quality(p, guest, now);
+            if (q.Samples > 0 && q.Rtt < bestRtt) bestRtt = q.Rtt;
+        }
+        return double.IsFinite(bestRtt) ? Math.Clamp((int)(bestRtt / 2), 0, 250) : 0;
+    }
+
+    internal void StartManagedDirect(uint target,IPEndPoint[] endpoints,byte[] key,byte[] salt,UdpClient socket,
+        int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null)
     {
         lock(_directGate)
         {
@@ -177,7 +208,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                         await Deliver(frame,participant,participant.Socket,0,ct);
                 int local=allowed();
                 return local is >0 and <=65535 && await Deliver(frame,null,_directGuestSocket!,local,ct);
-            },_directStop,socket);
+            },_directStop,socket,initialDelayMs,primaryCandidates,allowPrivateV4,upnpLease);
         }
     }
     internal async Task StopManagedDirect(uint target)
@@ -212,7 +243,11 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         return $"连接 {s.Label} · 第 {s.Attempts} 次 · {s.Stage}"+(seconds>0?$" · {seconds}s 后重试":"");
     }
     internal string? DirectStatus(uint target)=>_direct.TryGetValue(target,out var lane)
-        ? lane.Ready ? $"P2P 直连{(DirectSelected(target) ? "（选用）" : "（备用）")} · {lane.Quality(Environment.TickCount64).Describe()} · 收 {lane.Rx} 包/{lane.RxBytes} B · 发 {lane.Tx} 包/{lane.TxBytes} B" : (lane.Finished ? "P2P 验证未通过 · 使用中继" : $"P2P 探测中（{lane.Paths} 个候选） · 使用中继")
+        ? lane.Ready
+            ? lane.Suspect
+                ? $"P2P 直连（探测波动 · 暂用中继） · {lane.Quality(Environment.TickCount64).Describe()} · 收 {lane.Rx} 包/{lane.RxBytes} B · 发 {lane.Tx} 包/{lane.TxBytes} B"
+                : $"P2P 直连{(DirectSelected(target) ? "（选用）" : "（备用）")} · {lane.Quality(Environment.TickCount64).Describe()} · 收 {lane.Rx} 包/{lane.RxBytes} B · 发 {lane.Tx} 包/{lane.TxBytes} B"
+            : (lane.Finished ? "P2P 验证未通过 · 使用中继" : $"P2P 探测中（{lane.Paths} 个候选） · 使用中继")
         : null;
 #if STS2_DIRECT_LAB
     internal long DirectIterations(uint target) => _direct.TryGetValue(target, out var lane) ? lane.Iterations : -1;
@@ -310,7 +345,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         long now = Environment.TickCount64;
         foreach (var p in paths)
             candidates[p.Index] = Viable(p, target, guest) ? Quality(p, guest, now) : null;
-        candidates[^1] = _direct.TryGetValue(target, out var lane) && lane.Ready ? lane.Quality(now) : null;
+        candidates[^1] = _direct.TryGetValue(target, out var lane) && lane.Ready && !lane.Suspect ? lane.Quality(now) : null;
         // De-prioritise a silent primary early only with a fresh, verified alternative.
         var choice=guest?.Choice ?? _guestChoice;
         var prior=choice.Plan;
@@ -349,7 +384,11 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         (host ? guests.TryGetValue(target, out var guest) && guest.Choice.Current == paths.Length
               : target == HostIp && _guestChoice.Current == paths.Length);
 
-    internal record Observation(uint Id, int Lane, bool Ready, bool Selected, PathQuality Quality)
+    internal bool DirectBackup(uint target) => IsDirectReady(target) &&
+        (host ? guests.TryGetValue(target, out var guest) && guest.Choice.Plan.Backup == paths.Length
+              : target == HostIp && _guestChoice.Plan.Backup == paths.Length);
+
+    internal record Observation(uint Id, int Lane, bool Ready, bool Selected, PathQuality Quality, bool Backup = false)
     {
         internal long Rtt => Quality.Samples > 0 ? (long)Quality.Rtt : -1;
     }
@@ -357,10 +396,12 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     {
         Guest? guest = null;
         if (host ? !guests.TryGetValue(target, out guest) : target != HostIp) return [];
-        int selected = (guest?.Choice ?? _guestChoice).Current;
+        var plan = (guest?.Choice ?? _guestChoice).Plan;
+        int selected = plan.Primary;
+        int backup = plan.Backup;
         long now = Environment.TickCount64;
         var lanes = paths.Select(p => new Observation(p.Peer.RelayId, p.Lane, Viable(p, target, guest),
-            p.Index == selected, Quality(p, guest, now))).ToArray();
+            p.Index == selected, Quality(p, guest, now), p.Index == backup)).ToArray();
         // Expiry can precede the next send/watch tick. Preview the same fallback without
         // changing the hold timer just because the user opened the HUD.
         if (!DirectSelected(target) && !lanes.Any(x => x.Ready && x.Selected))
@@ -372,7 +413,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 if (best < 0 || lanes[i].Quality.Score(mode, false) < lanes[best].Quality.Score(mode, false))
                     best = i;
             }
-            if (best >= 0) lanes[best] = lanes[best] with { Selected = true };
+            if (best >= 0) lanes[best] = lanes[best] with { Selected = true, Backup = false };
         }
         return lanes;
     }
@@ -683,11 +724,11 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             }
         }
     }
-    private bool Enqueue(int index, uint dest, ushort from, ushort to, byte[] frame, Guest? guest, long? expiry=null, PacketPacing? feedback=null)
+    private bool Enqueue(int index, uint dest, ushort from, ushort to, byte[] frame, Guest? guest, long? expiry=null, PacketPacing? feedback=null, bool isExtra=false)
     {
         if (index < 0) return false;
         if (index == paths.Length)
-            return _direct.TryGetValue(dest, out var lane) && lane.TrySend(frame);
+            return _direct.TryGetValue(dest, out var lane) && lane.TrySend(frame, isExtra);
         var path = paths[index];
         if (!Viable(path, dest, guest)) return false;
         if (path.Queue.Writer.TryWrite((dest, from, to, frame, guest?.Owner ?? 0,expiry,feedback))) return true;
@@ -718,14 +759,18 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if (used < 0 || policy == PacketPolicy.Single) return;
         var pacing = g?.Pacing ?? localPacing;
         long now = Environment.TickCount64;
+        ManagedDirectLane? direct = null;
         var quality = used < paths.Length ? Quality(paths[used],g,now) :
-            _direct.TryGetValue(dest,out var direct) ? direct.Quality(now) : default;
+            _direct.TryGetValue(dest,out direct) ? direct.Quality(now) : default;
         int tier = policy == PacketPolicy.Smart ? pacing.Availability.Tier : policy switch
         {
             PacketPolicy.Economy120 => 4,
             PacketPolicy.Dual120 => 5,
             _ => AdaptiveAvailability.FixedQuarters(policy),
         };
+        if (policy == PacketPolicy.Smart && used == paths.Length && direct is { Suspect: false } &&
+            DirectHealthyLightCopy(quality))
+            tier = Math.Min(tier, 4);
         if (tier > 0)
         {
             bool busy = Busy(used,dest);
@@ -862,7 +907,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             Interlocked.Increment(ref limited);
             return false;
         }
-        if (!Enqueue(index,item.Dest,item.From,item.To,item.Frame,item.Guest,item.At+100))
+        if (!Enqueue(index,item.Dest,item.From,item.To,item.Frame,item.Guest,item.At+100,isExtra:true))
         {
             Interlocked.Increment(ref suppressed);
             return false;

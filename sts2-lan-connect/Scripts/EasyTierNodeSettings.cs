@@ -12,7 +12,7 @@ namespace Sts2LanConnect.Scripts;
 
 internal static partial class EasyTierNodeSettings
 {
-    private enum ProbeKind { Skipped, Tcp, Tls, TlsFailed, Failed }
+    private enum ProbeKind { Skipped, Ok, Failed }
 
     private static readonly Color GoodInk = EasyTierOverlayStyle.Leaf;
     private static readonly Color WarnInk = new("#ffc67c");
@@ -186,7 +186,7 @@ internal static partial class EasyTierNodeSettings
         var probe = new Button
         {
             Text = "测试连通性",
-            TooltipText = "仅测试已勾选节点：tcp/ws 仅测 TCP 端口连通，wss/https 额外验证 TLS 握手（不含 EasyTier 协议；udp/txt/srv 跳过）"
+            TooltipText = "仅测试已勾选节点：通过 EasyTier 协议握手测真实往返延迟（支持 tcp/udp/wss；txt/srv/https 先展开再测）"
         };
         var reset = new Button { Name = "RestoreDefaults", Text = "恢复推荐设置",
             TooltipText = "恢复默认节点、自动选路和断流等待，恢复单发。保留 P2P 选择、自定义节点和房间码设置。保存后生效。" };
@@ -463,11 +463,11 @@ internal static partial class EasyTierNodeSettings
                     lbl.AddThemeColorOverride("font_color", MutedInk);
                 }
             }
-            Status($"正在测试 {targets.Length} 个节点（TCP 端口 / TLS 握手）…");
+            Status($"正在测试 {targets.Length} 个节点（EasyTier 握手测速）…");
 
             _ = Task.Run(async () =>
             {
-                int tcpOk = 0, tlsOk = 0, tlsFail = 0;
+                int ok = 0, fail = 0;
                 try
                 {
                     using var limiter = new SemaphoreSlim(6);
@@ -479,9 +479,8 @@ internal static partial class EasyTierNodeSettings
                             var (text, color, kind) = await ProbeEndpointAsync(item.Endpoint, token).ConfigureAwait(false);
                             switch (kind)
                             {
-                                case ProbeKind.Tcp: Interlocked.Increment(ref tcpOk); break;
-                                case ProbeKind.Tls: Interlocked.Increment(ref tlsOk); break;
-                                case ProbeKind.TlsFailed: Interlocked.Increment(ref tlsFail); break;
+                                case ProbeKind.Ok: Interlocked.Increment(ref ok); break;
+                                case ProbeKind.Failed: Interlocked.Increment(ref fail); break;
                             }
                             Callable.From(() =>
                             {
@@ -505,8 +504,7 @@ internal static partial class EasyTierNodeSettings
                         if (runId != Volatile.Read(ref probeRunId) || token.IsCancellationRequested
                             || !GodotObject.IsInstanceValid(layer)) return;
                         if (GodotObject.IsInstanceValid(probe)) probe.Disabled = false;
-                        Status($"测试完成：{tcpOk} 个 TCP 端口可达，{tlsOk} 个 TLS 握手成功"
-                            + (tlsFail > 0 ? $"，{tlsFail} 个仅 TCP 通但 TLS 失败" : "") + "（仅供参考）。");
+                        Status($"测试完成：{ok} 个可用，{fail} 个不可达（真实 EasyTier 握手延迟，仅供参考）。");
                     }).CallDeferred();
                 }
                 catch (OperationCanceledException) { }
@@ -639,50 +637,33 @@ internal static partial class EasyTierNodeSettings
         cancel.GrabFocus();
     }
 
+    private static Color LatencyColor(long ms) => ms <= 90 ? GoodInk : ms <= 180 ? WarnInk : BadInk;
+
     private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeEndpointAsync(string endpoint, CancellationToken ct, bool discovered = false)
     {
         if (!EasyTierPeerCatalog.TryEndpoint(endpoint, out var valid) || !Uri.TryCreate(valid, UriKind.Absolute, out Uri? uri))
             return ("无效", BadInk, ProbeKind.Failed);
-        if (uri.Scheme is "udp" or "txt" or "srv")
-            return ("UDP/DNS", MutedInk, ProbeKind.Skipped);
-        if (uri.Scheme is not ("tcp" or "ws" or "wss" or "https"))
+
+        if (uri.Scheme is "txt" or "srv" or "https")
+            return await ProbeDiscoverySourceAsync(valid, ct).ConfigureAwait(false);
+
+        if (!RelayDiscovery.Direct(uri, configured: !discovered))
             return ("不支持", MutedInk, ProbeKind.Skipped);
 
-        int port = uri.Port > 0 ? uri.Port : (uri.Scheme is "wss" or "https" ? 443 : 80);
-        bool useTls = uri.Scheme is "wss" or "https";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(2500);
-        var sw = Stopwatch.StartNew();
-        bool tcpConnected = false;
+        timeout.CancelAfter(3000);
         try
         {
-            string host = uri.IdnHost;
-            using var client = new TcpClient();
-            if (discovered)
-            {
-                var socket = await RelayDiscovery.OpenPublic(host, port, timeout.Token).ConfigureAwait(false);
-                client.Client.Dispose();
-                client.Client = socket;
-            }
-            else
-                await client.ConnectAsync(host, port, timeout.Token).ConfigureAwait(false);
-            tcpConnected = true;
-            if (useTls)
-            {
-                using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
-                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-                {
-                    TargetHost = host
-                }, timeout.Token).ConfigureAwait(false);
-            }
-            sw.Stop();
-            long ms = Math.Max(1, sw.ElapsedMilliseconds);
-            Color color = ms <= 90 ? GoodInk : ms <= 180 ? WarnInk : BadInk;
-            return useTls ? ($"TLS {ms} ms", color, ProbeKind.Tls) : ($"TCP {ms} ms", color, ProbeKind.Tcp);
+            long ms = await Peer.ProbeRelayRttAsync(uri, timeout.Token, discovered).ConfigureAwait(false);
+            return ($"{ms} ms", LatencyColor(ms), ProbeKind.Ok);
         }
         catch (SocketException e) when (e.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain)
         {
             return ("DNS 失败", BadInk, ProbeKind.Failed);
+        }
+        catch (InvalidDataException)
+        {
+            return ("协议不符", BadInk, ProbeKind.Failed);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -690,11 +671,68 @@ internal static partial class EasyTierNodeSettings
         }
         catch (OperationCanceledException)
         {
-            return tcpConnected ? ("TLS 失败", BadInk, ProbeKind.TlsFailed) : ("超时", BadInk, ProbeKind.Failed);
+            return ("超时", BadInk, ProbeKind.Failed);
         }
         catch
         {
-            return tcpConnected ? ("TLS 失败", BadInk, ProbeKind.TlsFailed) : ("不可达", BadInk, ProbeKind.Failed);
+            return ("不可达", BadInk, ProbeKind.Failed);
         }
+    }
+
+    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeDiscoverySourceAsync(string source, CancellationToken ct)
+    {
+        using var discoverBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        discoverBudget.CancelAfter(4500);
+        RelayDiscovery.Endpoint[] resolved;
+        try
+        {
+            resolved = await RelayDiscovery.Resolve([source], discoverBudget.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return ("发现超时", BadInk, ProbeKind.Failed);
+        }
+        catch
+        {
+            return ("发现失败", BadInk, ProbeKind.Failed);
+        }
+
+        if (resolved.Length == 0)
+            return ("无可用节点", BadInk, ProbeKind.Failed);
+
+        var sample = resolved.Take(6).ToArray();
+        var results = await Task.WhenAll(sample.Select(async ep =>
+        {
+            using var oneBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            oneBudget.CancelAfter(2500);
+            try
+            {
+                return (long?)await Peer.ProbeRelayRttAsync(ep.Uri, oneBudget.Token, ep.Discovered).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
+            }
+        })).ConfigureAwait(false);
+
+        int okCount = 0;
+        long bestMs = long.MaxValue;
+        foreach (var rtt in results)
+        {
+            if (rtt is not { } ms) continue;
+            okCount++;
+            if (ms < bestMs) bestMs = ms;
+        }
+        if (okCount == 0)
+            return ($"0/{sample.Length} 不可达", BadInk, ProbeKind.Failed);
+        return ($"可用 {okCount}/{sample.Length} · {bestMs} ms", LatencyColor(bestMs), ProbeKind.Ok);
     }
 }

@@ -149,20 +149,60 @@ foreach (int rtt in new[] { 300, 500, 800, 1100, 1101 })
     host.Receive(reply, b, rtt);
     Check(host.Rtt(rtt) == (rtt <= 1100 ? rtt : -1), $"direct probe RTT {rtt} ms");
     host.Receive(reply, b, rtt + 1);
-    Check(!host.Ready(rtt + 1101), "duplicate does not renew the path");
+    Check(!host.Ready(rtt + ManagedDirectPath.HealthyMs + 1), "duplicate does not renew the path");
+}
+
+{
+    // Two-stage timeout (Suspect + Healthy), passive keepalive on authenticated Game frames,
+    // one-way stall protection, and 50ms warmup probing before selection.
+    var a = new IPEndPoint(IPAddress.Parse("1.1.1.1"), 31001);
+    var b = new IPEndPoint(IPAddress.Parse("8.8.8.8"), 31002);
+    using var host = new ManagedDirectPath([b], new byte[32], new byte[32], true);
+    using var guest = new ManagedDirectPath([a], new byte[32], new byte[32], false);
+    Check(host.Probe(0) is not null && host.Probe(49) is null && host.Probe(50) is not null,
+        "warmup window probes at 50 ms before selection");
+    var p0 = host.Probe(100)!;
+    var e0 = guest.Receive(p0, a, 110).Reply!;
+    host.Receive(e0, b, 120);
+    Check(host.Ready(120) && !host.Suspect(120) && host.Quality(2000).Loss == 0,
+        "pre-selection warmup probes do not pollute loss after connect");
+    Check(!host.Suspect(120 + ManagedDirectPath.SuspectMs) &&
+          host.Suspect(120 + ManagedDirectPath.SuspectMs + 1) &&
+          host.Ready(120 + ManagedDirectPath.SuspectMs + 1) &&
+          host.Rtt(120 + 3001) == -1 &&
+          !host.Ready(120 + ManagedDirectPath.HealthyMs + 1),
+        "direct path enters Suspect at 1500 ms, reports unknown RTT after 3000 ms, and expires at 4000 ms");
+
+    // Establish guest->host Game frames and verify passive keepalive without masking one-way stall.
+    var gp = guest.Probe(120)!;
+    var ge = host.Receive(gp, b, 130).Reply!;
+    guest.Receive(ge, a, 140);
+    var p1 = host.Probe(400)!;
+    var e1 = guest.Receive(p1, a, 410).Reply!;
+    host.Receive(e1, b, 420);
+    var g1 = guest.Game([1, 2, 3], 1800)!;
+    var (_, dec1) = host.Receive(g1, b, 1820);
+    Check(dec1 is not null && host.Ready(3000) && !host.Suspect(3000),
+        "authenticated Game frame keeps direct path out of Suspect");
+    var g2 = guest.Game([4, 5, 6], 3200)!;
+    var (_, dec2) = host.Receive(g2, b, 3220);
+    Check(dec2 is not null && host.Ready(4421) && host.Suspect(4421),
+        "one-way Game traffic still marks Suspect once Echo exceeds HealthyMs");
 }
 
 var schedule = new DirectRetry();
-foreach (int seconds in new[] { 15, 30, 60, 120, 300, 300 })
+foreach (int seconds in new[] { 10, 20, 40, 60, 60 })
 {
     schedule.Failed(100, 250);
     Check(schedule.Due == seconds * 1000 + 350, $"retry after {seconds}s with jitter");
 }
 schedule.NetworkChanged(500);
 Check(schedule.Due == 2500, "address change shortens backoff");
+schedule.ResetNow(600);
+Check(schedule.Due == 600, "ResetNow schedules immediate retry");
 schedule.Connected();
 schedule.Failed(0, 0);
-Check(schedule.Due == 15000, "a confirmed path resets backoff");
+Check(schedule.Due == 10000, "a confirmed path resets backoff");
 
 var pool = new Peer.PeerIdentity(LoopbackTransport.HostIp);
 uint protectedIp = pool.Lease(1, 0);
@@ -206,12 +246,55 @@ Check(choice.Update([slow, null], auto, 0) == 0, "only a verified relay is used"
 Check(choice.Update([slow, fast], auto, 1599) == 0, "hold prevents an immediate switch");
 Check(choice.Update([slow, fast with { Samples = 2 }], auto, 1600) == 0, "challenger needs three samples");
 Check(choice.Update([slow, fast], auto, 1700) == 0, "better P2P must sustain the lead");
-Check(choice.Update([slow, fast], auto, 10000) == 1, "sustained better P2P wins after healthy hold");
+Check(choice.Update([slow, fast], auto, 4199) == 0, "P2P waits for 2.5s upgrade lead");
+Check(choice.Update([slow, fast], auto, 4200) == 1, "healthy P2P upgrades quickly in 2.5s");
 Check(choice.Update([fast with { Rtt = 15 }, fast], auto, 11000) == 1, "small change does not flap");
 Check(choice.Update([slow, lossy], auto, 14000) == 1, "temporary loss does not cause oscillation");
 Check(choice.Update([slow, fast], auto, 14500) == 1, "recovery cancels pending quality switch");
 Check(choice.Update([slow, lossy], auto, 21000) == 1 &&
       choice.Update([slow, lossy], auto, 27000) == 0, "sustained stable relay wins after lead");
+{
+    // Healthy direct gets -15 score bias in Automatic mode and upgrades in 2.5s.
+    var relayClose = new PathQuality(32, 1, 0, 10);
+    var directClose = new PathQuality(25, 5, 0, 10);
+    var bias = new PathSelection();
+    Check(bias.Update([relayClose, null], auto, 0) == 0 &&
+          bias.Update([relayClose, directClose], auto, 500) == 0 &&
+          bias.Update([relayClose, directClose], auto, 3000) == 1,
+        "healthy direct bias wins close Automatic tie in 2.5s");
+    // Healthy direct converges Smart policy to 1.2x single-lane light copy (tier 4).
+    Check(BondTransport.DirectHealthyLightCopy(new PathQuality(25, 10, 0.01, 6)) &&
+          !BondTransport.DirectHealthyLightCopy(new PathQuality(25, 10, 0.01, 5)) &&
+          !BondTransport.DirectHealthyLightCopy(new PathQuality(25, 10, 0.03, 10)) &&
+          !BondTransport.DirectHealthyLightCopy(new PathQuality(25, 35, 0.0, 10)),
+        "healthy direct light-copy threshold gates Smart redundancy to 1.2x");
+
+    // ManagedDirectLane isolates extra copies at Busy (32) while reserving slots 32..63 for primary frames.
+    using var laneCts = new CancellationTokenSource();
+    var laneUdp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var lane = new ManagedDirectLane([new IPEndPoint(IPAddress.Parse("8.8.8.8"), 42000)],
+        new byte[32], new byte[32], host: true, (_, _) => Task.FromResult(true), laneCts.Token, laneUdp, initialDelayMs: 250);
+    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+    var proof = (ManagedDirectPath)typeof(ManagedDirectLane).GetField("_proof", flags)!.GetValue(lane)!;
+    typeof(ManagedDirectPath).GetField("validUntil", flags)!.SetValue(proof, Environment.TickCount64 + 60_000);
+    typeof(ManagedDirectPath).GetField("selected", flags)!.SetValue(proof, new IPEndPoint(IPAddress.Parse("8.8.8.8"), 42000));
+    int admittedPrimary = 0, admittedExtraBeforeBusy = 0, admittedExtraAfterBusy = 0;
+    for (int i = 0; i < 32; i++)
+        if (lane.TrySend([1, 2, 3], isExtra: i % 2 == 1))
+        {
+            if (i % 2 == 1) admittedExtraBeforeBusy++;
+            else admittedPrimary++;
+        }
+    bool busyAt32 = lane.Busy;
+    for (int i = 0; i < 4; i++)
+        if (lane.TrySend([4, 5, 6], isExtra: true)) admittedExtraAfterBusy++;
+    for (int i = 0; i < 32; i++)
+        if (lane.TrySend([7, 8, 9], isExtra: false)) admittedPrimary++;
+    bool fullAt64 = !lane.TrySend([10], isExtra: false);
+    await lane.DisposeAsync();
+    Check(admittedExtraBeforeBusy == 16 && busyAt32 && admittedExtraAfterBusy == 0 && admittedPrimary == 48 && fullAt64,
+        "ManagedDirectLane 64-slot queue rejects extra copies at Busy (32) while preserving primary slots");
+}
 Check(choice.Update([null, slow], auto, 27001) == 1, "failure bypasses hold");
 Check(choice.Update([null, null], auto, 27002) == -1, "no path available");
 Check(choice.Update([slow, fast, lossy], auto, 27003) == 1, "recover onto best verified path");

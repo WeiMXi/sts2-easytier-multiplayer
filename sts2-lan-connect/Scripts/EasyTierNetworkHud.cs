@@ -746,7 +746,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         var layoutPeers = _tab == 2 ? shown.Peers.Where(p => !p.Public) : shown.Peers;
         string layout = (shared is null ? "" : "room\n") + string.Join("\n", layoutPeers.Select(p => _tab == 2
             ? $"{p.Id}|{Nickname(p)}"
-            : $"{p.Id}|{p.GameId}|{p.Local}|{p.Public}|{p.Hops}|{p.ManagedFirstHop}|{p.NextHop}|{p.Ip}|{p.Name}|{Nickname(p)}|{p.Version}|{p.Nat}|{p.Tunnel}|{Character(p)}|{p.TxBytes is not null || p.RxBytes is not null || p.TxPackets is not null || p.RxPackets is not null}"));
+            : $"{p.Id}|{p.GameId}|{p.Local}|{p.Public}|{p.Hops}|{p.ManagedFirstHop}|{p.NextHop}|{p.BackupHop}|{p.Ip}|{p.Name}|{Nickname(p)}|{p.Version}|{p.Nat}|{p.Tunnel}|{Character(p)}|{p.TxBytes is not null || p.RxBytes is not null || p.TxPackets is not null || p.RxPackets is not null}"));
         if (_layouts[_tab] == layout)
         {
             if (_tab == 0)
@@ -1321,12 +1321,13 @@ internal sealed partial class EasyTierTopologyView : Control
     private const float CardWidth = 240, CardHeight = 158, Gap = 73, SubColGap = 24, RowGap = 22, Left = 17;
     private const int MaxPerColumn = 5;
     private const int Top = 19;
+    private enum WireKind { PrimaryDirect, PrimaryRelay, Backup }
     private static readonly Color Blue = EasyTierOverlayStyle.Blue, Violet = EasyTierOverlayStyle.Violet, Mint = EasyTierOverlayStyle.Leaf;
-    private static readonly Color SolidTrail = new("#daba73"), RelayTrail = new("#9badce");
+    private static readonly Color SolidTrail = new("#daba73"), RelayTrail = new("#9badce"), BackupTrail = new("#6fa8b8");
     private static StyleBoxFlat? _localCard, _playerCard, _relayCard;
     private readonly EasyTierHudSnapshot? _snapshot;
     private readonly Dictionary<uint, Rect2> _nodes = new();
-    private readonly List<(Vector2[] Points, bool Dashed)> _wires = new();
+    private readonly List<(Vector2[] Points, WireKind Kind)> _wires = new();
     private readonly Font? _font;
     private readonly Func<EasyTierHudPeer, string>? _nickname;
     private readonly Func<EasyTierHudPeer, EasyTierNetworkHud.Quality>? _quality;
@@ -1410,9 +1411,17 @@ internal sealed partial class EasyTierTopologyView : Control
         }
 
         float contentRight = _nodes.Count > 0 ? _nodes.Values.Max(r => r.End.X) : Left + CardWidth;
-        float width = Math.Max(Left * 2 + CardWidth * 2 + Gap, contentRight + Left);
+        float width = Math.Max(Left * 2 + CardWidth * 2 + Gap, contentRight + Left + 52);
         CustomMinimumSize = new Vector2(width, Math.Max(250, height + 18));
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        var primaryRelays = new HashSet<uint>();
+        var backupRelays = new HashSet<uint>();
+        foreach (var p in _snapshot.Peers.Where(p => !p.Local && !p.Public))
+        {
+            if (p.Hops != 1 && p.NextHop != 0) primaryRelays.Add(p.NextHop);
+            if (p.BackupHop != 0 && p.BackupHop != p.Id) backupRelays.Add(p.BackupHop);
+        }
+
         foreach (var peer in _snapshot.Peers.Where(p => !p.Local))
         {
             if (peer.Hops != 1 && peer.NextHop == 0) continue; // Unknown, not the synthetic local node.
@@ -1422,8 +1431,22 @@ internal sealed partial class EasyTierTopologyView : Control
             var a = new Vector2(from.End.X, from.GetCenter().Y);
             var b = new Vector2(to.Position.X, to.GetCenter().Y);
             Vector2[] curve = Enumerable.Range(0, 25).Select(i => Curve(a, b, i / 24f)).ToArray();
-            _wires.Add((curve, peer.Hops != 1));
-            if (peer.Hops == 1 && first.Length <= 4)
+            var kind = peer.Hops == 1
+                ? (peer.Public && !primaryRelays.Contains(peer.Id) && backupRelays.Contains(peer.Id)
+                    ? WireKind.Backup : WireKind.PrimaryDirect)
+                : WireKind.PrimaryRelay;
+            _wires.Add((curve, kind));
+            if (peer.Hops == 1 && !peer.Public)
+            {
+                var middle = curve[12];
+                static string DirectLabel(EasyTierHudPeer p) =>
+                    p.LinkMs is > 0 ? "主用 · " + EasyTierHudText.Latency(false, null, p.LinkMs) : "主用直连";
+                var edge = PlaceLabel(new Rect2(middle.X - 52, middle.Y - 26, 104, 21),
+                    DirectLabel(peer), 12, SolidTrail, centered: true);
+                uint id = peer.Id;
+                _refresh.Add(peers => EasyTierNetworkHud.UpdateText(edge, DirectLabel(peers[id])));
+            }
+            else if (peer.Hops == 1 && first.Length <= 4)
             {
                 var middle = curve[12];
                 var edge = PlaceLabel(new Rect2(middle.X - 34, middle.Y - 26, 68, 21),
@@ -1432,14 +1455,64 @@ internal sealed partial class EasyTierTopologyView : Control
                 _refresh.Add(peers => EasyTierNetworkHud.UpdateText(edge, peers[id].LinkMs is > 0
                     ? EasyTierHudText.Latency(false, null, peers[id].LinkMs) : ""));
             }
+            else if (!peer.Public && peer.Hops != 1)
+            {
+                var middle = curve[11];
+                PlaceLabel(new Rect2(middle.X - 24, middle.Y - 22, 48, 19), "主用", 12, SolidTrail, centered: true);
+            }
+
+            if (!peer.Public && peer.BackupHop != 0)
+            {
+                bool backupDirect = peer.BackupHop == peer.Id;
+                uint backupParent = backupDirect ? (_local?.Id ?? 0) : peer.BackupHop;
+                if (backupParent != 0 && backupParent != parent &&
+                    _nodes.TryGetValue(backupParent, out Rect2 bFrom))
+                {
+                    Vector2[] bCurve;
+                    Vector2 tagPoint;
+                    if (bFrom.Position.X < to.Position.X)
+                    {
+                        var ba = new Vector2(bFrom.End.X, bFrom.GetCenter().Y + 8);
+                        var bb = new Vector2(to.Position.X, to.GetCenter().Y + 8);
+                        bCurve = Enumerable.Range(0, 25).Select(i => Curve(ba, bb, i / 24f)).ToArray();
+                        tagPoint = bCurve[15];
+                    }
+                    else
+                    {
+                        // Same-column backup (e.g., player is direct in column 1 and backup relay is also in column 1).
+                        float edgeX = Math.Max(bFrom.End.X, to.End.X);
+                        var ba = new Vector2(bFrom.End.X, bFrom.GetCenter().Y);
+                        var bb = new Vector2(to.End.X, to.GetCenter().Y);
+                        var c1 = new Vector2(edgeX + 42, ba.Y);
+                        var c2 = new Vector2(edgeX + 42, bb.Y);
+                        bCurve = Enumerable.Range(0, 25).Select(i =>
+                        {
+                            float t = i / 24f, s = 1 - t;
+                            return s * s * s * ba + 3 * s * s * t * c1 + 3 * s * t * t * c2 + t * t * t * bb;
+                        }).ToArray();
+                        tagPoint = bCurve[12];
+                    }
+                    _wires.Add((bCurve, WireKind.Backup));
+                    PlaceLabel(new Rect2(tagPoint.X - 32, tagPoint.Y + 4, 64, 19),
+                        backupDirect ? "备用直连" : "备用", 12, BackupTrail, centered: true);
+                }
+            }
         }
         foreach (var peer in _snapshot.Peers)
         {
             if (!_nodes.TryGetValue(peer.Id, out Rect2 box)) continue;
             var q = _quality!(peer);
-            string role = peer.Local ? (_hostPerspective ? "房主" : "本机") :
-                peer.Public ? "中继" : _hostPerspective && peer.GameId == _selfId ? "你" : "玩家";
-            Color roleColor = peer.Local ? Blue : peer.Public ? Violet : Mint;
+            string role;
+            Color roleColor;
+            if (peer.Local) { role = _hostPerspective ? "房主" : "本机"; roleColor = Blue; }
+            else if (peer.Public)
+            {
+                bool isPrimary = primaryRelays.Contains(peer.Id);
+                bool isBackup = backupRelays.Contains(peer.Id);
+                role = isPrimary && isBackup ? "主/备" : isPrimary ? "主中继" : isBackup ? "备中继" : "中继";
+                roleColor = isPrimary ? SolidTrail : isBackup ? BackupTrail : Violet;
+            }
+            else { role = _hostPerspective && peer.GameId == _selfId ? "你" : "玩家"; roleColor = Mint; }
             float x = box.Position.X + 12, y0 = box.Position.Y;
             float iconOffset = 0;
             if (!peer.Public && EasyTierHudCharacterIcons.Get(_character?.Invoke(peer)) is { } texture)
@@ -1455,9 +1528,9 @@ internal sealed partial class EasyTierTopologyView : Control
                     MouseFilter = MouseFilterEnum.Ignore
                 });
             }
-            PlaceLabel(new Rect2(x + iconOffset, y0 + 5, CardWidth - 65 - iconOffset, 31),
+            PlaceLabel(new Rect2(x + iconOffset, y0 + 5, CardWidth - 74 - iconOffset, 31),
                 peer.Public ? peer.Name : _nickname!(peer), 17, roleColor);
-            PlaceLabel(new Rect2(box.End.X - 50, y0 + 7, 42, 27), role, 13, roleColor, centered: true);
+            PlaceLabel(new Rect2(box.End.X - 60, y0 + 7, 52, 27), role, 13, roleColor, centered: true);
             if (!_hostPerspective)
                 PlaceLabel(new Rect2(x, y0 + 43, CardWidth - 24, 20),
                     "IP  " + (peer.Ip ?? "—"), 15, EasyTierOverlayStyle.Ink);
@@ -1531,13 +1604,26 @@ internal sealed partial class EasyTierTopologyView : Control
         foreach (var wire in _wires)
         {
             var points = wire.Points;
-            Color tint = wire.Dashed ? RelayTrail : SolidTrail;
-            if (wire.Dashed)
+            if (wire.Kind == WireKind.PrimaryDirect)
+            {
+                DrawPolyline(points, SolidTrail, 2.8f, true);
+                DrawCircle(points[0], 4f, SolidTrail, antialiased: true);
+                DrawCircle(points[^1], 4f, SolidTrail, antialiased: true);
+            }
+            else if (wire.Kind == WireKind.PrimaryRelay)
+            {
                 for (int i = 0; i < points.Length - 1; i += 3)
-                    DrawLine(points[i], points[Math.Min(i + 2, points.Length - 1)], tint, 2, true);
-            else DrawPolyline(points, tint, 2.5f, true);
-            DrawCircle(points[0], 4f, tint, antialiased: true);
-            DrawCircle(points[^1], 4f, tint, antialiased: true);
+                    DrawLine(points[i], points[Math.Min(i + 2, points.Length - 1)], SolidTrail, 2.4f, true);
+                DrawCircle(points[0], 4f, SolidTrail, antialiased: true);
+                DrawCircle(points[^1], 4f, SolidTrail, antialiased: true);
+            }
+            else
+            {
+                for (int i = 0; i < points.Length - 1; i += 4)
+                    DrawLine(points[i], points[Math.Min(i + 2, points.Length - 1)], BackupTrail, 1.6f, true);
+                DrawCircle(points[0], 3f, BackupTrail, antialiased: true);
+                DrawCircle(points[^1], 3f, BackupTrail, antialiased: true);
+            }
         }
         foreach (var peer in _snapshot.Peers)
         {

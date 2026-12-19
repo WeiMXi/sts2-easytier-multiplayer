@@ -27,12 +27,15 @@ internal readonly record struct PathQuality(double Rtt, double Jitter, double Lo
     {
         if (direct && mode == RoutingMode.PreferDirect && !Degraded) return -1;
         if (Samples == 0) return 100_000;
-        return mode switch
+        double score = mode switch
         {
             RoutingMode.Stable => Rtt + 4 * Jitter + 2500 * Loss,
             RoutingMode.LowLatency => Rtt + Jitter + 750 * Loss,
             _ => Rtt + 2 * Jitter + 1500 * Loss
         };
+        if (direct && mode == RoutingMode.Automatic && !Degraded && Loss < 0.05)
+            score = Math.Max(0, score - 15);
+        return score;
     }
 }
 
@@ -44,7 +47,7 @@ internal sealed class PathSelection
     internal readonly RouteHistory History = new();
     private long since, challengerAt;
     private int challenger = -1;
-    private const long HealthyHoldMs = 10_000, RequiredLeadMs = 6_000;
+    private const long HealthyHoldMs = 10_000, RequiredLeadMs = 6_000, DirectUpgradeLeadMs = 2_500;
     private int failed = -1;
     private long recoverAfter;
     private long avoidDirectUntil;
@@ -87,7 +90,8 @@ internal sealed class PathSelection
                     directWasDegraded = true;
                     avoidDirectUntil = now + 4000;
                 }
-                else if (directWasDegraded && now >= avoidDirectUntil && paths[^1] is { Samples: >= 3 })
+                else if (directWasDegraded && paths[^1] is { Degraded: false } recovered &&
+                    ((now >= avoidDirectUntil && recovered.Samples >= 3) || (recovered.Samples >= 6 && recovered.Loss < 0.02)))
                     directWasDegraded = false;
             }
             int best = available ? current : -1;
@@ -104,7 +108,8 @@ internal sealed class PathSelection
                     continue;
                 if (available && i != current && (quality.Samples < 3 || degraded && quality.Degraded && !preferred)) continue;
                 double score = quality.Score(mode, direct);
-                if (score < bestScore && (!available || preferred || incumbent - score >= 18))
+                double minGain = direct && current != paths.Length - 1 && !quality.Degraded && quality.Loss < 0.05 ? 5 : 18;
+                if (score < bestScore && (!available || preferred || incumbent - score >= minGain))
                 {
                     bestScore = score;
                     best = i;
@@ -121,7 +126,16 @@ internal sealed class PathSelection
                     challenger = best;
                     challengerAt = now;
                 }
-                if (now - since < HealthyHoldMs || now - challengerAt < RequiredLeadMs)
+                bool directUpgrade = best == paths.Length - 1 && current != paths.Length - 1 &&
+                    paths[best] is { Samples: >= 4, Degraded: false };
+                if (directUpgrade)
+                {
+                    if (now - challengerAt < DirectUpgradeLeadMs)
+                        best = current;
+                    else
+                        challenger = -1;
+                }
+                else if (now - since < HealthyHoldMs || now - challengerAt < RequiredLeadMs)
                     best = current;
                 else
                     challenger = -1;

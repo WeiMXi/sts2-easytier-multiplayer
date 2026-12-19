@@ -7,28 +7,69 @@ namespace ManagedProof;
 internal sealed class ManagedDirectPath : IDisposable
 {
     private const int Header=9, Tag=16, GameMax=1212, ChallengeSize=16;
-    private const long HealthyMs=1100;
+    internal const int MaxCandidates=24;
+    internal const long ProbeTimeoutMs=1100;
+    internal const long SuspectMs=1500;
+    internal const long HealthyMs=4000;
+    private const long MaxPassiveHoldMs=8000;
+    private const long WarmupWindowMs=1500;
+    private const long WarmupProbeIntervalMs=50;
+    private const long SteadyProbeIntervalMs=250;
+    private const long SuspectProbeIntervalMs=600;
     public enum Kind:byte { Probe=1, Echo=2, Game=3 }
     private readonly AesGcm tx, rx;
     private readonly IPEndPoint[] others;
+    private readonly bool allowPrivateV4;
     private IPEndPoint? selected;
     internal PathQuality Quality(long now) => challenges.Quality(now);
     internal IPEndPoint? Selected(long now) { lock(gate)return now<=validUntil?selected:null; }
-    internal long Rtt(long now) { lock(gate)return now<=validUntil?(long)Quality(now).Rtt:-1; }
+    internal long Rtt(long now)
+    {
+        lock(gate)
+        {
+            if(now>validUntil) return -1;
+            var q=Quality(now);
+            return q.Samples>0?(long)q.Rtt:-1;
+        }
+    }
     private readonly object gate=new();
     private ulong sent, high, seen;
-    private readonly ProbeWindow<byte[]> challenges = new(HealthyMs,
+    private readonly ProbeWindow<byte[]> challenges = new(ProbeTimeoutMs,
         static (a, b) => CryptographicOperations.FixedTimeEquals(a, b));
-    private long lastProbe=-10_000, validUntil=-10_000;
+    private long lastProbe=-10_000, validUntil=-10_000, lastEcho=-10_000, lastInboundAuth=-10_000, firstProbeAt=-1;
     private int ignored;
     public int Rejected=>Volatile.Read(ref ignored);
     public bool Ready(long now){ lock(gate)return now<=validUntil; }
-
-    public ManagedDirectPath(IPEndPoint[] remotes, byte[] pairKey, byte[] epoch, bool host)
+    public bool Suspect(long now)
     {
-        if(remotes.Length is <1 or >3 || remotes.Any(ep=>!ManagedStun.ValidCandidate(ep)) || pairKey.Length!=32 || epoch.Length!=32)
+        lock(gate)
+        {
+            if(selected is null || now>validUntil) return false;
+            long lastActivity = Math.Max(lastEcho, lastInboundAuth);
+            return now - lastActivity > SuspectMs || now - lastEcho > HealthyMs;
+        }
+    }
+    internal int NextProbeDelayMs(long now)
+    {
+        lock(gate)
+        {
+            if(selected is null && (firstProbeAt < 0 || now - firstProbeAt < WarmupWindowMs))
+                return (int)WarmupProbeIntervalMs;
+            if(now > validUntil)
+                return (int)SuspectProbeIntervalMs;
+            long lastActivity = Math.Max(lastEcho, lastInboundAuth);
+            if(now - lastActivity > SuspectMs || now - lastEcho > HealthyMs)
+                return (int)SuspectProbeIntervalMs;
+            return (int)SteadyProbeIntervalMs + 1;
+        }
+    }
+
+    public ManagedDirectPath(IPEndPoint[] remotes, byte[] pairKey, byte[] epoch, bool host, bool allowPrivateV4 = false)
+    {
+        if(remotes.Length is <1 or >MaxCandidates || remotes.Any(ep=>!ManagedStun.ValidCandidate(ep, allowPrivateV4)) || pairKey.Length!=32 || epoch.Length!=32)
             throw new ArgumentException("Private fixture endpoints and fresh 256-bit material required");
         others=remotes;
+        this.allowPrivateV4=allowPrivateV4;
         tx=Derive(pairKey,epoch,host?"host-to-guest":"guest-to-host");
         rx=Derive(pairKey,epoch,host?"guest-to-host":"host-to-guest");
     }
@@ -39,11 +80,10 @@ internal sealed class ManagedDirectPath : IDisposable
         try { return new AesGcm(output,Tag); }
         finally { CryptographicOperations.ZeroMemory(output); }
     }
-    private static byte[] Nonce(ulong seq)
+    private static void WriteNonce(ulong seq, Span<byte> nonce)
     {
-        var nonce=new byte[12];
-        BinaryPrimitives.WriteUInt64BigEndian(nonce.AsSpan(4),seq);
-        return nonce;
+        nonce.Clear();
+        BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], seq);
     }
     private byte[] Protect(Kind type,ReadOnlySpan<byte> data)
     {
@@ -52,17 +92,23 @@ internal sealed class ManagedDirectPath : IDisposable
         packet[0]=(byte)type;
         ulong n=++sent;
         BinaryPrimitives.WriteUInt64BigEndian(packet.AsSpan(1),n);
-        tx.Encrypt(Nonce(n),data,packet.AsSpan(Header,data.Length),packet.AsSpan(Header+data.Length),packet.AsSpan(0,Header));
+        Span<byte> nonce=stackalloc byte[12];
+        WriteNonce(n,nonce);
+        tx.Encrypt(nonce,data,packet.AsSpan(Header,data.Length),packet.AsSpan(Header+data.Length),packet.AsSpan(0,Header));
         return packet;
     }
     public byte[]? Probe(long now)
     {
         lock(gate)
         {
-            if(now-lastProbe<250)return null;
+            if(firstProbeAt < 0) firstProbeAt = now;
+            long minInterval = selected is null && now - firstProbeAt < WarmupWindowMs
+                ? WarmupProbeIntervalMs
+                : SteadyProbeIntervalMs;
+            if(now-lastProbe<minInterval)return null;
             lastProbe=now;
             var challenge = RandomNumberGenerator.GetBytes(ChallengeSize);
-            challenges.Issue(challenge, now);
+            challenges.Issue(challenge, now, countTimeout: selected is not null);
             return Protect(Kind.Probe,challenge);
         }
     }
@@ -85,7 +131,7 @@ internal sealed class ManagedDirectPath : IDisposable
     private (byte[]?,byte[]?) Ignore(){Interlocked.Increment(ref ignored);return (null,null);}
     public (byte[]? Reply, byte[]? Game) Receive(byte[] packet,IPEndPoint sender,long now)
     {
-        if(!ManagedStun.ValidCandidate(sender) || !others.Any(ep=>ep.Address.Equals(sender.Address)) || packet.Length<Header+Tag+1 || packet.Length>Header+Tag+GameMax)
+        if(!ManagedStun.ValidCandidate(sender, allowPrivateV4) || !others.Any(ep=>ep.Address.Equals(sender.Address)) || packet.Length<Header+Tag+1 || packet.Length>Header+Tag+GameMax)
             return Ignore();
         var type=(Kind)packet[0];
         int n=packet.Length-Header-Tag;
@@ -97,7 +143,9 @@ internal sealed class ManagedDirectPath : IDisposable
         {
             try
             {
-                rx.Decrypt(Nonce(counter),packet.AsSpan(Header,n),packet.AsSpan(Header+n),
+                Span<byte> nonce=stackalloc byte[12];
+                WriteNonce(counter,nonce);
+                rx.Decrypt(nonce,packet.AsSpan(Header,n),packet.AsSpan(Header+n),
                     plaintext,packet.AsSpan(0,Header));
             }
             catch(CryptographicException){return Ignore();}
@@ -109,9 +157,17 @@ internal sealed class ManagedDirectPath : IDisposable
             {
                 if (!challenges.Consume(plaintext, now, out _)) return Ignore();
                 selected = sender;
-                validUntil=now+HealthyMs;
+                lastEcho = now;
+                validUntil = Math.Max(validUntil, now + HealthyMs);
             }
-            return type==Kind.Game && now<=validUntil?(null,plaintext):(null,null);
+            if(type==Kind.Game && now<=validUntil)
+            {
+                lastInboundAuth = now;
+                long passiveCap = lastEcho + MaxPassiveHoldMs;
+                validUntil = Math.Max(validUntil, Math.Min(now + HealthyMs, passiveCap));
+                return (null,plaintext);
+            }
+            return (null,null);
         }
     }
     public void Dispose(){lock(gate){tx.Dispose();rx.Dispose();}}

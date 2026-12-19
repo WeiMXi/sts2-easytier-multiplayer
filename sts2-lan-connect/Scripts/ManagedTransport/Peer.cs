@@ -201,6 +201,17 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         ReceivedRelay(bytes.Length+4); return bytes;
     }
 
+    private long handshakeRttMs = -1;
+    internal long HandshakeRttMs => Volatile.Read(ref handshakeRttMs);
+
+    internal static async Task<long> ProbeRelayRttAsync(Uri url, CancellationToken ct, bool discovered = false)
+    {
+        string tag = Convert.ToHexString(RandomNumberGenerator.GetBytes(6));
+        using var probe = new Peer("sts2-probe-" + tag, tag, new PeerIdentity(0), "probe-" + tag, null);
+        await probe.Connect(url, ct, discovered).ConfigureAwait(false);
+        return probe.HandshakeRttMs;
+    }
+
     internal async Task Connect(Uri url,CancellationToken ct,bool discovered=false)
     {
         if(url.Scheme!="udp")
@@ -245,6 +256,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             else await web.ConnectAsync(url,ct);
         }
         else throw new ArgumentException("Unsupported relay transport");
+        var handshakeWatch = System.Diagnostics.Stopwatch.StartNew();
         var digest=Derive(Join(UTF(name),UTF(secret)),4);
         await Send(2,0,Join(N(1,0xd1e1a5e1),N(2,id),N(3,1),S(5,name),B(6,digest)),false,ct);
         byte[] f=await Receive(ct);
@@ -264,6 +276,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         if (parsedRelay==id || Le(f)!=parsedRelay || answer.Num(1)!=0xd1e1a5e1 || answer.Num(3)!=1 ||
             gotDigest.Length!=32 || (shared ? gotDigest.Any(x=>x!=0) : !CryptographicOperations.FixedTimeEquals(gotDigest,digest)))
             throw new InvalidDataException("Relay handshake identity/digest mismatch");
+        handshakeWatch.Stop();
+        Volatile.Write(ref handshakeRttMs, Math.Max(1, handshakeWatch.ElapsedMilliseconds));
         relay=parsedRelay;
         lastPong=Environment.TickCount64;
         Volatile.Write(ref linkReady,1);

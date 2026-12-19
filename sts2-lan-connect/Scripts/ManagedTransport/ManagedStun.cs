@@ -10,18 +10,33 @@ internal static class ManagedStun
 #if STS2_DIRECT_LAB
     internal static IPEndPoint? FixtureServer { get; set; }
     internal static IPEndPoint? FixtureAlternate { get; set; }
+    internal static IPEndPoint? FixtureThird { get; set; }
     internal static IPEndPoint? FixtureV6 { get; set; }
 #endif
+    internal static bool PrivateV4(IPAddress address)
+    {
+        if(address.AddressFamily!=AddressFamily.InterNetwork) return false;
+        var a=address.GetAddressBytes();
+        return a[0]==10 || (a[0]==172 && a[1] is >=16 and <=31) || (a[0]==192 && a[1]==168);
+    }
+    internal static IPEndPoint? LocalLanEndpoint(UdpClient udp)
+    {
+        if (udp.Client.LocalEndPoint is not IPEndPoint local || local.Port is < 1024 or > 65535)
+            return null;
+        var lan = ManagedUpnp.FindLocalLanV4();
+        return lan is null ? null : new IPEndPoint(lan, local.Port);
+    }
     internal static IPEndPoint Normalize(IPEndPoint endpoint) =>
         endpoint.Address.IsIPv4MappedToIPv6?new(endpoint.Address.MapToIPv4(),endpoint.Port):endpoint;
     internal static IPEndPoint OnSocket(UdpClient udp,IPEndPoint ep) =>
         udp.Client.AddressFamily==AddressFamily.InterNetworkV6 && ep.Address.AddressFamily==AddressFamily.InterNetwork
             ? new(ep.Address.MapToIPv6(),ep.Port):ep;
-    internal static bool ValidCandidate(IPEndPoint candidate)
+    internal static bool ValidCandidate(IPEndPoint candidate, bool allowPrivateV4 = false)
     {
         if(candidate.Port is <1024 or >65535) return false;
         var address=Normalize(candidate).Address;
         if(RelayDiscovery.PublicV4(address)) return true;
+        if(allowPrivateV4 && PrivateV4(address)) return true;
 #if STS2_DIRECT_LAB
         if(FixtureServer is not null && IPAddress.IsLoopback(address)) return true;
 #endif
@@ -32,6 +47,21 @@ internal static class ManagedStun
             !(b[0]==0x20 && b[1]==0x01 && b[2]==0x0d && b[3]==0xb8) &&
             !(b[0]==0x3f && b[1]==0xff && (b[2]&0xf0)==0);
     }
+    private const int SocketBufferBytes = 2 * 1024 * 1024;
+    private const int SioUdpConnReset = unchecked((int)0x9800000C);
+
+    internal static void ConfigureSocket(Socket socket)
+    {
+        try { socket.ReceiveBufferSize = SocketBufferBytes; } catch (SocketException) { }
+        try { socket.SendBufferSize = SocketBufferBytes; } catch (SocketException) { }
+        if (OperatingSystem.IsWindows())
+        {
+            try { socket.IOControl(SioUdpConnReset, new byte[4], null); }
+            catch (SocketException) { }
+            catch (PlatformNotSupportedException) { }
+        }
+    }
+
     internal static UdpClient Bind()
     {
         if(Socket.OSSupportsIPv6)
@@ -41,19 +71,60 @@ internal static class ManagedStun
             {
                 dual=new UdpClient(AddressFamily.InterNetworkV6);
                 dual.Client.DualMode=true;
+                ConfigureSocket(dual.Client);
                 dual.Client.Bind(new IPEndPoint(IPAddress.IPv6Any,0));
                 return dual;
             }
             catch(SocketException){dual?.Dispose();}
             catch(PlatformNotSupportedException){dual?.Dispose();}
         }
-        return new UdpClient(new IPEndPoint(IPAddress.Any,0));
+        var v4 = new UdpClient(AddressFamily.InterNetwork);
+        ConfigureSocket(v4.Client);
+        v4.Client.Bind(new IPEndPoint(IPAddress.Any,0));
+        return v4;
     }
-    internal static async Task<Result> Discover(UdpClient udp,CancellationToken ct)
+    internal static sbyte EstimatePortStep(int p1, int p2, int p3)
+    {
+        int d1 = p2 - p1;
+        int d2 = p3 - p2;
+        if (d1 == 0 || d2 == 0) return 0;
+        if ((d1 > 0) != (d2 > 0)) return 0;
+        if (Math.Abs(d1) > 8 || Math.Abs(d2) > 8 || Math.Abs(d1 - d2) > 2) return 0;
+        return (sbyte)d2;
+    }
+
+    internal static IPEndPoint[] ExpandPredictedEndpoints(IPEndPoint baseEndpoint, sbyte step, int maxCount = 12)
+    {
+        if (step == 0 || Math.Abs((int)step) > 8 || maxCount <= 0 || !ValidCandidate(baseEndpoint))
+            return [];
+        var list = new List<IPEndPoint>(maxCount);
+        var seen = new HashSet<int> { baseEndpoint.Port };
+        void TryAdd(int port)
+        {
+            if (list.Count >= maxCount || port is < 1024 or > 65535 || !seen.Add(port)) return;
+            list.Add(new IPEndPoint(baseEndpoint.Address, port));
+        }
+        for (int k = 1; k <= 6 && list.Count < maxCount; k++)
+        {
+            int predicted = baseEndpoint.Port + k * step;
+            TryAdd(predicted);
+            if (Math.Abs((int)step) > 1)
+            {
+                TryAdd(predicted + (step > 0 ? 1 : -1));
+                TryAdd(predicted - (step > 0 ? 1 : -1));
+            }
+        }
+        return list.ToArray();
+    }
+
+    internal static async Task<Result> Discover(UdpClient udp,CancellationToken ct,bool tryUpnp=false)
     {
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(5600);
-        Result first = new(null,0), second = new(null,0), v6 = new(null,0);
+        Result first = new(null,0), second = new(null,0), third = new(null,0), v6 = new(null,0);
+        ManagedUpnp.Lease? upnp = null;
+        Task<ManagedUpnp.Lease?>? upnpTask = null;
+        IPEndPoint? lan = LocalLanEndpoint(udp);
         try
         {
 #if STS2_DIRECT_LAB
@@ -62,24 +133,47 @@ internal static class ManagedStun
                 first=await Discover(udp,fixture,budget.Token);
                 if(FixtureAlternate is {} fallback && !fallback.Equals(fixture))
                     second=await Discover(udp,fallback,budget.Token);
+                if(FixtureThird is {} thirdFixture &&
+                   first.Candidate is {} f1 && second.Candidate is {} f2 &&
+                   f1.Address.Equals(f2.Address) && f1.Port != f2.Port)
+                    third=await Discover(udp,thirdFixture,budget.Token);
                 if(FixtureV6 is {} v6Fixture && udp.Client.AddressFamily==AddressFamily.InterNetworkV6)
                     v6=await Discover(udp,v6Fixture,budget.Token);
-                return Merge(first,second,v6);
+                return Merge(first,second,third,v6,lan,null);
             }
 #endif
-            // Both names are original EasyTier default discovery providers.
+            if (tryUpnp && udp.Client.LocalEndPoint is IPEndPoint localEp && localEp.Port is >= 1024 and <= 65535)
+                upnpTask = ManagedUpnp.TryMapUdpAsync(localEp.Port, budget.Token);
+            // Primary names are original EasyTier default discovery providers, plus a third for step estimation.
             var v6Lookup = udp.Client.AddressFamily==AddressFamily.InterNetworkV6
                 ? ResolveV6(budget.Token) : Task.FromResult<IPEndPoint?>(null);
-            var resolutions = new[]{"stun.miwifi.com","stun.chat.bilibili.com"}
+            var resolutions = new[]{"stun.miwifi.com","stun.chat.bilibili.com","stun.qq.com"}
                 .Select(host=>Resolve(host,budget.Token)).ToArray();
             await Task.WhenAll(resolutions);
             var addresses=resolutions.Select(t=>t.Result).OfType<IPEndPoint>().Distinct().ToArray();
             if(addresses.Length>0) first=await Discover(udp,addresses[0],budget.Token);
             if(addresses.Length>1) second=await Discover(udp,addresses[1],budget.Token);
+            if(first.Candidate is {} p1 && second.Candidate is {} p2 &&
+               p1.Address.Equals(p2.Address) && p1.Port != p2.Port)
+            {
+                var probe3 = addresses.Length > 2 ? addresses[2] : new IPEndPoint(addresses[0].Address, 3479);
+                third = await Discover(udp, probe3, budget.Token);
+            }
             if(await v6Lookup is {} ipv6) v6=await Discover(udp,ipv6,budget.Token);
+            if(upnpTask is not null) upnp = await upnpTask;
         }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested){}
-        return Merge(first,second,v6);
+        finally
+        {
+            if (upnp is null && upnpTask is { IsCompletedSuccessfully: true })
+                upnp = upnpTask.Result;
+            if (upnp is not null && ct.IsCancellationRequested)
+            {
+                _ = upnp.DisposeAsync().AsTask().ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                upnp = null;
+            }
+        }
+        return Merge(first,second,third,v6,lan,upnp);
     }
     private static async Task<IPEndPoint?> Resolve(string name,CancellationToken ct)
     {
@@ -111,7 +205,7 @@ internal static class ManagedStun
                 IPAddress[] addresses;
                 try { addresses=await Dns.GetHostAddressesAsync(uri.IdnHost.Trim('[',']'),AddressFamily.InterNetworkV6,lookup.Token); }
                 catch(Exception e) when(e is SocketException or ArgumentException or UriFormatException) { continue; }
-                var endpoint=addresses.Select(a=>new IPEndPoint(a,port)).FirstOrDefault(ValidCandidate);
+                var endpoint=addresses.Select(a=>new IPEndPoint(a,port)).FirstOrDefault(ep=>ValidCandidate(ep));
                 if(endpoint is not null)return endpoint;
             }
         }
@@ -119,16 +213,33 @@ internal static class ManagedStun
             e is OperationCanceledException && !ct.IsCancellationRequested) {}
         return null;
     }
-    private static Result Merge(Result a,Result b,Result ipv6)
+    private static Result Merge(Result a,Result b,Result c,Result ipv6,IPEndPoint? lan,ManagedUpnp.Lease? upnp)
     {
-        var primary=a.Candidate??b.Candidate;
-        var alternate=a.Candidate is not null && b.Candidate is not null && !a.Candidate.Equals(b.Candidate) ? b.Candidate : null;
-        string hint = primary is null ? "未测到 UDP 映射" : a.Candidate is null || b.Candidate is null
-            ? "仅一个地址发现点有结果" : alternate is null ? "两个发现点的映射一致" : "映射随目的地变化";
-        return new(primary,a.Rejected+b.Rejected+ipv6.Rejected,alternate,hint,ipv6.Candidate);
+        var stunPrimary = a.Candidate ?? b.Candidate;
+        var stunAlternate = a.Candidate is not null && b.Candidate is not null && !a.Candidate.Equals(b.Candidate) ? b.Candidate : null;
+        sbyte step = 0;
+        if (a.Candidate is {} p1 && b.Candidate is {} p2 && c.Candidate is {} p3 &&
+            p1.Address.Equals(p2.Address) && p2.Address.Equals(p3.Address))
+        {
+            step = EstimatePortStep(p1.Port, p2.Port, p3.Port);
+            if (step != 0) stunAlternate = p3;
+        }
+        var primary = upnp?.External ?? stunPrimary;
+        var alternate = upnp is not null
+            ? (stunPrimary is not null && !stunPrimary.Equals(upnp.External) ? stunPrimary : stunAlternate)
+            : stunAlternate;
+        if (upnp is not null) step = 0;
+        string hint = upnp is not null
+            ? "UPnP 已映射固定端口"
+            : primary is null ? "未测到 UDP 映射"
+            : a.Candidate is null || b.Candidate is null ? "仅一个地址发现点有结果"
+            : stunAlternate is null ? "两个发现点的映射一致"
+            : step != 0 ? $"映射随目的地线性变化（步长 {(step > 0 ? "+" : "")}{step}）"
+            : "映射随目的地变化";
+        return new(primary,a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected,alternate,hint,ipv6.Candidate,step,lan,upnp);
     }
     private const uint Cookie=0x2112a442;
-    internal record Result(IPEndPoint? Candidate,int Rejected,IPEndPoint? Alternate=null,string Hint="未测到",IPEndPoint? V6=null);
+    internal record Result(IPEndPoint? Candidate,int Rejected,IPEndPoint? Alternate=null,string Hint="未测到",IPEndPoint? V6=null,sbyte PortStep=0,IPEndPoint? Lan=null,ManagedUpnp.Lease? Upnp=null);
     internal static async Task<Result> Discover(UdpClient udp,IPEndPoint server,CancellationToken life)
     {
         life.ThrowIfCancellationRequested();

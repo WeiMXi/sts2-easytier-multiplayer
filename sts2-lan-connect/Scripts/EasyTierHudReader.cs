@@ -52,6 +52,7 @@ internal sealed record EasyTierHudPeer(
     internal string? ManagedDetail { get; init; }
     internal string? PacketStrategy { get; init; }
     internal bool ManagedFirstHop { get; init; }
+    internal uint BackupHop { get; init; }
     internal string Received => Traffic(RxPackets, RxBytes);
     internal string Sent => Traffic(TxPackets, TxBytes);
     private static string Traffic(ulong? packets, ulong? bytes) =>

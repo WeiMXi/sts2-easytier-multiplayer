@@ -52,13 +52,13 @@ internal static partial class EasyTierNodeSettings
             finally { limit.Release(); }
         }));
         lines.AddRange(results.Select(r => r.Line));
-        int ok = results.Count(r => r.Kind is ProbeKind.Tcp or ProbeKind.Tls);
+        int ok = results.Count(r => r.Kind == ProbeKind.Ok);
         string summary = !local ? "本机 UDP 异常，请检查网络权限"
             : selected.Length == 0 ? "未勾选节点，请先选择信任的节点"
             : resolved.Length == 0 ? "没有解析出中继，请检查节点来源和 DNS"
             : keys is { Length: 0 } ? "旧房间码缺少中继信息，请向房主索取新版房间码"
             : targets.Length == 0 ? "没有共同中继，请和房主核对已勾选节点"
-            : ok > 0 ? $"{ok} 个节点通过 TCP 或 TLS 检查，可尝试联机"
+            : ok > 0 ? $"{ok} 个节点通过 EasyTier 握手检查，可尝试联机"
             : results.Any(r => r.Kind == ProbeKind.Skipped) ? "尚未确认可达线路，UDP 节点需实际联机验证"
             : "节点连接失败，请检查网络或更换节点";
         string localNames = string.Join("\n", targets.Select((e,i) => $"中继 {i+1} · {e.Uri.Authority}"));

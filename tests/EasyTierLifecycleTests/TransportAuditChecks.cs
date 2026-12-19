@@ -12,6 +12,7 @@ internal static class TransportAuditChecks
         CheckEndpointParsing(check);
         CheckUdpRelayFramingAsync(check).GetAwaiter().GetResult();
         CheckPeerHandshakeOverflowAsync(check).GetAwaiter().GetResult();
+        CheckPeerProbeRelayRttAsync(check).GetAwaiter().GetResult();
         CheckManagedDirectLaneLoopbackAsync(check).GetAwaiter().GetResult();
         CheckSteamBackupIndependentFromSmart(check);
         CheckBondRetireClearsSteamBackup(check);
@@ -139,6 +140,83 @@ internal static class TransportAuditChecks
             catch (InvalidDataException) { invalidData = true; }
             check(invalidData && peer.RelayId == 0,
                 "Peer.Connect rejects out-of-range relay ID with InvalidDataException without mutating RelayId");
+            await serverTask;
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    private static async Task CheckPeerProbeRelayRttAsync(Action<bool, string> check)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var serverTask = Task.Run(async () =>
+        {
+            // 1. Valid shared relay handshake with simulated 35 ms application RTT.
+            using (var client = await listener.AcceptTcpClientAsync(cts.Token))
+            using (var stream = client.GetStream())
+            {
+                var lenBuf = new byte[4];
+                await stream.ReadExactlyAsync(lenBuf, cts.Token);
+                int len = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+                var req = new byte[len];
+                await stream.ReadExactlyAsync(req, cts.Token);
+
+                await Task.Delay(35, cts.Token);
+
+                using var pb = new MemoryStream();
+                void WriteVarint(ulong v) { while (v >= 0x80) { pb.WriteByte((byte)((v & 0x7f) | 0x80)); v >>= 7; } pb.WriteByte((byte)v); }
+                void WriteBytes(int field, byte[] data) { WriteVarint(((ulong)field << 3) | 2); WriteVarint((ulong)data.Length); pb.Write(data); }
+                WriteVarint(1 << 3); WriteVarint(0xd1e1a5e1);
+                WriteVarint(2 << 3); WriteVarint(999);
+                WriteVarint(3 << 3); WriteVarint(1);
+                WriteBytes(5, System.Text.Encoding.UTF8.GetBytes("shared-relay"));
+                WriteBytes(6, new byte[32]); // zero digest for shared relay
+                byte[] body = pb.ToArray();
+
+                var frame = new byte[16 + body.Length];
+                BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(0), 999);
+                frame[8] = 2; // handshake
+                BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(12), (uint)body.Length);
+                body.CopyTo(frame, 16);
+
+                var outLen = new byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(outLen, frame.Length);
+                await stream.WriteAsync(outLen, cts.Token);
+                await stream.WriteAsync(frame, cts.Token);
+            }
+
+            // 2. Non-EasyTier service speaking garbage over TCP.
+            using (var client = await listener.AcceptTcpClientAsync(cts.Token))
+            using (var stream = client.GetStream())
+            {
+                var lenBuf = new byte[4];
+                await stream.ReadExactlyAsync(lenBuf, cts.Token);
+                int len = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+                var req = new byte[len];
+                await stream.ReadExactlyAsync(req, cts.Token);
+
+                byte[] garbage = new byte[24];
+                BinaryPrimitives.WriteInt32LittleEndian(garbage.AsSpan(0), 20);
+                garbage[12] = 99; // invalid frame type
+                await stream.WriteAsync(garbage, cts.Token);
+            }
+        }, cts.Token);
+
+        try
+        {
+            long rtt = await Peer.ProbeRelayRttAsync(new Uri($"tcp://127.0.0.1:{port}"), cts.Token);
+            check(rtt is >= 25 and < 2000, $"Peer.ProbeRelayRttAsync measures real handshake RTT ({rtt} ms)");
+
+            bool rejectedNonRelay = false;
+            try { _ = await Peer.ProbeRelayRttAsync(new Uri($"tcp://127.0.0.1:{port}"), cts.Token); }
+            catch (InvalidDataException) { rejectedNonRelay = true; }
+            check(rejectedNonRelay, "Peer.ProbeRelayRttAsync rejects non-EasyTier TCP service");
             await serverTask;
         }
         finally

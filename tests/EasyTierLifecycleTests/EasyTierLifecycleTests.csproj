@@ -24,6 +24,7 @@
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectLane.cs" Link="ManagedDirectLane.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectPath.cs" Link="ManagedDirectPath.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedStun.cs" Link="ManagedStun.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedUpnp.cs" Link="ManagedUpnp.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ProbeWindow.cs" Link="ProbeWindow.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/BondTransport.cs" Link="BondTransport.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/SteamBackupPipe.cs" Link="SteamBackupPipe.cs"/>

@@ -27,5 +27,93 @@ internal static class DiscoveryChecks
         txt[^1]=0xff;
         try { RelayDiscovery.ReadAnswers(txt,1,"a",16); throw new Exception("accepted invalid UTF-8"); }
         catch (InvalidDataException) { check(true, "malformed TXT rejected"); }
+
+        // Symmetric NAT port step estimation and candidate expansion.
+        check(ManagedStun.EstimatePortStep(40000, 40001, 40002) == 1 &&
+              ManagedStun.EstimatePortStep(40000, 40002, 40004) == 2 &&
+              ManagedStun.EstimatePortStep(40010, 40008, 40006) == -2 &&
+              ManagedStun.EstimatePortStep(40000, 40002, 40005) == 3,
+            "linear symmetric NAT port steps estimated");
+        check(ManagedStun.EstimatePortStep(40000, 40000, 40001) == 0 &&
+              ManagedStun.EstimatePortStep(40000, 40002, 40001) == 0 &&
+              ManagedStun.EstimatePortStep(40000, 51000, 32000) == 0,
+            "random or non-monotonic symmetric NAT returns zero step");
+        var expanded = ManagedStun.ExpandPredictedEndpoints(new IPEndPoint(IPAddress.Parse("1.1.1.1"), 40004), 2, 12);
+        check(expanded.Length == 12 && expanded[0].Port == 40006 && expanded.Select(e => e.Port).Distinct().Count() == 12 &&
+              expanded.All(e => e.Port is >= 1024 and <= 65535 && e.Address.Equals(IPAddress.Parse("1.1.1.1"))),
+            "predicted endpoints expand uniquely within valid port range");
+
+        // Private LAN IPv4 candidate gating.
+        var lanEp = new IPEndPoint(IPAddress.Parse("192.168.1.20"), 41000);
+        var linkLocalEp = new IPEndPoint(IPAddress.Parse("169.254.1.20"), 41000);
+        var cgnatEp = new IPEndPoint(IPAddress.Parse("100.64.0.10"), 41000);
+        check(!ManagedStun.ValidCandidate(lanEp) && ManagedStun.ValidCandidate(lanEp, allowPrivateV4: true) &&
+              !ManagedStun.ValidCandidate(linkLocalEp, allowPrivateV4: true) &&
+              !ManagedStun.ValidCandidate(cgnatEp, allowPrivateV4: true),
+            "private LAN candidate requires explicit gate and rejects link-local/CGNAT");
+
+        // ManagedDirectPath supports up to 24 candidates and private LAN only when explicitly allowed.
+        var many = Enumerable.Range(0, 24).Select(i => new IPEndPoint(IPAddress.Parse("8.8.8.8"), 30000 + i)).ToArray();
+        using (var _ = new ManagedDirectPath(many, new byte[32], new byte[32], true))
+            check(true, "ManagedDirectPath accepts 24 candidates");
+        bool rejected25 = false;
+        try { _ = new ManagedDirectPath([.. many, new IPEndPoint(IPAddress.Parse("8.8.8.8"), 30025)], new byte[32], new byte[32], true); }
+        catch (ArgumentException) { rejected25 = true; }
+        check(rejected25, "ManagedDirectPath rejects more than 24 candidates");
+
+        bool rejectedPrivateByDefault = false;
+        try { _ = new ManagedDirectPath([lanEp], new byte[32], new byte[32], true); }
+        catch (ArgumentException) { rejectedPrivateByDefault = true; }
+        check(rejectedPrivateByDefault, "ManagedDirectPath rejects private LAN endpoint by default");
+
+        var lanHostEp = new IPEndPoint(IPAddress.Parse("192.168.1.10"), 41001);
+        using (var lanHost = new ManagedDirectPath([lanEp], new byte[32], new byte[32], true, allowPrivateV4: true))
+        using (var lanGuest = new ManagedDirectPath([lanHostEp], new byte[32], new byte[32], false, allowPrivateV4: true))
+        {
+            var probe = lanHost.Probe(100)!;
+            var echo = lanGuest.Receive(probe, lanHostEp, 105).Reply!;
+            lanHost.Receive(echo, lanEp, 110);
+            check(lanHost.Ready(110), "ManagedDirectPath completes handshake over private LAN when explicitly allowed");
+        }
+
+        // UPnP IGD SSDP/XML/SOAP parsing and SSRF safety checks.
+        check(ManagedUpnp.ParseLocation("HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.1:5000/rootDesc.xml\r\n") ==
+              new Uri("http://192.168.1.1:5000/rootDesc.xml") &&
+              ManagedUpnp.ParseLocation("LOCATION: http://8.8.8.8:5000/rootDesc.xml\r\n") is null &&
+              ManagedUpnp.ParseLocation("LOCATION: http://127.0.0.1:5000/rootDesc.xml\r\n") is null &&
+              ManagedUpnp.ParseLocation("LOCATION: https://192.168.1.1/rootDesc.xml\r\n") is null,
+            "UPnP SSDP location accepts only private LAN HTTP gateways");
+        string descXml = """
+            <root xmlns="urn:schemas-upnp-org:device-1-0">
+              <device>
+                <serviceList>
+                  <service>
+                    <serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>
+                    <controlURL>/ctl/PPP</controlURL>
+                  </service>
+                  <service>
+                    <serviceType>urn:schemas-upnp-org:service:WANIPConnection:2</serviceType>
+                    <controlURL>/ctl/IPConn2</controlURL>
+                  </service>
+                </serviceList>
+              </device>
+            </root>
+            """;
+        var parsedSvc = ManagedUpnp.ParseServiceControlUrl(descXml, new Uri("http://192.168.1.1:5000/rootDesc.xml"));
+        check(parsedSvc is { ServiceType: "urn:schemas-upnp-org:service:WANIPConnection:2" } &&
+              parsedSvc.Value.ControlUrl == new Uri("http://192.168.1.1:5000/ctl/IPConn2"),
+            "UPnP description prefers WANIPConnection:2 and resolves relative controlURL");
+        string crossHostXml = """
+            <root><device><serviceList><service>
+              <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+              <controlURL>http://192.168.1.2:5000/ctl</controlURL>
+            </service></serviceList></device></root>
+            """;
+        check(ManagedUpnp.ParseServiceControlUrl(crossHostXml, new Uri("http://192.168.1.1:5000/rootDesc.xml")) is null,
+            "UPnP rejects cross-host controlURL");
+        check(ManagedUpnp.ParseExternalIp("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:GetExternalIPAddressResponse xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\"><NewExternalIPAddress>1.2.3.4</NewExternalIPAddress></u:GetExternalIPAddressResponse></s:Body></s:Envelope>")?.Equals(IPAddress.Parse("1.2.3.4")) == true &&
+              ManagedUpnp.ParseExternalIp("<r><NewExternalIPAddress>100.64.1.2</NewExternalIPAddress></r>") is null &&
+              ManagedUpnp.ParseExternalIp("<r><NewExternalIPAddress>192.168.1.1</NewExternalIPAddress></r>") is null,
+            "UPnP external IP accepts only public IPv4 and rejects CGNAT/private addresses");
     }
 }

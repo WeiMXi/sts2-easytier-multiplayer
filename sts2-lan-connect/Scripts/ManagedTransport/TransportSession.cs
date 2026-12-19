@@ -156,10 +156,12 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             string? token=EasyTierHudIdentity.IsToken(display)?display:null;
             var lanes=Bond?.Observe(route.Ip)??[];
             bool directSelected=Bond?.DirectSelected(route.Ip)==true;
+            bool directBackup=Bond?.DirectBackup(route.Ip)==true;
+            uint backupHop=directBackup?route.Id:(lanes.FirstOrDefault(l => l.Backup && l.Ready)?.Id ?? 0);
             string? details=lanes.Length==0?null:string.Join("；",lanes.Select(l=>
             {
                 var seen = paths.FirstOrDefault(p => p.RelayId == l.Id).Route;
-                string state = !l.Ready ? "未验证" : (l.Selected ? "选用 " : "就绪 ") + l.Quality.Describe();
+                string state = !l.Ready ? "未验证" : (l.Selected ? "主用 " : l.Backup ? "备用 " : "就绪 ") + l.Quality.Describe();
                 long now=Environment.TickCount64;
                 string traffic = seen is null ? "" : $" · 通告 {Math.Max(0,now-seen.AdvertisedAt)/1000}s 前 · 收 {seen.Rx} 包/{seen.RxBytes} B · 发 {seen.Tx} 包/{seen.TxBytes} B"
                     +(seen.PacketAt>0?$" · 最近收包 {Math.Max(0,now-seen.PacketAt)/1000}s 前":"");
@@ -176,7 +178,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
                 directRtt>=0?directRtt:null,
                 (ulong)paths.Sum(x=>x.Route.Rx),(ulong)paths.Sum(x=>x.Route.Tx),
                 (ulong)paths.Sum(x=>x.Route.RxBytes),(ulong)paths.Sum(x=>x.Route.TxBytes))
-                {ManagedFirstHop=!directSelected,ManagedDetail=details,PacketStrategy=Bond?.PacketStrategy(route.Ip),Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directSelected?Bond?.DirectFamily(route.Ip):null});
+                {ManagedFirstHop=!directSelected,BackupHop=backupHop,ManagedDetail=details,PacketStrategy=Bond?.PacketStrategy(route.Ip),Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directSelected?Bond?.DirectFamily(route.Ip):null});
         }
         // Local identity wins a collision, followed by the verified relay.
         return new(rows.DistinctBy(row => row.Id).ToArray());
