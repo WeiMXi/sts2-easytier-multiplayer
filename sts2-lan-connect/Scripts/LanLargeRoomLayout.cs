@@ -5,84 +5,176 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 
 namespace Sts2LanConnect.Scripts;
 
-// Inspired by Rain156's CC0 RMP multi-row layouts. Keep each original scene,
-// instance, player order and signal hookup; only their local transforms change.
+// Multi-player layouts for Rest Site (5-16), Merchant (5-16), and Treasure
+// Room relics. Rest Site and Merchant operate purely in the game's native
+// anchored containers (BgContainer / CharacterContainer) so they never depend
+// on fragile _Ready/Resized global transform timing.
 internal static class LanLargeRoomLayout
 {
     internal readonly record struct Seat(Rect2 Bounds, int Row);
+    internal readonly record struct RestGuide(Vector2 FrontLeft, Vector2 FrontRight, Vector2 BackLeft, Vector2 BackRight, float BaseScale);
+    internal readonly record struct RestSeat(Vector2 Position, float Scale, bool IsBackRow, bool IsLeft);
+    internal readonly record struct MerchantSeat(Vector2 Position, float Scale, int Row, float Brightness);
+
     internal const int VanillaParty = 4;
     private static readonly Vector2 DesignSize = new(1920, 1080);
+    private const string ExtraLogsMeta = "sts2_lan_extra_logs";
+    private static readonly string[] LeftLogPaths = ["RestSiteLLog", "RestSiteLLog3", "RestSiteLighting/RestSiteLLog2"];
+    private static readonly string[] RightLogPaths = ["RestSiteRLog", "RestSiteRLog3", "RestSiteLighting/RestSiteRLog2"];
+    private static readonly ConditionalWeakTable<Control, RestGuideBox> RestGuides = new();
+
+    private sealed record RestGuideBox(RestGuide Value);
 
     internal static Vector2 DesignViewport(Vector2 size) =>
         size.X > 0 && size.Y > 0 ? size : DesignSize;
 
-    private readonly record struct RestSeat(Rect2 Bounds, Vector2 Origin);
-    private sealed record RestGuide(Vector2 FrontLeft, Vector2 FrontRight, Vector2 BackLeft, Vector2 BackRight);
-    private static readonly ConditionalWeakTable<Control, RestGuide> RestGuides = new();
-
-    private static RestSeat[] RestSeats(int count, Rect2 visible, RestGuide guide)
+    internal static RestSeat[] RestSeats(int count, RestGuide guide)
     {
-        float center = (guide.FrontLeft.X + guide.FrontRight.X + guide.BackLeft.X + guide.BackRight.X) * .25f;
-        float front = (guide.FrontLeft.Y + guide.FrontRight.Y) * .5f + 44;
-        float back = (guide.BackLeft.Y + guide.BackRight.Y) * .5f - 64;
-        float seam = (front + back) * .5f - 11;
-        float innerGap = Math.Clamp(visible.Size.X * .0625f, 68, 120);
+        if (count <= VanillaParty) return [];
 
-        // Both depth lines follow the authored background (not viewport
-        // percentages). Even/odd seats keep the game's matching facing.
-        var seats = new RestSeat[count];
-        for (int row = 0, index = 0; row < 2; row++)
+        float baseScale = guide.BaseScale > 0f ? guide.BaseScale : 0.5f;
+        int colsPerSideRow = (count + VanillaParty - 1) / VanillaParty;
+        float scale;
+        float frontInward;
+        float frontDropY;
+        Vector2 frontStep;
+        Vector2 backStep;
+        if (colsPerSideRow <= 2)
         {
-            int occupied = RowCount(count, 2, row);
-            int left = occupied / 2 + (occupied % 2 != 0 && index % 2 == 0 ? 1 : 0);
-            int right = occupied - left;
-            int leftIndex = 0, rightIndex = 0;
-            Vector2 leftGuide = row == 0 ? guide.FrontLeft : guide.BackLeft;
-            Vector2 rightGuide = row == 0 ? guide.FrontRight : guide.BackRight;
-            float line = row == 0 ? front : back;
-            float top = Math.Max(visible.Position.Y + 7, row == 0 ? seam + 6 : back - 113);
-            float bottom = Math.Max(top + 1, Math.Min(visible.End.Y - 7, row == 0 ? front + 100 : seam - 6));
-            float y = Math.Clamp(line, top, bottom);
-            for (int column = 0; column < occupied; column++, index++)
-            {
-                bool isLeft = index % 2 == 0;
-                int columns = isLeft ? left : right;
-                float min = isLeft ? Math.Max(visible.Position.X + 7, guide.FrontLeft.X - 340)
-                    : Math.Max(visible.Position.X + 7, center + innerGap);
-                float max = isLeft ? Math.Min(visible.End.X - 7, center - innerGap)
-                    : Math.Min(visible.End.X - 7, guide.FrontRight.X + 340);
-                float width = Math.Max(1, max - min);
-                float usable = Math.Min(width, columns * 225);
-                float first = Math.Clamp((isLeft ? leftGuide.X : rightGuide.X) - usable / 2, min,
-                    Math.Max(min, max - usable));
-                int cellIndex = isLeft ? columns - 1 - leftIndex++ : rightIndex++;
-                var bounds = Cell(first, top, usable, bottom - top, columns, cellIndex, row).Bounds;
-                var origin = new Vector2(bounds.GetCenter().X, y);
-                seats[index] = new RestSeat(bounds, origin);
-            }
+            // 5-8 players: preserve exact vanilla Character_1..4 positions and
+            // scale, extending outward along both logs (matching RMP).
+            scale = baseScale;
+            frontInward = 0f;
+            frontDropY = 0f;
+            frontStep = new Vector2(250f, 35f);
+            backStep = new Vector2(240f, -20f);
+        }
+        else if (colsPerSideRow == 3)
+        {
+            // 9-12 players: uniform slight scale-down so 3 seats per side-row
+            // fit along the logs with clean checkerboard stagger.
+            scale = baseScale * 0.86f;
+            frontInward = 30f;
+            frontDropY = 6f;
+            frontStep = new Vector2(206f, 26f);
+            backStep = new Vector2(206f, -12f);
+        }
+        else
+        {
+            // 13-16 players: 4 seats per side-row with uniform scale and
+            // half-step horizontal stagger between front and back rows.
+            scale = baseScale * 0.74f;
+            frontInward = 60f;
+            frontDropY = 12f;
+            frontStep = new Vector2(158f, 22f);
+            backStep = new Vector2(158f, -12f);
+        }
+
+        // Preserve vanilla seat parity and row roles:
+        //   sub 0 = Front-Left  (even -> faces right toward fire)
+        //   sub 1 = Front-Right (odd  -> FlipX, faces left toward fire)
+        //   sub 2 = Back-Left   (even -> faces right, index >= 2 for Osty)
+        //   sub 3 = Back-Right  (odd  -> FlipX, faces left, index >= 2 for Osty)
+        var seats = new RestSeat[count];
+        for (int i = 0; i < count; i++)
+        {
+            int col = i / VanillaParty;
+            int sub = i % VanillaParty;
+            bool isLeft = (sub & 1) == 0;
+            bool isBack = sub >= 2;
+            float sign = isLeft ? -1f : 1f;
+            Vector2 anchor = isBack
+                ? (isLeft ? guide.BackLeft : guide.BackRight)
+                : (isLeft ? guide.FrontLeft : guide.FrontRight);
+            Vector2 step = isBack ? backStep : frontStep;
+            float inwardShift = isBack ? 0f : frontInward;
+            float yShift = isBack ? 0f : frontDropY;
+            Vector2 position = new(
+                anchor.X - sign * inwardShift + sign * step.X * col,
+                anchor.Y + yShift + step.Y * col);
+            seats[i] = new RestSeat(position, scale, isBack, isLeft);
         }
         return seats;
     }
 
-    internal static Seat[] MerchantSeats(int count, Vector2 size, float merchantLeft)
+    internal static int[] RestDrawOrder(RestSeat[] seats)
+    {
+        var order = new int[seats.Length];
+        for (int i = 0; i < order.Length; i++) order[i] = i;
+        Array.Sort(order, (a, b) =>
+        {
+            int yCmp = seats[a].Position.Y.CompareTo(seats[b].Position.Y);
+            if (yCmp != 0) return yCmp;
+            int rowCmp = seats[b].IsBackRow.CompareTo(seats[a].IsBackRow);
+            return rowCmp != 0 ? rowCmp : a.CompareTo(b);
+        });
+        return order;
+    }
+
+    internal static MerchantSeat[] MerchantSeats(int count)
     {
         if (count <= VanillaParty) return [];
-        size = DesignViewport(size);
-        float minX = size.X * .075f;
-        // A wider apron keeps the merchant's body, interaction reticle and
-        // left-hand hotkey separate from even the rightmost player.
-        float maxX = MathF.Max(minX + 1, MathF.Min(size.X * .52f, merchantLeft - size.X * .09f));
-        float top = size.Y * .43f;
-        float bottom = size.Y * .90f;
-        int rows = (count + 3) / 4;
-        float height = (bottom - top) / rows;
-        var seats = new Seat[count];
+
+        int rows = count <= VanillaParty * 2 ? 2 : (count + 3) / 4;
+        int maxCols = (count + rows - 1) / rows;
+        float scale;
+        float startX;
+        float startY;
+        float colStepX;
+        float rowShiftX;
+        float rowStepY;
+        if (rows == 2 && maxCols <= 3)
+        {
+            scale = 0.92f;
+            startX = 160f;
+            startY = 25f;
+            colStepX = -215f;
+            rowShiftX = -75f;
+            rowStepY = -48f;
+        }
+        else if (rows == 2)
+        {
+            scale = 0.85f;
+            startX = 210f;
+            startY = 25f;
+            colStepX = -180f;
+            rowShiftX = -60f;
+            rowStepY = -48f;
+        }
+        else if (rows == 3)
+        {
+            scale = 0.78f;
+            startX = 220f;
+            startY = 35f;
+            colStepX = -170f;
+            rowShiftX = -45f;
+            rowStepY = -44f;
+        }
+        else
+        {
+            scale = 0.70f;
+            startX = 230f;
+            startY = 45f;
+            colStepX = -160f;
+            rowShiftX = -38f;
+            rowStepY = -40f;
+        }
+
+        var seats = new MerchantSeat[count];
         for (int row = 0, index = 0; row < rows; row++)
         {
             int occupied = RowCount(count, rows, row);
-            for (int column = 0; column < occupied; column++)
-                seats[index++] = Cell(minX, top + (rows - 1 - row) * height,
-                    maxX - minX, height, occupied, occupied - 1 - column, row);
+            float brightness = row == 0 ? 1f : MathF.Max(0.45f, 0.84f - row * 0.12f);
+            float rowStartX = startX + rowShiftX * row;
+            float y = startY + rowStepY * row;
+            for (int col = 0; col < occupied; col++)
+            {
+                seats[index++] = new MerchantSeat(
+                    new Vector2(rowStartX + colStepX * col, y),
+                    scale,
+                    row,
+                    brightness);
+            }
         }
         return seats;
     }
@@ -123,88 +215,109 @@ internal static class LanLargeRoomLayout
         int count = room.Characters.Count;
         if (count <= VanillaParty || slots.Count < count || slots[0].GetParent() is not Control background) return;
 
-        // Capture the native positions before changing any of the controls.
-        // Background art and these slots share the same coordinate system.
-        var guide = RestGuides.GetValue(background, _ => new RestGuide(
-            slots[0].Position, slots[1].Position, slots[2].Position, slots[3].Position));
-        var backgroundToRoom = room.GetGlobalTransform().AffineInverse() * background.GetGlobalTransform();
-        var visible = TransformRect(backgroundToRoom.AffineInverse(), new Rect2(Vector2.Zero, DesignViewport(room.Size)));
-        var seats = RestSeats(count, visible, guide);
+        // Capture native Character_1..4 positions and scale before any adjustment.
+        float nativeScale = slots[0].Scale.X > 0f ? slots[0].Scale.X : 0.5f;
+        var guide = RestGuides.GetValue(background, _ => new RestGuideBox(new RestGuide(
+            slots[0].Position, slots[1].Position, slots[2].Position, slots[3].Position, nativeScale))).Value;
+
+        EnsureExtraRestLogs(background, slots, count);
+
+        var seats = RestSeats(count, guide);
         for (int i = 0; i < seats.Length; i++)
         {
             var slot = slots[i];
-            var character = room.Characters[i];
-            var hitbox = character.Hitbox;
-            if (hitbox is null || slot.GetParent() != background) continue;
-            Transform2D localFromGlobal = slot.GetGlobalTransform().AffineInverse();
-            var footprint = TransformRect(localFromGlobal * hitbox.GetGlobalTransform(), new Rect2(Vector2.Zero, hitbox.Size));
-            // Center the actual seated character, not its asymmetrical
-            // click box. Use the box only to fit each individual footprint.
-            Vector2 artOrigin = localFromGlobal * character.GlobalPosition;
-            footprint.Position -= artOrigin;
-            var bounds = seats[i].Bounds;
-            var origin = seats[i].Origin;
-            float scale = FitRestFootprint(footprint, origin, bounds);
-            slot.Scale = Vector2.One * scale;
-            slot.Position = origin - artOrigin * scale;
+            if (slot.GetParent() != background) continue;
+            slot.Position = seats[i].Position;
+            slot.Scale = Vector2.One * seats[i].Scale;
         }
-    }
 
-    private static float FitRestFootprint(Rect2 footprint, Vector2 origin, Rect2 bounds)
-    {
-        float padding = Math.Min(7, bounds.Size.X * .12f);
-        float left = (origin.X - bounds.Position.X - padding) / Math.Max(1, -footprint.Position.X);
-        float right = (bounds.End.X - origin.X - padding) / Math.Max(1, footprint.End.X);
-        float top = (origin.Y - bounds.Position.Y) / Math.Max(1, -footprint.Position.Y);
-        float bottom = (bounds.End.Y - origin.Y) / Math.Max(1, footprint.End.Y);
-        return Math.Clamp(Math.Min(Math.Min(left, right), Math.Min(top, bottom)), .01f, .50f);
-    }
-
-    internal static void LayoutMerchant(NMerchantRoom room, IReadOnlyList<NMerchantCharacter> visuals,
-        IReadOnlyList<Vector2> baseScales)
-    {
-        var roomTransform = room.GetGlobalTransform();
-        var roomFromGlobal = roomTransform.AffineInverse();
-        var roomSize = DesignViewport(room.Size);
-        float left = roomSize.X * .63f;
-        if (room.MerchantButton is { } merchant)
+        // Order character slots by ascending Y so back rows and inner seats
+        // always render behind front/outer seats, while leaving the Act
+        // background node intact at child index 0.
+        var drawOrder = RestDrawOrder(seats);
+        for (int i = 0; i < drawOrder.Length; i++)
         {
-            var bounds = TransformRect(roomFromGlobal * merchant.GetGlobalTransform(),
-                new Rect2(Vector2.Zero, merchant.Size));
-            if (bounds.Size.X > 0f) left = bounds.Position.X;
+            var slot = slots[drawOrder[i]];
+            if (slot.GetParent() == background)
+                background.MoveChild(slot, background.GetChildCount() - 1);
         }
-        var seats = MerchantSeats(visuals.Count, roomSize, left);
+    }
+
+    private static void EnsureExtraRestLogs(Control bgContainer, List<Control> slots, int playerCount)
+    {
+        Node? actBackground = null;
+        int childCount = bgContainer.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            Node candidate = bgContainer.GetChild(i);
+            if (candidate is Control ctrl && slots.Contains(ctrl)) continue;
+            actBackground = candidate;
+            break;
+        }
+        if (actBackground is null || actBackground.HasMeta(ExtraLogsMeta)) return;
+        actBackground.SetMeta(ExtraLogsMeta, true);
+
+        ReadOnlySpan<float> extensions = playerCount > VanillaParty * 2
+            ? [250f, 420f]
+            : [250f];
+        for (int tier = 0; tier < extensions.Length; tier++)
+        {
+            float dx = extensions[tier];
+            string suffix = $"LanAuto{tier + 1}";
+            foreach (string path in LeftLogPaths)
+                DuplicateShiftedLog(actBackground, path, new Vector2(-dx, 0f), suffix + "L");
+            foreach (string path in RightLogPaths)
+                DuplicateShiftedLog(actBackground, path, new Vector2(dx, 0f), suffix + "R");
+        }
+    }
+
+    private static void DuplicateShiftedLog(Node root, string nodePath, Vector2 offset, string suffix)
+    {
+        Node? original = root.GetNodeOrNull<Node>(nodePath);
+        Node? parent = original?.GetParent();
+        if (original is null || parent is null) return;
+
+        Node copy = original.Duplicate();
+        copy.Name = $"{original.Name}_{suffix}";
+        int insertIndex = original.GetIndex();
+        parent.AddChild(copy);
+        // Keep duplicated logs in the original log layer (behind fire VFX/highlights).
+        parent.MoveChild(copy, insertIndex);
+        if (original is Control srcCtrl && copy is Control dstCtrl)
+            dstCtrl.Position = srcCtrl.Position + offset;
+        else if (original is Node2D src2D && copy is Node2D dst2D)
+            dst2D.Position = src2D.Position + offset;
+    }
+
+    internal static void LayoutMerchant(IReadOnlyList<NMerchantCharacter> visuals, IReadOnlyList<Vector2> baseScales)
+    {
+        if (visuals.Count <= VanillaParty) return;
+
+        var seats = MerchantSeats(visuals.Count);
         for (int i = 0; i < seats.Length; i++)
         {
             var visual = visuals[i];
-            if (!GodotObject.IsInstanceValid(visual) || visual.GetParent() is not Control parent) continue;
-            var cell = seats[i].Bounds;
-            Vector2 localFoot = new(cell.GetCenter().X, cell.Position.Y + cell.Size.Y * .84f);
-            var parentFromRoom = parent.GetGlobalTransform().AffineInverse() * roomTransform;
-            visual.Position = parentFromRoom * localFoot;
-            // The merchant scene has no avatar hitbox. Fit a conservative
-            // footprint after accounting for the authored per-avatar scale
-            // and the scene container, not just the nominal local sprite.
-            var roomFromAvatar = parentFromRoom.AffineInverse() * Transform2D.Identity.Scaled(baseScales[i]);
-            var footprint = TransformRect(roomFromAvatar, new Rect2(-139, -226, 278, 226));
-            visual.Scale = baseScales[i] * FitScale(cell.Size * .85f, footprint.Size, .90f);
-            float light = 1 - seats[i].Row * .07f;
-            visual.Modulate = new Color(light, light, light, visual.Modulate.A);
+            if (!GodotObject.IsInstanceValid(visual)) continue;
+            var seat = seats[i];
+            visual.Position = seat.Position;
+            visual.Scale = baseScales[i] * seat.Scale;
+            visual.Modulate = new Color(seat.Brightness, seat.Brightness, seat.Brightness, visual.Modulate.A);
+        }
+
+        // Back rows (higher indices) draw first; front-right local player (index 0)
+        // draws last so front characters always overlap back rows cleanly.
+        for (int i = seats.Length - 1; i >= 0; i--)
+        {
+            var visual = visuals[i];
+            if (!GodotObject.IsInstanceValid(visual)) continue;
+            if (visual.GetParent() is Node parent)
+                parent.MoveChild(visual, parent.GetChildCount() - 1);
         }
     }
 
     internal static float FitScale(Vector2 cell, Vector2 footprint, float max) =>
         MathF.Min(max, MathF.Min(MathF.Max(1, cell.X) / MathF.Max(1, footprint.X),
             MathF.Max(1, cell.Y) / MathF.Max(1, footprint.Y)));
-
-    internal static Rect2 TransformRect(Transform2D transform, Rect2 rect)
-    {
-        var corner = transform * rect.Position;
-        return new Rect2(corner, Vector2.Zero)
-            .Expand(transform * new Vector2(rect.End.X, rect.Position.Y))
-            .Expand(transform * new Vector2(rect.Position.X, rect.End.Y))
-            .Expand(transform * rect.End);
-    }
 
     internal static int Neighbor(Seat[] seats, int index, int rowOffset)
     {

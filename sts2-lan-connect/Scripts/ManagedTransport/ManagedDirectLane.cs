@@ -5,25 +5,61 @@ namespace ManagedProof;
 
 internal sealed class ManagedDirectLane : IAsyncDisposable
 {
+    internal readonly record struct PunchPlan(int AuxSocketCount, int SprayTargetCount);
+
+    internal static PunchPlan PlanPunch(NatMappingKind local, NatMappingKind peer, bool hasPublicV4)
+    {
+        if (!hasPublicV4) return new(0, 0);
+        static bool IsSym(NatMappingKind k) => k is NatMappingKind.SymmetricLinear or NatMappingKind.SymmetricRandom or NatMappingKind.MultiExit;
+        bool localSym = IsSym(local);
+        bool peerSym = IsSym(peer);
+        if (local == NatMappingKind.Cone && peer == NatMappingKind.Cone)
+            return new(0, 0);
+        if (local == NatMappingKind.SymmetricLinear && peer == NatMappingKind.SymmetricLinear)
+            return new(24, 160);
+        if (localSym && peer == NatMappingKind.Cone)
+            return new(48, 0);
+        if (local == NatMappingKind.Cone && peerSym)
+            return new(0, peer == NatMappingKind.SymmetricLinear ? 160 : 384);
+        if (localSym && peerSym)
+            return new(64, 384);
+        if (localSym) // peer Unknown
+            return new(32, 96);
+        if (peerSym) // local Unknown
+            return new(32, peer == NatMappingKind.SymmetricLinear ? 160 : 384);
+        // Both Unknown (e.g., single STUN response or test harness without NAT classification):
+        // stay single-socket, apply light comb/drift spray on primary socket.
+        return new(0, 64);
+    }
+
     private readonly UdpClient _udp;
+    private volatile UdpClient? _wonSocket;
+    private UdpClient ActiveUdp => _wonSocket ?? _udp;
     private readonly ManagedDirectPath _proof;
     private readonly IPEndPoint[] _peers;
+    private readonly IPEndPoint[] _sprayTargets;
+    private readonly PunchPlan _plan;
     private long _txBytes,_rxBytes;
     internal PathQuality Quality(long now) => _proof.Quality(now);
     internal long Rtt=>_proof.Rtt(Environment.TickCount64);
     internal long TxBytes=>Interlocked.Read(ref _txBytes);
     internal long RxBytes=>Interlocked.Read(ref _rxBytes);
-    internal int Paths=>_peers.Length;
+    internal int Paths=>_peers.Length + _sprayTargets.Length;
     internal bool UsesIPv6=>_proof.Selected(Environment.TickCount64)?.AddressFamily==AddressFamily.InterNetworkV6;
     private const int QueueCapacity = 64;
     private const int BusyThreshold = QueueCapacity / 2;
     private const long DestroyTimeoutMs = 25_000;
+    private const long BirthdayWindowMs = 10_000;
+    private const int BirthdayWaveIntervalMs = 60;
     private const int SpeculativeBatchSize = 3;
+    private const int SprayBatchSize = 10;
     private readonly int _initialDelayMs;
     private readonly int _primaryCount;
     private readonly ManagedUpnp.Lease? _upnpLease;
     private int _speculativeCursor;
+    private int _sprayCursor;
     private readonly CancellationTokenSource _life;
+    private readonly CancellationTokenSource _punchLife;
     private readonly Task _run;
     private readonly Channel<byte[]> _send = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueueCapacity)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -40,7 +76,9 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
 
     internal ManagedDirectLane(IPEndPoint[] endpoints,byte[] key,byte[] salt,bool host,
         Func<byte[],CancellationToken,Task<bool>> receive,CancellationToken parent,UdpClient adopted,
-        int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null)
+        int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null,
+        NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0,
+        int? auxSocketOverride=null)
     {
         _peers=endpoints;
         _udp=adopted;
@@ -48,45 +86,201 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         _primaryCount=primaryCandidates > 0 ? Math.Min(primaryCandidates, endpoints.Length) : endpoints.Length;
         _upnpLease=upnpLease;
         ManagedStun.ConfigureSocket(_udp.Client);
+        var publicV4Bases = _peers.Take(_primaryCount)
+            .Where(ep => ep.Address.AddressFamily == AddressFamily.InterNetwork && RelayDiscovery.PublicV4(ep.Address))
+            .ToArray();
+        _plan = PlanPunch(localNat, peerNat, publicV4Bases.Length > 0);
+        if (auxSocketOverride is int forcedAux)
+            _plan = _plan with { AuxSocketCount = Math.Clamp(forcedAux, 0, 64) };
+        int spraySeed = salt.Length >= 4
+            ? BitConverter.ToInt32(salt, 0) ^ (host ? 0x51a39c1 : 0x29f4b7e)
+            : (host ? 1 : 2);
+        _sprayTargets = _plan.SprayTargetCount > 0
+            ? ManagedStun.BuildSprayTargets(publicV4Bases, peerPortStep, _plan.SprayTargetCount, spraySeed)
+            : [];
         _life=CancellationTokenSource.CreateLinkedTokenSource(parent);
+        _punchLife=CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
         try { _proof=new ManagedDirectPath(_peers,key,salt,host,allowPrivateV4); }
-        catch { _life.Dispose(); throw; }
+        catch { _punchLife.Dispose(); _life.Dispose(); throw; }
         _run=Run(receive);
     }
     internal bool Busy => _send.Reader.Count >= BusyThreshold;
     internal bool TrySend(byte[] payload, bool isExtra = false) =>
         payload.Length<=1212 && Ready && (!isExtra || !Busy) && _send.Writer.TryWrite(payload);
-    private async Task TryProbe(byte[] probe,IPEndPoint endpoint,CancellationToken ct)
+    private async Task TryProbe(UdpClient socket, byte[] probe, IPEndPoint endpoint, CancellationToken ct)
     {
-        try { await _udp.SendAsync(probe,ManagedStun.OnSocket(_udp,endpoint),ct); }
-        catch(SocketException) {} // One inaccessible family must not cancel the other.
+        try
+        {
+            await socket.SendAsync(probe, ManagedStun.OnSocket(socket, endpoint), ct);
+            Interlocked.Increment(ref _tx);
+            Interlocked.Add(ref _txBytes, probe.Length);
+        }
+        catch (SocketException) { } // One inaccessible family must not cancel the other.
+        catch (ObjectDisposedException) { }
+    }
+    private bool TryClaimWinner(UdpClient socket)
+    {
+        if (ReferenceEquals(_wonSocket, socket)) return true;
+        if (Interlocked.CompareExchange(ref _wonSocket, socket, null) == null)
+        {
+            try { _punchLife.Cancel(); } catch (ObjectDisposedException) { }
+            return true;
+        }
+        return ReferenceEquals(_wonSocket, socket);
     }
     private async Task Run(Func<byte[],CancellationToken,Task<bool>> receive)
     {
         var token=_life.Token;
-        async Task Pump()
+        var punchToken=_punchLife.Token;
+
+        async Task PumpSocket(UdpClient socket, bool isPrimary)
         {
-            while(!token.IsCancellationRequested)
+            try
             {
-                UdpReceiveResult datagram;
-                try { datagram = await _udp.ReceiveAsync(token); }
-                catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused
-                    or SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.MessageSize
-                    or SocketError.WouldBlock or SocketError.TryAgain or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable)
+                while (!token.IsCancellationRequested)
                 {
-                    // A delayed ICMP error may belong to a different candidate.
-                    await Task.Delay(10, token);
-                    continue;
+                    bool isWinner = ReferenceEquals(_wonSocket, socket);
+                    if (!isPrimary && !isWinner && punchToken.IsCancellationRequested)
+                        return;
+                    var readToken = isPrimary || isWinner ? token : punchToken;
+                    UdpReceiveResult datagram;
+                    try { datagram = await socket.ReceiveAsync(readToken); }
+                    catch (OperationCanceledException) when (!isPrimary && !ReferenceEquals(_wonSocket, socket) && punchToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused
+                        or SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.MessageSize
+                        or SocketError.WouldBlock or SocketError.TryAgain or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable)
+                    {
+                        // A delayed ICMP error may belong to a different candidate.
+                        await Task.Delay(10, readToken);
+                        continue;
+                    }
+                    long now = Environment.TickCount64;
+                    bool wasReady = _proof.Ready(now);
+                    var normalized = ManagedStun.Normalize(datagram.RemoteEndPoint);
+                    var (reply, game) = _proof.Receive(datagram.Buffer, normalized, now);
+                    if (reply is not null || game is not null)
+                    {
+                        Interlocked.Increment(ref _rx);
+                        Interlocked.Add(ref _rxBytes, datagram.Buffer.Length);
+                    }
+                    if (reply is not null)
+                    {
+                        try
+                        {
+                            await socket.SendAsync(reply, datagram.RemoteEndPoint, token);
+                            Interlocked.Increment(ref _tx);
+                            Interlocked.Add(ref _txBytes, reply.Length);
+                        }
+                        catch (SocketException) { }
+                        // Immediately probe back the authenticated sender endpoint on this exact socket
+                        // so NAT1/NAT2/UPnP <-> NAT4 completes bidirectional handshake in 1 RTT.
+                        if (!_proof.Ready(now))
+                        {
+                            var reverseProbe = _proof.ProbeImmediate(now);
+                            await TryProbe(socket, reverseProbe, normalized, token);
+                        }
+                    }
+                    if (!wasReady && _proof.Ready(now))
+                    {
+                        if (!TryClaimWinner(socket) && !isPrimary)
+                            return;
+                    }
+                    if (game is not null) await receive(game, token);
                 }
-                var (reply,game)=_proof.Receive(datagram.Buffer,ManagedStun.Normalize(datagram.RemoteEndPoint),Environment.TickCount64);
-                if(reply is not null)
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested || (!isPrimary && punchToken.IsCancellationRequested)) { }
+            catch (ObjectDisposedException) { }
+            catch (SocketException) when (!isPrimary) { }
+            finally
+            {
+                if (!isPrimary)
                 {
-                    try { await _udp.SendAsync(reply,datagram.RemoteEndPoint,token); }
-                    catch(SocketException) {}
+                    try { socket.Dispose(); } catch { }
                 }
-                if(game is not null && await receive(game,token)) {Interlocked.Increment(ref _rx);Interlocked.Add(ref _rxBytes,game.Length);}
             }
         }
+
+        async Task RunBirthdayPool()
+        {
+            if (_plan.AuxSocketCount <= 0) return;
+            if (_initialDelayMs > 0) await Task.Delay(_initialDelayMs, punchToken);
+            if (_proof.Ready(Environment.TickCount64) || punchToken.IsCancellationRequested) return;
+
+            var auxSockets = new List<UdpClient>(_plan.AuxSocketCount);
+            var pumpTasks = new List<Task>(_plan.AuxSocketCount);
+            var primaryV4 = _peers.Take(_primaryCount)
+                .Where(ep => ep.Address.AddressFamily == AddressFamily.InterNetwork)
+                .ToArray();
+            if (primaryV4.Length == 0 && _sprayTargets.Length == 0) return;
+
+            try
+            {
+                for (int i = 0; i < _plan.AuxSocketCount && !punchToken.IsCancellationRequested; i++)
+                {
+                    UdpClient? aux = null;
+                    try
+                    {
+                        aux = new UdpClient(AddressFamily.InterNetwork);
+                        ManagedStun.ConfigureSocket(aux.Client);
+                        aux.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
+                        auxSockets.Add(aux);
+                        pumpTasks.Add(PumpSocket(aux, isPrimary: false));
+                    }
+                    catch (SocketException)
+                    {
+                        aux?.Dispose();
+                        break;
+                    }
+                }
+                if (auxSockets.Count == 0) return;
+
+                long started = Environment.TickCount64;
+                int wave = 0;
+                while (!punchToken.IsCancellationRequested &&
+                       !_proof.Ready(Environment.TickCount64) &&
+                       Environment.TickCount64 - started < BirthdayWindowMs)
+                {
+                    long now = Environment.TickCount64;
+                    var waveProbe = _proof.ProbeImmediate(now);
+                    var observed = _proof.ObservedPeers();
+                    for (int s = 0; s < auxSockets.Count && !punchToken.IsCancellationRequested; s++)
+                    {
+                        var sock = auxSockets[s];
+                        // Always try observed authenticated peer first if any, plus primary V4 target(s).
+                        if (observed.Length > 0 && observed[0].Address.AddressFamily == AddressFamily.InterNetwork)
+                            await TryProbe(sock, waveProbe, observed[0], punchToken);
+                        if (_sprayTargets.Length > 0)
+                        {
+                            // Birthday/comb spray: each auxiliary socket punches 2 rotating target ports per wave.
+                            int idx1 = (wave * auxSockets.Count * 2 + s * 2) % _sprayTargets.Length;
+                            int idx2 = (idx1 + 1) % _sprayTargets.Length;
+                            await TryProbe(sock, waveProbe, _sprayTargets[idx1], punchToken);
+                            if (idx2 != idx1)
+                                await TryProbe(sock, waveProbe, _sprayTargets[idx2], punchToken);
+                        }
+                        else
+                        {
+                            foreach (var ep in primaryV4)
+                                await TryProbe(sock, waveProbe, ep, punchToken);
+                        }
+                    }
+                    wave++;
+                    await Task.Delay(BirthdayWaveIntervalMs, punchToken);
+                }
+            }
+            catch (OperationCanceledException) when (punchToken.IsCancellationRequested || token.IsCancellationRequested) { }
+            finally
+            {
+                try { _punchLife.Cancel(); } catch (ObjectDisposedException) { }
+                try { await Task.WhenAll(pumpTasks); }
+                catch (OperationCanceledException) { }
+                catch (SocketException) { }
+            }
+        }
+
         async Task Out()
         {
             if (_initialDelayMs > 0) await Task.Delay(_initialDelayMs, token);
@@ -108,11 +302,14 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                     if (_proof.Probe(now) is { } probe)
                     {
                         var selected = _proof.Selected(now);
-                        if (selected is not null) await TryProbe(probe, selected, token);
+                        var activeUdp = ActiveUdp;
+                        if (selected is not null) await TryProbe(activeUdp, probe, selected, token);
                         else
                         {
+                            foreach (var obs in _proof.ObservedPeers())
+                                await TryProbe(activeUdp, probe, obs, token);
                             for (int i = 0; i < _primaryCount; i++)
-                                await TryProbe(probe, _peers[i], token);
+                                await TryProbe(activeUdp, probe, _peers[i], token);
                             int speculative = _peers.Length - _primaryCount;
                             if (speculative > 0)
                             {
@@ -120,9 +317,19 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                                 for (int k = 0; k < count; k++)
                                 {
                                     int idx = _primaryCount + ((_speculativeCursor + k) % speculative);
-                                    await TryProbe(probe, _peers[idx], token);
+                                    await TryProbe(activeUdp, probe, _peers[idx], token);
                                 }
                                 _speculativeCursor = (_speculativeCursor + count) % speculative;
+                            }
+                            if (_sprayTargets.Length > 0)
+                            {
+                                int count = Math.Min(SprayBatchSize, _sprayTargets.Length);
+                                for (int k = 0; k < count; k++)
+                                {
+                                    int idx = (_sprayCursor + k) % _sprayTargets.Length;
+                                    await TryProbe(activeUdp, probe, _sprayTargets[idx], token);
+                                }
+                                _sprayCursor = (_sprayCursor + count) % _sprayTargets.Length;
                             }
                         }
                     }
@@ -137,24 +344,28 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                 {
                     long now = Environment.TickCount64;
                     if (_proof.Selected(now) is not { } target || _proof.Game(frame, now) is not { } payload) continue;
+                    var activeUdp = ActiveUdp;
                     try
                     {
-                        await _udp.SendAsync(payload, ManagedStun.OnSocket(_udp, target), token);
+                        await activeUdp.SendAsync(payload, ManagedStun.OnSocket(activeUdp, target), token);
                         Interlocked.Increment(ref _tx);
-                        Interlocked.Add(ref _txBytes, frame.Length);
+                        Interlocked.Add(ref _txBytes, payload.Length);
                     }
                     catch (SocketException) {}
+                    catch (ObjectDisposedException) {}
                 }
             }
         }
-        var a=Pump();var b=Out();
+        var a=PumpSocket(_udp, isPrimary: true);
+        var b=Out();
+        var c=RunBirthdayPool();
         try { await await Task.WhenAny(a,b); }
         catch(OperationCanceledException) when(token.IsCancellationRequested){}
         catch(SocketException) {}  // fixture link failure never tears down the game
         finally
         {
             await _life.CancelAsync();
-            try{await Task.WhenAll(a,b);}catch(OperationCanceledException) when(token.IsCancellationRequested){}
+            try{await Task.WhenAll(a,b,c);}catch(OperationCanceledException) when(token.IsCancellationRequested){}
             catch(SocketException){}
         }
     }
@@ -166,6 +377,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         {
             _udp.Dispose();
             _proof.Dispose();
+            _punchLife.Dispose();
             _life.Dispose();
             if (_upnpLease is not null) await _upnpLease.DisposeAsync();
         }

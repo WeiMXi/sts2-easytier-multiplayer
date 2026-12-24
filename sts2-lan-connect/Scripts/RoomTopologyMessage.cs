@@ -267,4 +267,26 @@ internal static class RoomTopologySession
         }
         return result.ToArray();
     }
+
+    internal static EasyTierNetworkHud.Quality? ReadHostQualityForPlayer(INetGameService? current, ulong playerId)
+    {
+        if (current is not NetClientGameService { IsConnected:true } guest || !ReferenceEquals(guest,_service) ||
+            _latest is not { } packet || Environment.TickCount64 - _lastReceive >= Ttl) return null;
+        foreach (var player in packet.Players)
+        {
+            if (player.Id == playerId)
+                return new(RoomTopologyMessage.Metric(player.Rtt), RoomTopologyMessage.Metric(player.Loss, 10_000), true);
+        }
+        return null;
+    }
+
+    internal static Dictionary<ulong, EasyTierNetworkHud.Quality>? ReadHostQualityMap(INetGameService? current)
+    {
+        if (current is not NetClientGameService { IsConnected:true } guest || !ReferenceEquals(guest,_service) ||
+            _latest is not { } packet || Environment.TickCount64 - _lastReceive >= Ttl) return null;
+        var map = new Dictionary<ulong, EasyTierNetworkHud.Quality>(packet.Players.Length);
+        foreach (var player in packet.Players)
+            map[player.Id] = new(RoomTopologyMessage.Metric(player.Rtt), RoomTopologyMessage.Metric(player.Loss, 10_000), true);
+        return map;
+    }
 }

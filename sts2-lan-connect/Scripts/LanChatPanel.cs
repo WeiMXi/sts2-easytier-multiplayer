@@ -6,6 +6,7 @@ namespace Sts2LanConnect.Scripts;
 internal sealed partial class LanChatPanel : PanelContainer
 {
     private static readonly Vector2 ExpandedPanelSize = new(380f, 256f);
+    private static readonly Vector2 ProxyExpandedPanelSize = new(430f, 344f);
     private static readonly Vector2 CollapsedPanelSize = new(192f, 44f);
     private const float PanelMargin = 16f;
     // Dock button's 37px natural height plus a visual gap. Both overlays use
@@ -33,18 +34,33 @@ internal sealed partial class LanChatPanel : PanelContainer
     private Button? _loanRequestButton;
     private VBoxContainer? _loanPendingBox;
     private RichTextLabel? _loanNoticesLabel;
+    private VBoxContainer? _proxyPage;
+    private OptionButton? _proxyPeerPicker;
+    private Button? _proxyTakeoverButton;
+    private Label? _proxyStatusLabel;
+    private OptionButton? _proxyTargetPicker;
+    private VBoxContainer? _proxyDynamicBox;
+    private RichTextLabel? _proxyNoticesLabel;
     private Label? _titleLabel;
     private Button? _chatTab;
     private Button? _combatLogTab;
     private Button? _loanTab;
+    private Button? _proxyTab;
     private int _lastCombatLogVersion = -1;
     private int _lastLoanVersion = -1;
     private int _lastLoanProfileVersion = -1;
     private int _lastLoanIncomingCount = -1;
     private bool _lastLoanInCombat;
     private bool _lastLoanFeatureEnabled;
+    private bool _lastProxyFeatureEnabled;
+    private string _lastProxySignature = string.Empty;
     private readonly List<ulong> _loanTargetIds = new();
     private readonly List<LanLoanPeerInfo> _renderedLoanPeers = new();
+    private readonly List<ulong> _proxyPeerIds = new();
+    private readonly List<LanProxyPeerInfo> _renderedProxyPeers = new();
+    private readonly List<LanProxyTargetInfo> _proxyTargets = new();
+    private readonly HashSet<int> _proxySelectedChoiceIndices = new();
+    private uint _proxyChoiceTrackingId;
     private IReadOnlyList<string>? _renderedLog;
     private IReadOnlyList<LanChatEntry>? _renderedChat;
     private Dictionary<ulong, string> _renderedNames = new();
@@ -72,13 +88,18 @@ internal sealed partial class LanChatPanel : PanelContainer
     {
         bool showTabs = _combatLogEnabled && !_collapsed;
         bool showLoan = showTabs && LanLoanSync.IsFeatureEnabled;
+        bool showProxy = showTabs && LanProxySync.IsHostFeatureEnabled;
         if (_chatTab != null)
             _chatTab.Visible = showTabs;
         if (_combatLogTab != null)
             _combatLogTab.Visible = showTabs;
         if (_loanTab != null)
             _loanTab.Visible = showLoan;
+        if (_proxyTab != null)
+            _proxyTab.Visible = showProxy;
         if (!showLoan && _loanPage?.Visible == true)
+            SelectTab(0);
+        if (!showProxy && _proxyPage?.Visible == true)
             SelectTab(0);
     }
     private NMegaLineEdit? _input;
@@ -91,6 +112,10 @@ internal sealed partial class LanChatPanel : PanelContainer
     private int _lastProfileVersion = -1;
     private bool _isDragging;
     private Vector2 _dragPointerOffset;
+    private const int MaxInputHistory = 50;
+    private readonly List<string> _inputHistory = new();
+    private int _historyIndex = -1;
+    private string _historyDraft = string.Empty;
 
     public override void _Ready()
     {
@@ -150,9 +175,11 @@ internal sealed partial class LanChatPanel : PanelContainer
             return;
 
         bool loanEnabled = LanLoanSync.IsFeatureEnabled;
-        if (loanEnabled != _lastLoanFeatureEnabled)
+        bool proxyEnabled = LanProxySync.IsHostFeatureEnabled;
+        if (loanEnabled != _lastLoanFeatureEnabled || proxyEnabled != _lastProxyFeatureEnabled)
         {
             _lastLoanFeatureEnabled = loanEnabled;
+            _lastProxyFeatureEnabled = proxyEnabled;
             UpdateTabVisibility();
         }
 
@@ -162,7 +189,12 @@ internal sealed partial class LanChatPanel : PanelContainer
             return;
         }
 
-        if (_loanPage?.IsVisibleInTree() == true)
+        if (_proxyPage?.IsVisibleInTree() == true)
+        {
+            RefreshProxyPage();
+            UpdateUnreadTitle();
+        }
+        else if (_loanPage?.IsVisibleInTree() == true)
         {
             RefreshLoanPage();
             UpdateUnreadTitle();
@@ -272,9 +304,18 @@ internal sealed partial class LanChatPanel : PanelContainer
             FocusMode = FocusModeEnum.None,
             Visible = false
         };
+        _proxyTab = new Button
+        {
+            Text = "代操",
+            ToggleMode = true,
+            ButtonGroup = tabs,
+            FocusMode = FocusModeEnum.None,
+            Visible = false
+        };
         _chatTab.Pressed += () => SelectTab(0);
         _combatLogTab.Pressed += () => SelectTab(1);
         _loanTab.Pressed += () => SelectTab(2);
+        _proxyTab.Pressed += () => SelectTab(3);
 
         _transcript = new RichTextLabel
         {
@@ -332,7 +373,7 @@ internal sealed partial class LanChatPanel : PanelContainer
             Name = LanConnectConstants.ChatInputName,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             MaxLength = LanConnectConstants.MaxChatMessageLength,
-            PlaceholderText = "输入消息后按回车发送（Esc 失焦）"
+            PlaceholderText = "输入消息后按回车发送（↑↓ 历史 · Esc 失焦）"
         };
 
         Button sendButton = new()
@@ -359,15 +400,18 @@ internal sealed partial class LanChatPanel : PanelContainer
         titleBar.AddChild(_chatTab);
         titleBar.AddChild(_combatLogTab);
         titleBar.AddChild(_loanTab);
+        titleBar.AddChild(_proxyTab);
         titleBar.AddChild(_toggleButton);
         inputRow.AddChild(_input);
         inputRow.AddChild(sendButton);
         _chatPage.AddChild(_transcript);
         _chatPage.AddChild(inputRow);
         _loanPage = BuildLoanPage();
+        _proxyPage = BuildProxyPage();
         _content.AddChild(_chatPage);
         _content.AddChild(_combatLog);
         _content.AddChild(_loanPage);
+        _content.AddChild(_proxyPage);
         root.AddChild(titleBar);
         root.AddChild(_content);
         EasyTierOverlayFont.Apply(root);
@@ -379,11 +423,66 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     private void OnInputGuiInput(InputEvent inputEvent)
     {
-        if (inputEvent is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape } && _input != null)
+        if (inputEvent is not InputEventKey { Pressed: true } keyEvent || _input == null)
+            return;
+
+        if (keyEvent.Keycode == Key.Escape && !keyEvent.Echo)
         {
             _input.ReleaseFocus();
             _input.AcceptEvent();
+            return;
         }
+
+        if (keyEvent.Keycode == Key.Up)
+        {
+            if (_inputHistory.Count == 0)
+                return;
+            if (_historyIndex == -1)
+            {
+                _historyDraft = _input.Text;
+                _historyIndex = _inputHistory.Count - 1;
+            }
+            else if (_historyIndex > 0)
+            {
+                _historyIndex--;
+            }
+            _input.Text = _inputHistory[_historyIndex];
+            _input.CaretColumn = _input.Text.Length;
+            _input.AcceptEvent();
+            return;
+        }
+
+        if (keyEvent.Keycode == Key.Down)
+        {
+            if (_historyIndex == -1)
+                return;
+            if (_historyIndex < _inputHistory.Count - 1)
+            {
+                _historyIndex++;
+                _input.Text = _inputHistory[_historyIndex];
+            }
+            else
+            {
+                _historyIndex = -1;
+                _input.Text = _historyDraft;
+            }
+            _input.CaretColumn = _input.Text.Length;
+            _input.AcceptEvent();
+        }
+    }
+
+    private void RecordInputHistory(string message)
+    {
+        if (string.IsNullOrEmpty(message))
+            return;
+        if (_inputHistory.Count == 0 || !string.Equals(_inputHistory[^1], message, StringComparison.Ordinal))
+        {
+            _inputHistory.Add(message);
+            if (_inputHistory.Count > MaxInputHistory)
+                _inputHistory.RemoveAt(0);
+        }
+        _historyIndex = -1;
+        _historyDraft = string.Empty;
     }
 
     private void SubmitMessage()
@@ -393,7 +492,8 @@ internal sealed partial class LanChatPanel : PanelContainer
             return;
         }
 
-        if (!LanChatSync.TrySendLocalMessage(_input.Text, out string error))
+        string sentText = _input.Text;
+        if (!LanChatSync.TrySendLocalMessage(sentText, out string error))
         {
             if (!string.IsNullOrWhiteSpace(error))
             {
@@ -403,6 +503,7 @@ internal sealed partial class LanChatPanel : PanelContainer
             return;
         }
 
+        RecordInputHistory(sentText);
         _input.Text = string.Empty;
         _input.ReleaseFocus();
         RefreshTranscript();
@@ -453,7 +554,7 @@ internal sealed partial class LanChatPanel : PanelContainer
             _toggleButton.Text = collapsed ? "展开" : "收起";
 
         UpdateTabVisibility();
-        CustomMinimumSize = collapsed ? CollapsedPanelSize : ExpandedPanelSize;
+        CustomMinimumSize = collapsed ? CollapsedPanelSize : (_proxyPage?.Visible == true ? ProxyExpandedPanelSize : ExpandedPanelSize);
         Size = CustomMinimumSize;
         ApplyLayout();
         UpdateTranscriptActivity();
@@ -544,7 +645,7 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     private void SelectTab(int tabIndex)
     {
-        if (_chatPage == null || _combatLog == null || _loanPage == null)
+        if (_chatPage == null || _combatLog == null || _loanPage == null || _proxyPage == null)
             return;
 
         if (tabIndex != 0)
@@ -555,10 +656,528 @@ internal sealed partial class LanChatPanel : PanelContainer
         _chatPage.Visible = tabIndex == 0;
         _combatLog.Visible = tabIndex == 1;
         _loanPage.Visible = tabIndex == 2;
+        _proxyPage.Visible = tabIndex == 3;
         if (_chatTab != null && tabIndex == 0) _chatTab.ButtonPressed = true;
         if (_combatLogTab != null && tabIndex == 1) _combatLogTab.ButtonPressed = true;
         if (_loanTab != null && tabIndex == 2) _loanTab.ButtonPressed = true;
+        if (_proxyTab != null && tabIndex == 3) _proxyTab.ButtonPressed = true;
+        if (!_collapsed)
+        {
+            CustomMinimumSize = tabIndex == 3 ? ProxyExpandedPanelSize : ExpandedPanelSize;
+            Size = CustomMinimumSize;
+            ApplyLayout();
+        }
         RefreshVisibleTranscript();
+    }
+
+    private VBoxContainer BuildProxyPage()
+    {
+        VBoxContainer page = new()
+        {
+            Name = "LanProxyPage",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            Visible = false
+        };
+        page.AddThemeConstantOverride("separation", 4);
+
+        HBoxContainer peerRow = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        peerRow.AddThemeConstantOverride("separation", 6);
+        _proxyPeerPicker = new OptionButton
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            FocusMode = FocusModeEnum.None
+        };
+        _proxyPeerPicker.ItemSelected += _ => RefreshProxyPage(force: true);
+        _proxyTakeoverButton = new Button
+        {
+            Text = "开始代管",
+            FocusMode = FocusModeEnum.None,
+            CustomMinimumSize = new Vector2(82f, 0f)
+        };
+        _proxyTakeoverButton.Pressed += OnToggleProxyTakeover;
+        peerRow.AddChild(_proxyPeerPicker);
+        peerRow.AddChild(_proxyTakeoverButton);
+        page.AddChild(peerRow);
+
+        _proxyStatusLabel = new Label
+        {
+            Text = "请选择要代操的队友。",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        _proxyStatusLabel.AddThemeFontSizeOverride("font_size", 12);
+        page.AddChild(_proxyStatusLabel);
+
+        _proxyTargetPicker = new OptionButton
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            FocusMode = FocusModeEnum.None,
+            Visible = false
+        };
+        page.AddChild(_proxyTargetPicker);
+
+        ScrollContainer dynamicScroll = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0f, 88f)
+        };
+        _proxyDynamicBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _proxyDynamicBox.AddThemeConstantOverride("separation", 4);
+        dynamicScroll.AddChild(_proxyDynamicBox);
+        page.AddChild(dynamicScroll);
+
+        _proxyNoticesLabel = new RichTextLabel
+        {
+            Text = "暂无代操记录。",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            FitContent = false,
+            ScrollFollowing = true,
+            SelectionEnabled = true,
+            FocusMode = FocusModeEnum.None,
+            BbcodeEnabled = false,
+            CustomMinimumSize = new Vector2(0f, 38f)
+        };
+        page.AddChild(_proxyNoticesLabel);
+        return page;
+    }
+
+    private ulong SelectedProxyPeerId()
+    {
+        if (_proxyPeerPicker == null) return 0;
+        int idx = _proxyPeerPicker.Selected;
+        return idx >= 0 && idx < _proxyPeerIds.Count ? _proxyPeerIds[idx] : 0;
+    }
+
+    private MegaCrit.Sts2.Core.Entities.Creatures.Creature? SelectedProxyTarget()
+    {
+        if (_proxyTargetPicker == null || !_proxyTargetPicker.Visible) return null;
+        int idx = _proxyTargetPicker.Selected;
+        return idx >= 0 && idx < _proxyTargets.Count ? _proxyTargets[idx].Creature : null;
+    }
+
+    private void OnToggleProxyTakeover()
+    {
+        ulong targetId = SelectedProxyPeerId();
+        if (targetId == 0) return;
+        bool next = !LanProxySync.IsPlayerTakenOver(targetId);
+        if (!LanProxySync.TrySetTakeover(targetId, next, out string err) && !string.IsNullOrWhiteSpace(err))
+            LanConnectPopupUtil.ShowInfo(err);
+        RefreshProxyPage(force: true);
+    }
+
+    private void RefreshProxyPage(bool force = false)
+    {
+        if (_proxyPage == null || _proxyPeerPicker == null || _proxyTakeoverButton == null ||
+            _proxyStatusLabel == null || _proxyTargetPicker == null || _proxyDynamicBox == null ||
+            _proxyNoticesLabel == null)
+            return;
+
+        IReadOnlyList<LanProxyPeerInfo> peers = LanProxySync.GetTeammates();
+        bool peerPopupOpen = _proxyPeerPicker.GetPopup()?.Visible == true;
+        if (!peerPopupOpen && !ProxyPeersEqual(_renderedProxyPeers, peers))
+        {
+            ulong prevId = SelectedProxyPeerId();
+            _proxyPeerPicker.Clear();
+            _proxyPeerIds.Clear();
+            _renderedProxyPeers.Clear();
+            int restoreIdx = 0;
+            for (int i = 0; i < peers.Count; i++)
+            {
+                var p = peers[i];
+                _proxyPeerIds.Add(p.NetId);
+                _renderedProxyPeers.Add(p);
+                string tag = p.IsTakenOver ? " [代管]" : p.HasPendingChoice ? " [待选]" : "";
+                _proxyPeerPicker.AddItem($"{p.DisplayName}{tag}");
+                if (p.NetId == prevId) restoreIdx = i;
+            }
+            if (_proxyPeerIds.Count > 0)
+                _proxyPeerPicker.Select(restoreIdx);
+        }
+
+        ulong targetId = SelectedProxyPeerId();
+        LanProxyPeerInfo? selectedPeer = peers.FirstOrDefault(p => p.NetId == targetId);
+        if (targetId == 0 || selectedPeer is not { } peer)
+        {
+            _proxyTakeoverButton.Disabled = true;
+            _proxyTargetPicker.Visible = false;
+            _proxyStatusLabel.Text = "当前没有可代操的队友。";
+            if (_lastProxySignature != "empty")
+            {
+                _lastProxySignature = "empty";
+                foreach (Node child in _proxyDynamicBox.GetChildren()) child.QueueFree();
+            }
+            return;
+        }
+
+        _proxyTakeoverButton.Disabled = false;
+        _proxyTakeoverButton.Text = peer.IsTakenOver ? "结束代管" : "开始代管";
+
+        bool inCombatTurn = LanProxySync.IsInCombatPlayerTurn(targetId, out _);
+        string turnState = !inCombatTurn ? "非战斗" : !peer.IsAlive ? "阵亡" : peer.HasEndedTurn ? "已结束回合" : "操作中";
+        string status = $"{peer.DisplayName} · HP {peer.Hp}/{peer.MaxHp}" +
+            (inCombatTurn ? $" · 格挡 {peer.Block} · 能量 {peer.Energy}/{peer.MaxEnergy}" : "") +
+            $" · {turnState}";
+        if (_proxyStatusLabel.Text != status)
+            _proxyStatusLabel.Text = status;
+
+        IReadOnlyList<LanProxyTargetInfo> targets = inCombatTurn
+            ? LanProxySync.GetCombatTargets(targetId)
+            : Array.Empty<LanProxyTargetInfo>();
+        bool targetPopupOpen = _proxyTargetPicker.GetPopup()?.Visible == true;
+        if (inCombatTurn && targets.Count > 0)
+        {
+            _proxyTargetPicker.Visible = true;
+            if (!targetPopupOpen && !ProxyTargetsEqual(_proxyTargets, targets))
+            {
+                var prevCreature = SelectedProxyTarget();
+                _proxyTargetPicker.Clear();
+                _proxyTargets.Clear();
+                int restoreTarget = 0;
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    _proxyTargets.Add(targets[i]);
+                    _proxyTargetPicker.AddItem(targets[i].Label);
+                    if (ReferenceEquals(targets[i].Creature, prevCreature)) restoreTarget = i;
+                }
+                _proxyTargetPicker.Select(restoreTarget);
+            }
+        }
+        else
+        {
+            _proxyTargetPicker.Visible = false;
+            _proxyTargets.Clear();
+        }
+
+        var cards = inCombatTurn ? LanProxySync.GetHandCards(targetId) : Array.Empty<LanProxyCardInfo>();
+        var potions = LanProxySync.GetPotions(targetId);
+        var pendingChoice = LanProxySync.GetPendingChoice(targetId);
+        if (pendingChoice == null || pendingChoice.ChoiceId != _proxyChoiceTrackingId)
+        {
+            _proxyChoiceTrackingId = pendingChoice?.ChoiceId ?? 0;
+            _proxySelectedChoiceIndices.Clear();
+        }
+        bool canFollowMap = LanProxySync.CanFollowHostMapVote(targetId, out string mapLabel);
+        bool canNextAct = LanProxySync.CanVoteNextAct(targetId);
+        var relicOpts = LanProxySync.GetTreasureRelicOptions(targetId);
+        var restOpts = LanProxySync.GetRestSiteOptions(targetId);
+        var eventOpts = LanProxySync.GetEventOptions(targetId, out bool isSharedEvent);
+
+        var notices = LanProxySync.SnapshotNotices();
+        string noticesText = notices.Count == 0 ? "暂无代操记录。" : string.Join('\n', notices);
+        if (_proxyNoticesLabel.Text != noticesText)
+            _proxyNoticesLabel.Text = noticesText;
+
+        string sig = $"{targetId}|{LanProxySync.Version}|{inCombatTurn}|{peer.HasEndedTurn}|{peer.IsAlive}|{canFollowMap}|{mapLabel}|{canNextAct}|" +
+            $"C:{string.Join(',', cards.Select(c => $"{c.HandIndex}:{c.Title}:{c.CostText}:{c.Playable}"))}|" +
+            $"P:{string.Join(',', potions.Select(p => $"{p.SlotIndex}:{p.Title}:{p.UsableNow}"))}|" +
+            $"CH:{pendingChoice?.ChoiceId}:{pendingChoice?.Candidates.Count}:{string.Join(',', _proxySelectedChoiceIndices.Order())}|" +
+            $"R:{string.Join(',', relicOpts.Select(r => r.Title))}|" +
+            $"RS:{string.Join(',', restOpts.Select(r => $"{r.Title}:{r.Enabled}"))}|" +
+            $"EV:{isSharedEvent}:{string.Join(',', eventOpts.Select(e => $"{e.Title}:{e.Enabled}"))}";
+        if (!force && sig == _lastProxySignature)
+            return;
+        _lastProxySignature = sig;
+
+        foreach (Node child in _proxyDynamicBox.GetChildren())
+            child.QueueFree();
+
+        // 1. Quick unblock actions row (End Turn / Undo End Turn / Map Vote).
+        HFlowContainer quickBar = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        quickBar.AddThemeConstantOverride("h_separation", 4);
+        quickBar.AddThemeConstantOverride("v_separation", 4);
+        if (inCombatTurn && peer.IsAlive)
+        {
+            Button endTurnBtn = new()
+            {
+                Text = peer.HasEndedTurn ? "取消结束回合" : "代结束回合",
+                FocusMode = FocusModeEnum.None
+            };
+            bool undo = peer.HasEndedTurn;
+            endTurnBtn.Pressed += () =>
+            {
+                bool ok = undo
+                    ? LanProxySync.TryProxyUndoEndTurn(targetId, out string err)
+                    : LanProxySync.TryProxyEndTurn(targetId, out err);
+                if (!ok && !string.IsNullOrWhiteSpace(err)) LanConnectPopupUtil.ShowInfo(err);
+                RefreshProxyPage(force: true);
+            };
+            quickBar.AddChild(endTurnBtn);
+        }
+        if (canFollowMap)
+        {
+            Button mapBtn = new() { Text = mapLabel, FocusMode = FocusModeEnum.None };
+            mapBtn.Pressed += () =>
+            {
+                if (!LanProxySync.TryProxyMapVoteFollowHost(targetId, out string err) && !string.IsNullOrWhiteSpace(err))
+                    LanConnectPopupUtil.ShowInfo(err);
+                RefreshProxyPage(force: true);
+            };
+            quickBar.AddChild(mapBtn);
+        }
+        if (canNextAct)
+        {
+            Button nextActBtn = new() { Text = "代投进下一幕", FocusMode = FocusModeEnum.None };
+            nextActBtn.Pressed += () =>
+            {
+                if (!LanProxySync.TryProxyNextActVote(targetId, out string err) && !string.IsNullOrWhiteSpace(err))
+                    LanConnectPopupUtil.ShowInfo(err);
+                RefreshProxyPage(force: true);
+            };
+            quickBar.AddChild(nextActBtn);
+        }
+        if (quickBar.GetChildCount() > 0)
+            _proxyDynamicBox.AddChild(quickBar);
+
+        // 2. Pending PlayerChoice section (Phase 2).
+        if (pendingChoice != null)
+        {
+            Label choiceHeader = new()
+            {
+                Text = $"[挂起选牌] {pendingChoice.Prompt} (选 {pendingChoice.MinSelect}~{pendingChoice.MaxSelect} 张)",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart
+            };
+            choiceHeader.AddThemeFontSizeOverride("font_size", 12);
+            choiceHeader.AddThemeColorOverride("font_color", new Color("#f3cf68"));
+            _proxyDynamicBox.AddChild(choiceHeader);
+
+            HFlowContainer choiceRow = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            choiceRow.AddThemeConstantOverride("h_separation", 4);
+            choiceRow.AddThemeConstantOverride("v_separation", 4);
+            bool singleClick = pendingChoice.MinSelect == 1 && pendingChoice.MaxSelect == 1;
+            for (int i = 0; i < pendingChoice.Candidates.Count; i++)
+            {
+                int cardIdx = i;
+                var cand = pendingChoice.Candidates[i];
+                Button btn = new()
+                {
+                    Text = cand.Title ?? cand.Id.Entry,
+                    ToggleMode = !singleClick,
+                    ButtonPressed = !singleClick && _proxySelectedChoiceIndices.Contains(cardIdx),
+                    FocusMode = FocusModeEnum.None
+                };
+                btn.Pressed += () =>
+                {
+                    if (singleClick)
+                    {
+                        if (!LanProxySync.TryProxyResolveChoice(targetId, [cardIdx], out string err) && !string.IsNullOrWhiteSpace(err))
+                            LanConnectPopupUtil.ShowInfo(err);
+                    }
+                    else
+                    {
+                        if (btn.ButtonPressed) _proxySelectedChoiceIndices.Add(cardIdx);
+                        else _proxySelectedChoiceIndices.Remove(cardIdx);
+                    }
+                    RefreshProxyPage(force: true);
+                };
+                choiceRow.AddChild(btn);
+            }
+            _proxyDynamicBox.AddChild(choiceRow);
+
+            if (!singleClick || pendingChoice.CanSkip)
+            {
+                HBoxContainer confirmRow = new();
+                confirmRow.AddThemeConstantOverride("separation", 6);
+                if (!singleClick)
+                {
+                    Button submit = new() { Text = $"确认选择 ({_proxySelectedChoiceIndices.Count})", FocusMode = FocusModeEnum.None };
+                    submit.Pressed += () =>
+                    {
+                        if (!LanProxySync.TryProxyResolveChoice(targetId, _proxySelectedChoiceIndices.Order().ToList(), out string err) && !string.IsNullOrWhiteSpace(err))
+                            LanConnectPopupUtil.ShowInfo(err);
+                        RefreshProxyPage(force: true);
+                    };
+                    confirmRow.AddChild(submit);
+                }
+                if (pendingChoice.CanSkip)
+                {
+                    Button skip = new() { Text = "跳过选牌", FocusMode = FocusModeEnum.None };
+                    skip.Pressed += () =>
+                    {
+                        if (!LanProxySync.TryProxyResolveChoice(targetId, Array.Empty<int>(), out string err) && !string.IsNullOrWhiteSpace(err))
+                            LanConnectPopupUtil.ShowInfo(err);
+                        RefreshProxyPage(force: true);
+                    };
+                    confirmRow.AddChild(skip);
+                }
+                _proxyDynamicBox.AddChild(confirmRow);
+            }
+        }
+
+        // 3. Treasure relic options.
+        if (relicOpts.Count > 0)
+        {
+            Label hdr = new() { Text = "宝箱遗物（代选）：" };
+            hdr.AddThemeFontSizeOverride("font_size", 12);
+            _proxyDynamicBox.AddChild(hdr);
+            HFlowContainer row = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            row.AddThemeConstantOverride("h_separation", 4);
+            row.AddThemeConstantOverride("v_separation", 4);
+            foreach (var opt in relicOpts)
+            {
+                int idx = opt.Index;
+                Button b = new() { Text = opt.Title, FocusMode = FocusModeEnum.None };
+                b.Pressed += () =>
+                {
+                    if (!LanProxySync.TryProxyPickRelic(targetId, idx, out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                    RefreshProxyPage(force: true);
+                };
+                row.AddChild(b);
+            }
+            Button skipRelic = new() { Text = "跳过遗物", FocusMode = FocusModeEnum.None };
+            skipRelic.Pressed += () =>
+            {
+                if (!LanProxySync.TryProxyPickRelic(targetId, null, out string err) && !string.IsNullOrWhiteSpace(err))
+                    LanConnectPopupUtil.ShowInfo(err);
+                RefreshProxyPage(force: true);
+            };
+            row.AddChild(skipRelic);
+            _proxyDynamicBox.AddChild(row);
+        }
+
+        // 4. Rest site options (Phase 2).
+        if (restOpts.Count > 0)
+        {
+            Label hdr = new() { Text = "营火选项（代选）：" };
+            hdr.AddThemeFontSizeOverride("font_size", 12);
+            _proxyDynamicBox.AddChild(hdr);
+            HFlowContainer row = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            row.AddThemeConstantOverride("h_separation", 4);
+            row.AddThemeConstantOverride("v_separation", 4);
+            foreach (var opt in restOpts)
+            {
+                int idx = opt.Index;
+                Button b = new() { Text = opt.Title, Disabled = !opt.Enabled, FocusMode = FocusModeEnum.None };
+                b.Pressed += () =>
+                {
+                    if (!LanProxySync.TryProxyRestSiteOption(targetId, idx, out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                    RefreshProxyPage(force: true);
+                };
+                row.AddChild(b);
+            }
+            Button skipRest = new() { Text = "跳过营火", FocusMode = FocusModeEnum.None };
+            skipRest.Pressed += () =>
+            {
+                if (!LanProxySync.TryProxyRestSiteOption(targetId, null, out string err) && !string.IsNullOrWhiteSpace(err))
+                    LanConnectPopupUtil.ShowInfo(err);
+                RefreshProxyPage(force: true);
+            };
+            row.AddChild(skipRest);
+            _proxyDynamicBox.AddChild(row);
+        }
+
+        // 5. Event options (Phase 2).
+        if (eventOpts.Count > 0)
+        {
+            Label hdr = new() { Text = isSharedEvent ? "共享事件投票（代投）：" : "事件选项（代选）：" };
+            hdr.AddThemeFontSizeOverride("font_size", 12);
+            _proxyDynamicBox.AddChild(hdr);
+            HFlowContainer row = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            row.AddThemeConstantOverride("h_separation", 4);
+            row.AddThemeConstantOverride("v_separation", 4);
+            foreach (var opt in eventOpts)
+            {
+                int idx = opt.Index;
+                Button b = new() { Text = opt.Title, Disabled = !opt.Enabled, FocusMode = FocusModeEnum.None };
+                b.Pressed += () =>
+                {
+                    if (!LanProxySync.TryProxyEventOption(targetId, idx, out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                    RefreshProxyPage(force: true);
+                };
+                row.AddChild(b);
+            }
+            _proxyDynamicBox.AddChild(row);
+        }
+
+        // 6. Combat hand cards.
+        if (cards.Count > 0)
+        {
+            Label hdr = new() { Text = $"手牌 ({cards.Count})：" };
+            hdr.AddThemeFontSizeOverride("font_size", 12);
+            _proxyDynamicBox.AddChild(hdr);
+            HFlowContainer cardFlow = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            cardFlow.AddThemeConstantOverride("h_separation", 4);
+            cardFlow.AddThemeConstantOverride("v_separation", 4);
+            foreach (var card in cards)
+            {
+                int handIndex = card.HandIndex;
+                Button btn = new()
+                {
+                    Text = $"[{card.CostText}] {card.Title}",
+                    Disabled = !card.Playable || peer.HasEndedTurn,
+                    FocusMode = FocusModeEnum.None
+                };
+                btn.Pressed += () =>
+                {
+                    if (!LanProxySync.TryProxyPlayCard(targetId, handIndex, SelectedProxyTarget(), out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                    RefreshProxyPage(force: true);
+                };
+                cardFlow.AddChild(btn);
+            }
+            _proxyDynamicBox.AddChild(cardFlow);
+        }
+
+        // 7. Potions.
+        if (potions.Count > 0)
+        {
+            Label hdr = new() { Text = $"药水 ({potions.Count})：" };
+            hdr.AddThemeFontSizeOverride("font_size", 12);
+            _proxyDynamicBox.AddChild(hdr);
+            HFlowContainer potFlow = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            potFlow.AddThemeConstantOverride("h_separation", 4);
+            potFlow.AddThemeConstantOverride("v_separation", 4);
+            foreach (var pot in potions)
+            {
+                int slotIdx = pot.SlotIndex;
+                Button useBtn = new()
+                {
+                    Text = $"用 {pot.Title}",
+                    Disabled = !pot.UsableNow,
+                    FocusMode = FocusModeEnum.None
+                };
+                useBtn.Pressed += () =>
+                {
+                    if (!LanProxySync.TryProxyUsePotion(targetId, slotIdx, SelectedProxyTarget(), out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                    RefreshProxyPage(force: true);
+                };
+                Button discardBtn = new() { Text = "弃", FocusMode = FocusModeEnum.None };
+                discardBtn.Pressed += () =>
+                {
+                    if (!LanProxySync.TryProxyDiscardPotion(targetId, slotIdx, out string err) && !string.IsNullOrWhiteSpace(err))
+                        LanConnectPopupUtil.ShowInfo(err);
+                    RefreshProxyPage(force: true);
+                };
+                potFlow.AddChild(useBtn);
+                potFlow.AddChild(discardBtn);
+            }
+            _proxyDynamicBox.AddChild(potFlow);
+        }
+
+        EasyTierOverlayFont.Apply(_proxyDynamicBox);
+    }
+
+    private static bool ProxyPeersEqual(List<LanProxyPeerInfo> rendered, IReadOnlyList<LanProxyPeerInfo> current)
+    {
+        if (rendered.Count != current.Count) return false;
+        for (int i = 0; i < rendered.Count; i++)
+            if (rendered[i].NetId != current[i].NetId || rendered[i].DisplayName != current[i].DisplayName ||
+                rendered[i].IsTakenOver != current[i].IsTakenOver || rendered[i].HasPendingChoice != current[i].HasPendingChoice)
+                return false;
+        return true;
+    }
+
+    private static bool ProxyTargetsEqual(List<LanProxyTargetInfo> rendered, IReadOnlyList<LanProxyTargetInfo> current)
+    {
+        if (rendered.Count != current.Count) return false;
+        for (int i = 0; i < rendered.Count; i++)
+            if (!ReferenceEquals(rendered[i].Creature, current[i].Creature) || rendered[i].Label != current[i].Label)
+                return false;
+        return true;
     }
 
     private VBoxContainer BuildLoanPage()

@@ -23,6 +23,8 @@ internal sealed class LanConnectConfigData
     public bool ExperimentalTeammateLoan { get; set; }
 
     public bool ExperimentalLoanTaxCurse { get; set; }
+
+    public bool ExperimentalHostProxy { get; set; }
 }
 
 internal static class LanConnectConfig
@@ -179,6 +181,20 @@ internal static class LanConnectConfig
             {
                 if (_data.ExperimentalLoanTaxCurse == value) return;
                 _data.ExperimentalLoanTaxCurse = value;
+                SaveUnsafe();
+            }
+        }
+    }
+
+    public static bool ExperimentalHostProxy
+    {
+        get { lock (Sync) return _data.ExperimentalHostProxy; }
+        set
+        {
+            lock (Sync)
+            {
+                if (_data.ExperimentalHostProxy == value) return;
+                _data.ExperimentalHostProxy = value;
                 SaveUnsafe();
             }
         }

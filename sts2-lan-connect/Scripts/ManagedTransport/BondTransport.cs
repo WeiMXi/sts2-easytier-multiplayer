@@ -194,7 +194,8 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     }
 
     internal void StartManagedDirect(uint target,IPEndPoint[] endpoints,byte[] key,byte[] salt,UdpClient socket,
-        int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null)
+        int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null,
+        NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0)
     {
         lock(_directGate)
         {
@@ -208,7 +209,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                         await Deliver(frame,participant,participant.Socket,0,ct);
                 int local=allowed();
                 return local is >0 and <=65535 && await Deliver(frame,null,_directGuestSocket!,local,ct);
-            },_directStop,socket,initialDelayMs,primaryCandidates,allowPrivateV4,upnpLease);
+            },_directStop,socket,initialDelayMs,primaryCandidates,allowPrivateV4,upnpLease,localNat,peerNat,peerPortStep);
         }
     }
     internal async Task StopManagedDirect(uint target)
@@ -221,6 +222,36 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     internal void NoteNatHint(uint target,string value)=>_natHints[target]=value;
     internal string? NatHint(uint target)=>_natHints.GetValueOrDefault(target);
     internal long DirectRtt(uint target)=>_direct.TryGetValue(target,out var lane)?lane.Rtt:-1;
+    internal (long Rx, long Tx, long RxBytes, long TxBytes) DirectTraffic(uint target) =>
+        _direct.TryGetValue(target, out var lane) ? (lane.Rx, lane.Tx, lane.RxBytes, lane.TxBytes) : default;
+    internal (long Rx, long Tx, long RxBytes, long TxBytes) TotalDirectTraffic()
+    {
+        long rx = 0, tx = 0, rxBytes = 0, txBytes = 0;
+        foreach (var lane in _direct.Values)
+        {
+            rx += lane.Rx;
+            tx += lane.Tx;
+            rxBytes += lane.RxBytes;
+            txBytes += lane.TxBytes;
+        }
+        return (rx, tx, rxBytes, txBytes);
+    }
+    internal (long Rx, long Tx, long RxBytes, long TxBytes) SteamTraffic(uint target) =>
+        steamBackup.TryGetValue(target, out var lane)
+            ? (lane.Pipe.Rx, lane.Pipe.Tx, lane.Pipe.RxBytes, lane.Pipe.TxBytes)
+            : default;
+    internal (long Rx, long Tx, long RxBytes, long TxBytes) TotalSteamTraffic()
+    {
+        long rx = 0, tx = 0, rxBytes = 0, txBytes = 0;
+        foreach (var lane in steamBackup.Values)
+        {
+            rx += lane.Pipe.Rx;
+            tx += lane.Pipe.Tx;
+            rxBytes += lane.Pipe.RxBytes;
+            txBytes += lane.Pipe.TxBytes;
+        }
+        return (rx, tx, rxBytes, txBytes);
+    }
     internal string? DirectFamily(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Ready
         ? lane.UsesIPv6 ? "P2P UDP/IPv6" : "P2P UDP" : null;
     internal bool IsDirectReady(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Ready;
@@ -498,33 +529,33 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private async Task<bool> Deliver(byte[] data, Guest? guest, UdpClient socket, int localPort, CancellationToken ct)
     {
-        bool fec = (guest?.Policy ?? localPolicy) is PacketPolicy.Extreme or PacketPolicy.Smart;
-        var (first,second,duplicate) = (guest?.Seen ?? hostSeen).Admit(data,fec,Environment.TickCount64);
+        bool fec = (guest?.Policy ?? localPolicy) != PacketPolicy.Single;
+        var toDeliver = new List<byte[]>(3);
+        bool duplicate = (guest?.Seen ?? hostSeen).AdmitAll(data, fec, Environment.TickCount64, toDeliver, out int recCount);
         if (duplicate) Interlocked.Increment(ref duplicates);
-        if (second != null)
+        if (recCount > 0)
         {
-            Interlocked.Increment(ref recovered);
-            if((guest?.Policy ?? localPolicy)==PacketPolicy.Smart)
+            Interlocked.Add(ref recovered, recCount);
+            if ((guest?.Policy ?? localPolicy) == PacketPolicy.Smart)
                 (guest?.Pacing ?? localPacing).Repaired();
-            if (first == null || PacketRepair.Number(second) < PacketRepair.Number(first))
-                (first,second) = (second,first);
         }
-        if (first == null) return false;
+        if (toDeliver.Count == 0) return false;
         var history = (guest?.Choice ?? _guestChoice).History;
         async ValueTask<bool> Forward(byte[] frame)
         {
             try
             {
-                if (guest != null) await socket.SendAsync(frame.AsMemory(Header),ct);
-                else await socket.SendAsync(frame.AsMemory(Header),new IPEndPoint(IPAddress.Loopback,localPort),ct);
+                if (guest != null) await socket.SendAsync(frame.AsMemory(Header), ct);
+                else await socket.SendAsync(frame.AsMemory(Header), new IPEndPoint(IPAddress.Loopback, localPort), ct);
             }
             catch (ObjectDisposedException) { return false; }
             catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused) { return false; }
             history.Received(frame.Length - Header);
             return true;
         }
-        bool delivered = await Forward(first);
-        if (second != null) delivered |= await Forward(second);
+        bool delivered = false;
+        foreach (var frame in toDeliver)
+            delivered |= await Forward(frame);
         return delivered;
     }
 
@@ -675,6 +706,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                     {
                         guest.Seen.Expire(now);
                         Volatile.Read(ref guest.Pacing.Encoder)?.Expire(now);
+                        Volatile.Read(ref guest.Pacing.BlockEncoder)?.Expire(now);
                     }
                     RefreshChoice(pair.Key,guest);
                 }
@@ -692,6 +724,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
                 {
                     hostSeen.Expire(Environment.TickCount64);
                     Volatile.Read(ref localPacing.Encoder)?.Expire(Environment.TickCount64);
+                    Volatile.Read(ref localPacing.BlockEncoder)?.Expire(Environment.TickCount64);
                 }
                 RefreshChoice(HostIp,null);
             }
@@ -776,7 +809,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             bool busy = Busy(used,dest);
             pacing.Budget.Update(policy,quality,now,busy);
             if (!busy)
-                SendAvailability(dest, from, to, frame, g, used, backup, reserve, tier, number, now, policy == PacketPolicy.Smart ? pacing : null, quality);
+                SendAvailability(dest, from, to, frame, g, used, backup, reserve, tier, number, now, pacing, quality);
             return;
         }
         int copies = pacing.Copies(policy,quality,now,Busy(used,dest));
@@ -817,7 +850,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
     }
 
     private void SendAvailability(uint dest, ushort from, ushort to, byte[] frame, Guest? guest,
-        int used, int backup, int reserve, int tier, ulong number, long now, PacketPacing? smart, PathQuality quality)
+        int used, int backup, int reserve, int tier, ulong number, long now, PacketPacing pacing, PathQuality quality)
     {
         Span<int> lanes = stackalloc int[3];
         lanes[0] = used;
@@ -841,19 +874,25 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         int peak;
         do { peak = PeakAvailabilityLanes; }
         while (admitted > peak && Interlocked.CompareExchange(ref peakAvailabilityLanes,admitted,peak) != peak);
+        pacing.RecordOutgoingFrame(frame, now);
         for (int i=0; i<count; i++)
         {
             int copies = tier >= 6 ? AdaptiveAvailability.TargetCopies(tier,number,i)
                 : AdaptiveAvailability.LightCopies(number,i);
+            bool directLane = lanes[i] == paths.Length;
             var repeat = new Repeat(now,dest,from,to,frame,guest,lanes[i]);
             if (copies >= 2)
             {
-                var extra = i == 0 && smart != null
-                    ? repeat with { Frame = smart.SmartRepeat(frame, quality, now, used == paths.Length) }
-                    : repeat;
+                // Substitute scheduled repeat slots across lanes with independent GF(256)
+                // block parities (p=0, then p=1) without changing tier/rate budgets or delaying originals.
+                var extra = repeat with { Frame = pacing.BlockRepeat(frame, number, now, directLane) };
                 if (!early.Writer.TryWrite(extra)) Interlocked.Increment(ref suppressed);
             }
-            if (copies >= 3 && !late.Writer.TryWrite(repeat)) Interlocked.Increment(ref suppressed);
+            if (copies >= 3)
+            {
+                var lateCopy = repeat with { Frame = pacing.BlockRepeat(frame, number, now, directLane) };
+                if (!late.Writer.TryWrite(lateCopy)) Interlocked.Increment(ref suppressed);
+            }
         }
     }
 

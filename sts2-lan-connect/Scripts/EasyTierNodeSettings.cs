@@ -166,6 +166,14 @@ internal static partial class EasyTierNodeSettings
             if (!enabledLoan) loanTaxCurse.ButtonPressed = false;
         };
         advanced.AddChild(loanTaxCurse);
+        var hostProxy = new CheckBox
+        {
+            Name = "ExperimentalHostProxy",
+            Text = "实验性：允许房主代操队友（代结束回合 / 代出牌 / 代选路，默认关闭）",
+            ButtonPressed = LanConnectConfig.ExperimentalHostProxy,
+            TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，房主可在局内聊天面板的「代操」页签为暂时离开或忘记结束回合的队友代点结束回合、出牌、用药水、跟投选路、选宝箱遗物、代完成挂起选牌以及营火/事件选项；队友端会收到提示并可随时一键收回控制权。"
+        };
+        advanced.AddChild(hostProxy);
         var packets = new OptionButton { Name = "PacketPolicy",
             TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。智能模式按探测丢包与抖动调整，拥塞时优先单发。极端弱网为相邻两包增加一份校验，可恢复其中一包。额外流量受限。" };
         packets.AddItem("节省流量 · 单路 1.2 倍", (int)PacketPolicy.Economy120);
@@ -637,6 +645,7 @@ internal static partial class EasyTierNodeSettings
                 LanConnectConfig.ExperimentalSpectator = spectator.ButtonPressed;
                 LanConnectConfig.ExperimentalTeammateLoan = teammateLoan.ButtonPressed;
                 LanConnectConfig.ExperimentalLoanTaxCurse = teammateLoan.ButtonPressed && loanTaxCurse.ButtonPressed;
+                LanConnectConfig.ExperimentalHostProxy = hostProxy.ButtonPressed;
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

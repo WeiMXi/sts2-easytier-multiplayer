@@ -1,9 +1,9 @@
 namespace ManagedProof;
 
-// One window per path and direction. 32 slots cover warmup burst and steady probe schedules.
+// One window per path and direction. 64 slots cover warmup, birthday waves and steady probe schedules.
 internal sealed class ProbeWindow<T>(long lifetimeMs, Func<T, T, bool> matches)
 {
-    private readonly (T Value, long SentAt, bool Pending, bool CountTimeout)[] slots = new (T, long, bool, bool)[32];
+    private readonly (T Value, long SentAt, bool Pending, bool CountTimeout)[] slots = new (T, long, bool, bool)[64];
     private int cursor, outcomes, samples;
     private uint expired;
     private long lastTiming = -10_000, previous;

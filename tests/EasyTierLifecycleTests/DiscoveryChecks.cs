@@ -115,5 +115,68 @@ internal static class DiscoveryChecks
               ManagedUpnp.ParseExternalIp("<r><NewExternalIPAddress>100.64.1.2</NewExternalIPAddress></r>") is null &&
               ManagedUpnp.ParseExternalIp("<r><NewExternalIPAddress>192.168.1.1</NewExternalIPAddress></r>") is null,
             "UPnP external IP accepts only public IPv4 and rejects CGNAT/private addresses");
+
+        // P0: Authenticated peer endpoint learning + multi-exit CGNAT roaming (NAT1/2/UPnP <-> NAT4).
+        {
+            byte[] pairKey = Enumerable.Range(10, 32).Select(i => (byte)i).ToArray();
+            byte[] pairEpoch = Enumerable.Range(50, 32).Select(i => (byte)i).ToArray();
+            var hostEp = new IPEndPoint(IPAddress.Parse("1.1.1.1"), 41000);
+            var guestStunEp = new IPEndPoint(IPAddress.Parse("8.8.8.8"), 42000);
+            var guestRealCgnatEp = new IPEndPoint(IPAddress.Parse("9.9.9.9"), 51234);
+            using var hPath = new ManagedDirectPath([guestStunEp], pairKey, pairEpoch, host: true);
+            using var gPath = new ManagedDirectPath([hostEp], pairKey, pairEpoch, host: false);
+
+            // Guest (NAT4 / multi-exit CGNAT) probes Host from a different public IP and port.
+            var gProbe = gPath.Probe(1000)!;
+            var (hEcho, _) = hPath.Receive(gProbe, guestRealCgnatEp, 1010);
+            check(hEcho is not null && hPath.ObservedPeers().Length == 1 && hPath.ObservedPeers()[0].Equals(guestRealCgnatEp),
+                "ManagedDirectPath learns authenticated peer endpoint across multi-exit CGNAT IP/port change");
+
+            // Host immediately probes back the observed endpoint, completing bidirectional handshake in 1 RTT.
+            var hReverseProbe = hPath.ProbeImmediate(1010);
+            gPath.Receive(hEcho!, hostEp, 1020);
+            var (gEcho, _) = gPath.Receive(hReverseProbe, hostEp, 1020);
+            hPath.Receive(gEcho!, guestRealCgnatEp, 1030);
+            check(gPath.Ready(1020) && hPath.Ready(1030) &&
+                  hPath.Selected(1030)!.Equals(guestRealCgnatEp),
+                "NAT1/2/UPnP <-> multi-exit NAT4 completes bidirectional handshake via observed endpoint");
+
+            // Unauthenticated forged packet from arbitrary public IP is still rejected and never learned.
+            byte[] forged = new byte[41];
+            forged[0] = (byte)ManagedDirectPath.Kind.Probe;
+            var (forgedReply, _) = hPath.Receive(forged, new IPEndPoint(IPAddress.Parse("4.2.2.1"), 55555), 1035);
+            check(forgedReply is null && hPath.ObservedPeers().Length == 1,
+                "unauthenticated packet from unknown IP is rejected and not learned");
+        }
+
+        // P1: Comb + Birthday Paradox target generation and NAT-aware punch strategy matrix.
+        {
+            var bases = new[]
+            {
+                new IPEndPoint(IPAddress.Parse("1.1.1.1"), 40000),
+                new IPEndPoint(IPAddress.Parse("1.1.1.2"), 40000),
+            };
+            var spray = ManagedStun.BuildSprayTargets(bases, portStep: 2, maxTargets: 160, seed: 12345);
+            check(spray.Length == 160 &&
+                  spray.Distinct().Count() == 160 &&
+                  spray.Any(e => e.Address.Equals(IPAddress.Parse("1.1.1.1"))) &&
+                  spray.Any(e => e.Address.Equals(IPAddress.Parse("1.1.1.2"))) &&
+                  spray.All(e => e.Port is >= 1024 and <= 65535),
+                "BuildSprayTargets generates unique comb+birthday targets across multi-exit IPs");
+
+            var coneCone = ManagedDirectLane.PlanPunch(NatMappingKind.Cone, NatMappingKind.Cone, hasPublicV4: true);
+            var symCone = ManagedDirectLane.PlanPunch(NatMappingKind.SymmetricRandom, NatMappingKind.Cone, hasPublicV4: true);
+            var coneSym = ManagedDirectLane.PlanPunch(NatMappingKind.Cone, NatMappingKind.SymmetricRandom, hasPublicV4: true);
+            var linLin = ManagedDirectLane.PlanPunch(NatMappingKind.SymmetricLinear, NatMappingKind.SymmetricLinear, hasPublicV4: true);
+            var symSym = ManagedDirectLane.PlanPunch(NatMappingKind.SymmetricRandom, NatMappingKind.MultiExit, hasPublicV4: true);
+            var v6Only = ManagedDirectLane.PlanPunch(NatMappingKind.SymmetricRandom, NatMappingKind.SymmetricRandom, hasPublicV4: false);
+            check(coneCone == new ManagedDirectLane.PunchPlan(0, 0) &&
+                  symCone == new ManagedDirectLane.PunchPlan(48, 0) &&
+                  coneSym == new ManagedDirectLane.PunchPlan(0, 384) &&
+                  linLin == new ManagedDirectLane.PunchPlan(24, 160) &&
+                  symSym == new ManagedDirectLane.PunchPlan(64, 384) &&
+                  v6Only == new ManagedDirectLane.PunchPlan(0, 0),
+                "NAT-aware punch planner selects optimal birthday/comb strategy per NAT pair");
+        }
     }
 }

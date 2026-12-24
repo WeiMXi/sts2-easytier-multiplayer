@@ -22,6 +22,8 @@ public static class Entry
         LanChatSync.Reset();
         LanCombatLog.Reset();
         LanLoanSync.Reset();
+        LanProxySync.Install();
+        LanProxySync.Reset();
         LanTaxCurseCard.Install();
         LanPlayerProfileSync.Reset();
         EasyTierPlayerNameBridge.Install();

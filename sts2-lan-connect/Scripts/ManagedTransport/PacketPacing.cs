@@ -4,6 +4,7 @@ namespace ManagedProof;
 internal sealed class PacketPacing(AdaptiveAvailability? availability = null)
 {
     internal PacketRepair.Encoder? Encoder;
+    internal PacketRepair.BlockEncoder? BlockEncoder;
     internal readonly AdaptiveAvailability Availability = availability ?? new();
     // Directional: a recovery at the receiver can keep parity enabled at the sender.
     private long lastBenefit=-60000, nextFeedback, trialStart=-60000;
@@ -39,6 +40,20 @@ internal sealed class PacketPacing(AdaptiveAvailability? availability = null)
         if (!UseParity(PacketPolicy.Smart, quality, now)) return frame;
         var parity = (Encoder ??= new PacketRepair.Encoder()).Push(frame, now);
         return parity != null && (!direct || parity.Length <= 1212) ? parity : frame;
+    }
+
+    internal void RecordOutgoingFrame(byte[] frame, long now) =>
+        (BlockEncoder ??= new PacketRepair.BlockEncoder()).Record(frame, now);
+
+    // Substitute a scheduled repeat slot with the next independent GF(256) block parity
+    // (p=0 on first repeat slot, p=1 on second repeat slot across distinct lanes).
+    // Never delays original frames; falls back to the original duplicate when traffic is sparse
+    // or when the parity would exceed the target lane's MTU.
+    internal byte[] BlockRepeat(byte[] frame, ulong sequence, long now, bool direct)
+    {
+        var parity = (BlockEncoder ??= new PacketRepair.BlockEncoder())
+            .TryMakeParity(sequence, now, direct ? 1212 : 1416);
+        return parity ?? frame;
     }
 
     internal bool UseParity(PacketPolicy policy,PathQuality q,long now)

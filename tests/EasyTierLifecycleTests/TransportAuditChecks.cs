@@ -264,6 +264,16 @@ internal static class TransportAuditChecks
         await Task.Delay(50, cts.Token);
         await lane.DisposeAsync();
         check(lane.Finished, "ManagedDirectLane DisposeAsync terminates background loops cleanly");
+
+        // Verify birthday paradox multi-socket pool spawns and disposes cleanly without socket/task leaks.
+        var sock2 = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var birthdayLane = new ManagedDirectLane([guestEp], key, epoch, host: false,
+            (_, _) => Task.FromResult(true), cts.Token, sock2,
+            localNat: NatMappingKind.SymmetricRandom, peerNat: NatMappingKind.Cone, auxSocketOverride: 8);
+        await Task.Delay(120, cts.Token);
+        await birthdayLane.DisposeAsync();
+        check(birthdayLane.Finished && birthdayLane.Tx > 0,
+            "ManagedDirectLane birthday pool probes across auxiliary sockets and disposes cleanly");
     }
 
     private static void CheckSteamBackupIndependentFromSmart(Action<bool, string> check)

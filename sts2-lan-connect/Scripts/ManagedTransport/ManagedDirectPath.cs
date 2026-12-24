@@ -20,9 +20,11 @@ internal sealed class ManagedDirectPath : IDisposable
     private readonly AesGcm tx, rx;
     private readonly IPEndPoint[] others;
     private readonly bool allowPrivateV4;
+    private readonly List<IPEndPoint> observed = new(4);
     private IPEndPoint? selected;
     internal PathQuality Quality(long now) => challenges.Quality(now);
     internal IPEndPoint? Selected(long now) { lock(gate)return now<=validUntil?selected:null; }
+    internal IPEndPoint[] ObservedPeers() { lock(gate) return observed.ToArray(); }
     internal long Rtt(long now)
     {
         lock(gate)
@@ -112,6 +114,16 @@ internal sealed class ManagedDirectPath : IDisposable
             return Protect(Kind.Probe,challenge);
         }
     }
+    internal byte[] ProbeImmediate(long now)
+    {
+        lock(gate)
+        {
+            if(firstProbeAt < 0) firstProbeAt = now;
+            var challenge = RandomNumberGenerator.GetBytes(ChallengeSize);
+            challenges.Issue(challenge, now, countTimeout: false);
+            return Protect(Kind.Probe, challenge);
+        }
+    }
     public byte[]? Game(byte[] data,long now)
     {
         lock(gate)return now<=validUntil && data.Length is >0 and <=GameMax?Protect(Kind.Game,data):null;
@@ -129,9 +141,26 @@ internal sealed class ManagedDirectPath : IDisposable
         seen|=1UL<<(int)behind;return true;
     }
     private (byte[]?,byte[]?) Ignore(){Interlocked.Increment(ref ignored);return (null,null);}
+    private void RememberObserved(IPEndPoint sender)
+    {
+        for (int i = 0; i < observed.Count; i++)
+        {
+            if (observed[i].Equals(sender))
+            {
+                if (i > 0) { observed.RemoveAt(i); observed.Insert(0, sender); }
+                return;
+            }
+        }
+        if (observed.Count >= 4) observed.RemoveAt(observed.Count - 1);
+        observed.Insert(0, sender);
+    }
+
     public (byte[]? Reply, byte[]? Game) Receive(byte[] packet,IPEndPoint sender,long now)
     {
-        if(!ManagedStun.ValidCandidate(sender, allowPrivateV4) || !others.Any(ep=>ep.Address.Equals(sender.Address)) || packet.Length<Header+Tag+1 || packet.Length>Header+Tag+GameMax)
+        // Enforce routable candidate policy before decrypt, but do NOT filter by
+        // STUN-reported IP so authenticated peers behind multi-exit CGNAT or
+        // IPv6 privacy addresses can complete the 256-bit AES-GCM handshake.
+        if(!ManagedStun.ValidCandidate(sender, allowPrivateV4) || packet.Length<Header+Tag+1 || packet.Length>Header+Tag+GameMax)
             return Ignore();
         var type=(Kind)packet[0];
         int n=packet.Length-Header-Tag;
@@ -152,11 +181,15 @@ internal sealed class ManagedDirectPath : IDisposable
             if(type==Kind.Game && (!sender.Equals(selected) || now>validUntil))return Ignore();
             if(!AcceptCounter(counter))return Ignore();
             if(type==Kind.Probe)
+            {
+                RememberObserved(sender);
                 return (Protect(Kind.Echo,plaintext),null);
+            }
             if(type==Kind.Echo)
             {
                 if (!challenges.Consume(plaintext, now, out _)) return Ignore();
                 selected = sender;
+                RememberObserved(sender);
                 lastEcho = now;
                 validUntil = Math.Max(validUntil, now + HealthyMs);
             }

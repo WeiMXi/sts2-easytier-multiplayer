@@ -15,6 +15,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private readonly Label[] _legend = new Label[3];
     private EasyTierTopologyView? _graph;
     private MouseButton _drag;
+    private uint? _dragNodeId;
     internal Action<EasyTierHudPeer>? PlayerClicked;
     private Vector2 _pressed;
     private bool _moved;
@@ -43,7 +44,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         toolbar.AddChild(ControlButton("+", () => ZoomAtCenter(1.2f)));
         toolbar.AddChild(_zoom);
         toolbar.AddChild(ControlButton("100%", () => ZoomAtCenter(1f / Math.Max(_camera.Zoom, 0.01f))));
-        toolbar.AddChild(ControlButton("适应", () => { _camera.Reset(); Present(); }));
+        toolbar.AddChild(ControlButton("适应", () => { _camera.Reset(); _graph?.ResetNodePositions(); Present(); }));
         AddChild(toolbar);
         // Keep labels in their own untransformed row above the camera viewport.
         var legend = new HBoxContainer { Name = "EasyTierTopologyLegend", MouseFilter = MouseFilterEnum.Ignore };
@@ -149,12 +150,17 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
                         _drag = button.ButtonIndex;
                         _previous = _pressed = button.Position;
                         _moved = false;
+                        _dragNodeId = button.ButtonIndex == MouseButton.Left && _graph is { } g
+                            ? g.NodeAt((button.Position - g.Position) / g.Scale)
+                            : null;
                         _frame.MouseDefaultCursorShape = CursorShape.Move;
                     }
                     else if (!button.Pressed && _drag == button.ButtonIndex)
                     {
+                        uint? clickedNode = _dragNodeId;
                         EndDrag();
                         if (!_moved && button.ButtonIndex == MouseButton.Left && _graph is { } graph &&
+                            clickedNode is not null &&
                             graph.PlayerAt((button.Position - graph.Position) / graph.Scale) is { } player)
                             PlayerClicked?.Invoke(player);
                     }
@@ -169,7 +175,16 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
             else
             {
                 _moved |= motion.Position.DistanceTo(_pressed) > 5;
-                _camera.Pan(ToCamera(motion.Position - _previous));
+                var delta = motion.Position - _previous;
+                if (_dragNodeId is uint nodeId && _graph is { } graph)
+                {
+                    var graphDelta = delta / graph.Scale;
+                    graph.MoveNode(nodeId, graphDelta);
+                }
+                else
+                {
+                    _camera.Pan(ToCamera(delta));
+                }
                 _previous = motion.Position;
                 Present();
             }
@@ -192,6 +207,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     private void EndDrag()
     {
         _drag = MouseButton.None;
+        _dragNodeId = null;
         _frame.MouseDefaultCursorShape = CursorShape.PointingHand;
     }
 

@@ -627,6 +627,119 @@ Check(stale25.Admit(parity25,true,1300).Repaired==null && stale25.Admit(parity25
 encoder25.Push(odd25,1);
 Check(encoder25.Push(even25,400)==null,"sparse game traffic never waits for a parity group");
 
+// Cross-lane GF(256) K+M (K=2..4, M=2) systematic block FEC verification.
+{
+    var payloads = new[]
+    {
+        new byte[] { 0x42 },
+        Enumerable.Range(0, 17).Select(i => (byte)(i * 13 + 7)).ToArray(),
+        Enumerable.Range(0, 513).Select(i => (byte)(i * 31 ^ 0xA5)).ToArray(),
+        Enumerable.Range(0, 1400).Select(i => (byte)((i * 7 + 3) & 0xFF)).ToArray(),
+    };
+    var blockFrames = payloads.Select((p, idx) => BondTransport.Frame(p, (ulong)(idx + 1))).ToArray();
+
+    // Test K=2, 3, 4: losing ANY 2 frames (including consecutive burst loss) recovers both from any K received packets across lanes.
+    for (int k = 2; k <= 4; k++)
+    {
+        var enc = new PacketRepair.BlockEncoder();
+        for (int i = 0; i < k; i++) enc.Record(blockFrames[i], 100 + i * 10);
+        byte[] p0 = enc.TryMakeParity((ulong)k, 100 + k * 10)!;
+        byte[] p1 = enc.TryMakeParity((ulong)k, 100 + k * 10)!;
+        Check(PacketRepair.IsBlockParity(p0) && PacketRepair.IsBlockParity(p1) &&
+              enc.TryMakeParity((ulong)k, 100 + k * 10) is null,
+            $"GF(256) K={k} emits exactly two independent block parities");
+
+        // Every pair of missing frames (i, j) recovers byte-for-byte with p0 + p1 (in both parity-first and data-first order).
+        for (int missA = 0; missA < k; missA++)
+        for (int missB = missA + 1; missB < k; missB++)
+        foreach (bool parityFirst in new[] { false, true })
+        {
+            var rx = new PacketRepair.Receiver();
+            var received = new Dictionary<ulong, byte[]>();
+            var feed = new List<byte[]>();
+            if (parityFirst) { feed.Add(p0); feed.Add(p1); }
+            for (int r = 0; r < k; r++)
+                if (r != missA && r != missB) feed.Add(blockFrames[r]);
+            if (!parityFirst) { feed.Add(p0); feed.Add(p1); }
+
+            int totalRecovered = 0;
+            long t = 200;
+            foreach (var pkt in feed)
+            {
+                var delivered = new List<byte[]>();
+                rx.AdmitAll(pkt, fec: true, t++, delivered, out int rec);
+                totalRecovered += rec;
+                foreach (var d in delivered)
+                    received[PacketRepair.Number(d)] = d;
+            }
+            Check(totalRecovered == 2 && received.Count == k &&
+                  received[(ulong)(missA + 1)].SequenceEqual(blockFrames[missA]) &&
+                  received[(ulong)(missB + 1)].SequenceEqual(blockFrames[missB]),
+                $"GF(256) K={k} recovers double loss ({missA},{missB}) parityFirst={parityFirst}");
+        }
+
+        // Single loss recovers using p1 alone (non-XOR Vandermonde row).
+        var rxP1 = new PacketRepair.Receiver();
+        var gotP1 = new Dictionary<ulong, byte[]>();
+        for (int r = 1; r < k; r++)
+        {
+            var d = new List<byte[]>();
+            rxP1.AdmitAll(blockFrames[r], true, 300 + r, d, out _);
+            foreach (var f in d) gotP1[PacketRepair.Number(f)] = f;
+        }
+        var dOut = new List<byte[]>();
+        rxP1.AdmitAll(p1, true, 350, dOut, out int recP1);
+        foreach (var f in dOut) gotP1[PacketRepair.Number(f)] = f;
+        Check(recP1 == 1 && gotP1[1].SequenceEqual(blockFrames[0]),
+            $"GF(256) K={k} recovers single loss using Vandermonde p1 alone");
+    }
+
+    // Sparse traffic & direct MTU safety via PacketPacing.BlockRepeat.
+    var bp = new PacketPacing();
+    var sparse1 = BondTransport.Frame([1, 2, 3], 10);
+    bp.RecordOutgoingFrame(sparse1, 1000);
+    Check(ReferenceEquals(bp.BlockRepeat(sparse1, 10, 1000, direct: false), sparse1),
+        "sparse single frame falls back to original repeat without waiting");
+    var bigDirect = BondTransport.Frame(new byte[1200], 11);
+    bp.RecordOutgoingFrame(bigDirect, 1010);
+    Check(ReferenceEquals(bp.BlockRepeat(bigDirect, 11, 1010, direct: true), bigDirect),
+        "oversized block parity preserves direct UDP 1212-byte MTU");
+    var relayParity = bp.BlockRepeat(bigDirect, 11, 1010, direct: false);
+    Check(PacketRepair.IsBlockParity(relayParity),
+        "same burst emits block parity on relay lane with larger MTU");
+
+    // Disabled/expired/malformed BlockParity cannot become game data.
+    var guardRx = new PacketRepair.Receiver();
+    var guardEnc = new PacketRepair.BlockEncoder();
+    guardEnc.Record(blockFrames[0], 0);
+    guardEnc.Record(blockFrames[1], 10);
+    byte[] gp0 = guardEnc.TryMakeParity(2, 10)!;
+    var guardOut = new List<byte[]>();
+    guardRx.AdmitAll(blockFrames[0], fec: true, 20, guardOut, out _);
+    guardOut.Clear();
+    guardRx.AdmitAll(gp0, fec: false, 30, guardOut, out int disabledRec);
+    Check(disabledRec == 0 && guardOut.Count == 0, "disabled FEC rejects SBT5 block parity");
+    guardRx.AdmitAll(gp0, fec: true, 1500, guardOut, out int expiredRec);
+    Check(expiredRec == 0 && guardOut.Count == 0, "expired SBT5 block parity cannot recover stale data");
+
+    // SteamBackupPipe accepts and carries SBT5 BlockParity as a single copy.
+    Guid sa = Guid.NewGuid(), sb = Guid.NewGuid();
+    var spOut = new SteamBackupPipe(2, sa, sb);
+    var spIn = new SteamBackupPipe(1, sb, sa);
+    spOut.Receive(2, spIn.Receive(1, spOut.Probe(500)!, 500).Reply!, 500);
+    spIn.Receive(1, spOut.Receive(2, spIn.Probe(500)!, 500).Reply!, 500);
+    Check(spOut.Offer(gp0, 500), "SteamBackupPipe accepts SBT5 block parity frame");
+    var steamReceived = new List<byte[]>();
+    int steamSent = spOut.Pump(500, 8, wire =>
+    {
+        var (_, frame) = spIn.Receive(1, wire, 500);
+        if (frame is not null) steamReceived.Add(frame);
+        return true;
+    });
+    Check(steamSent == 1 && steamReceived.Count == 1 && steamReceived[0].SequenceEqual(gp0),
+        "SteamBackupPipe carries SBT5 block parity intact as 1 copy");
+}
+
 WeakLinkChecks.Run();
 
 RelaySoakChecks.Run();

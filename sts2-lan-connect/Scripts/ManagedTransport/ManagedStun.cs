@@ -1,8 +1,18 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 namespace ManagedProof;
+
+internal enum NatMappingKind : byte
+{
+    Unknown = 0,
+    Cone = 1,
+    SymmetricLinear = 2,
+    SymmetricRandom = 3,
+    MultiExit = 4,
+}
 
 // RFC 8489 binding. Only a configured discovery service can nominate our candidate.
 internal static class ManagedStun
@@ -25,6 +35,47 @@ internal static class ManagedStun
             return null;
         var lan = ManagedUpnp.FindLocalLanV4();
         return lan is null ? null : new IPEndPoint(lan, local.Port);
+    }
+    internal static IPEndPoint? LocalGlobalV6Endpoint(UdpClient udp)
+    {
+        if (udp.Client.AddressFamily != AddressFamily.InterNetworkV6 ||
+            udp.Client.LocalEndPoint is not IPEndPoint local || local.Port is < 1024 or > 65535)
+            return null;
+        try
+        {
+            using var probe = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
+            probe.Connect(IPAddress.Parse("2400:3200::1"), 53);
+            if (probe.LocalEndPoint is IPEndPoint ep)
+            {
+                var candidate = new IPEndPoint(ep.Address, local.Port);
+                if (ValidCandidate(candidate)) return candidate;
+            }
+        }
+        catch (SocketException) { }
+        catch (PlatformNotSupportedException) { }
+
+        try
+        {
+            foreach (var iface in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (iface.OperationalStatus != OperationalStatus.Up ||
+                    iface.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                    continue;
+                IPInterfaceProperties props;
+                try { props = iface.GetIPProperties(); }
+                catch (NetworkInformationException) { continue; }
+                catch (PlatformNotSupportedException) { continue; }
+                foreach (var uni in props.UnicastAddresses)
+                {
+                    if (uni.Address.AddressFamily != AddressFamily.InterNetworkV6) continue;
+                    var candidate = new IPEndPoint(uni.Address, local.Port);
+                    if (ValidCandidate(candidate)) return candidate;
+                }
+            }
+        }
+        catch (NetworkInformationException) { }
+        catch (PlatformNotSupportedException) { }
+        return null;
     }
     internal static IPEndPoint Normalize(IPEndPoint endpoint) =>
         endpoint.Address.IsIPv4MappedToIPv6?new(endpoint.Address.MapToIPv4(),endpoint.Port):endpoint;
@@ -117,6 +168,55 @@ internal static class ManagedStun
         return list.ToArray();
     }
 
+    // Generates comb-strided (around predicted/drifted ports) + birthday-paradox random targets
+    // across one or more peer public IPv4 addresses (including multi-exit CGNAT pools).
+    internal static IPEndPoint[] BuildSprayTargets(IPEndPoint[] publicBases, sbyte portStep, int maxTargets, int seed)
+    {
+        if (publicBases.Length == 0 || maxTargets <= 0) return [];
+        var validBases = publicBases.Where(ep => ep.Address.AddressFamily == AddressFamily.InterNetwork && ValidCandidate(ep)).ToArray();
+        if (validBases.Length == 0) return [];
+        var list = new List<IPEndPoint>(maxTargets);
+        var seen = new HashSet<(IPAddress, int)>();
+        void TryAdd(IPAddress ip, int port)
+        {
+            if (list.Count >= maxTargets || port is < 1024 or > 65535) return;
+            if (seen.Add((ip, port))) list.Add(new IPEndPoint(ip, port));
+        }
+
+        // Phase 1: comb-like sweep around each base port (handles linear NAT4 + background port drift).
+        int step = portStep != 0 ? portStep : 1;
+        int absStep = Math.Abs(step);
+        int combBudget = Math.Min(maxTargets / 2, 128);
+        for (int k = 1; k <= 48 && list.Count < combBudget; k++)
+        {
+            foreach (var b in validBases)
+            {
+                TryAdd(b.Address, b.Port + k * step);
+                if (absStep == 1)
+                {
+                    TryAdd(b.Address, b.Port - k);
+                }
+                else
+                {
+                    TryAdd(b.Address, b.Port + k * step + 1);
+                    TryAdd(b.Address, b.Port + k * step - 1);
+                }
+            }
+        }
+
+        // Phase 2: uniform pseudo-random port spray for Birthday Paradox collision against random NAT4.
+        var rng = new Random(seed);
+        int attempts = 0;
+        int maxAttempts = maxTargets * 4;
+        while (list.Count < maxTargets && attempts++ < maxAttempts)
+        {
+            var b = validBases[attempts % validBases.Length];
+            int port = rng.Next(1024, 65536);
+            TryAdd(b.Address, port);
+        }
+        return list.ToArray();
+    }
+
     internal static async Task<Result> Discover(UdpClient udp,CancellationToken ct,bool tryUpnp=false)
     {
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -144,23 +244,38 @@ internal static class ManagedStun
 #endif
             if (tryUpnp && udp.Client.LocalEndPoint is IPEndPoint localEp && localEp.Port is >= 1024 and <= 65535)
                 upnpTask = ManagedUpnp.TryMapUdpAsync(localEp.Port, budget.Token);
-            // Primary names are original EasyTier default discovery providers, plus a third for step estimation.
+            // Domestic low-latency STUN servers first, with global RFC 8489 fallbacks.
             var v6Lookup = udp.Client.AddressFamily==AddressFamily.InterNetworkV6
                 ? ResolveV6(budget.Token) : Task.FromResult<IPEndPoint?>(null);
-            var resolutions = new[]{"stun.miwifi.com","stun.chat.bilibili.com","stun.qq.com"}
-                .Select(host=>Resolve(host,budget.Token)).ToArray();
+            (string Host, int Port)[] servers =
+            [
+                ("stun.miwifi.com", 3478),
+                ("stun.chat.bilibili.com", 3478),
+                ("stun.cloudflare.com", 3478),
+                ("stun.hitv.com", 3478),
+                ("stun.qq.com", 3478),
+                ("stun.l.google.com", 19302),
+            ];
+            var resolutions = servers.Select(s => Resolve(s.Host, s.Port, budget.Token)).ToArray();
             await Task.WhenAll(resolutions);
-            var addresses=resolutions.Select(t=>t.Result).OfType<IPEndPoint>().Distinct().ToArray();
-            if(addresses.Length>0) first=await Discover(udp,addresses[0],budget.Token);
-            if(addresses.Length>1) second=await Discover(udp,addresses[1],budget.Token);
-            if(first.Candidate is {} p1 && second.Candidate is {} p2 &&
-               p1.Address.Equals(p2.Address) && p1.Port != p2.Port)
+            var addresses = resolutions.Select(t => t.Result).OfType<IPEndPoint>().Distinct().ToArray();
+            int nextIdx = 0;
+            while (nextIdx < addresses.Length && first.Candidate is null)
+                first = await Discover(udp, addresses[nextIdx++], budget.Token);
+            while (nextIdx < addresses.Length && second.Candidate is null)
+                second = await Discover(udp, addresses[nextIdx++], budget.Token);
+            if (first.Candidate is { } p1 && second.Candidate is { } p2 &&
+                p1.Address.Equals(p2.Address) && p1.Port != p2.Port)
             {
-                var probe3 = addresses.Length > 2 ? addresses[2] : new IPEndPoint(addresses[0].Address, 3479);
-                third = await Discover(udp, probe3, budget.Token);
+                while (nextIdx < addresses.Length && third.Candidate is null)
+                    third = await Discover(udp, addresses[nextIdx++], budget.Token);
+                if (third.Candidate is null && addresses.Length > 0)
+                    third = await Discover(udp, new IPEndPoint(addresses[0].Address, 3479), budget.Token);
             }
-            if(await v6Lookup is {} ipv6) v6=await Discover(udp,ipv6,budget.Token);
-            if(upnpTask is not null) upnp = await upnpTask;
+            if (await v6Lookup is { } ipv6) v6 = await Discover(udp, ipv6, budget.Token);
+            if (v6.Candidate is null && LocalGlobalV6Endpoint(udp) is { } localV6)
+                v6 = new Result(localV6, v6.Rejected);
+            if (upnpTask is not null) upnp = await upnpTask;
         }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested){}
         finally
@@ -175,15 +290,15 @@ internal static class ManagedStun
         }
         return Merge(first,second,third,v6,lan,upnp);
     }
-    private static async Task<IPEndPoint?> Resolve(string name,CancellationToken ct)
+    private static async Task<IPEndPoint?> Resolve(string name, int port, CancellationToken ct)
     {
         try
         {
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(800);
+            timeout.CancelAfter(1200);
             var address=(await Dns.GetHostAddressesAsync(name,AddressFamily.InterNetwork,timeout.Token))
                 .FirstOrDefault(RelayDiscovery.PublicV4);
-            return address is null ? null : new(address,3478);
+            return address is null ? null : new(address, port);
         }
         catch(SocketException){return null;}
         catch(OperationCanceledException) when(!ct.IsCancellationRequested){return null;}
@@ -229,17 +344,26 @@ internal static class ManagedStun
             ? (stunPrimary is not null && !stunPrimary.Equals(upnp.External) ? stunPrimary : stunAlternate)
             : stunAlternate;
         if (upnp is not null) step = 0;
+        NatMappingKind natKind = upnp is not null
+            ? NatMappingKind.Cone
+            : primary is null ? NatMappingKind.Unknown
+            : a.Candidate is null || b.Candidate is null ? NatMappingKind.Unknown
+            : stunAlternate is null ? NatMappingKind.Cone
+            : !a.Candidate.Address.Equals(b.Candidate.Address) ? NatMappingKind.MultiExit
+            : step != 0 ? NatMappingKind.SymmetricLinear
+            : NatMappingKind.SymmetricRandom;
         string hint = upnp is not null
             ? "UPnP 已映射固定端口"
             : primary is null ? "未测到 UDP 映射"
             : a.Candidate is null || b.Candidate is null ? "仅一个地址发现点有结果"
-            : stunAlternate is null ? "两个发现点的映射一致"
-            : step != 0 ? $"映射随目的地线性变化（步长 {(step > 0 ? "+" : "")}{step}）"
-            : "映射随目的地变化";
-        return new(primary,a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected,alternate,hint,ipv6.Candidate,step,lan,upnp);
+            : stunAlternate is null ? "锥形 NAT（映射一致）"
+            : natKind == NatMappingKind.MultiExit ? "多出口 CGNAT（IP 随目标变化）"
+            : step != 0 ? $"对称 NAT（线性步长 {(step > 0 ? "+" : "")}{step}）"
+            : "对称 NAT（随机端口）";
+        return new(primary,a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected,alternate,hint,ipv6.Candidate,step,lan,upnp,natKind);
     }
     private const uint Cookie=0x2112a442;
-    internal record Result(IPEndPoint? Candidate,int Rejected,IPEndPoint? Alternate=null,string Hint="未测到",IPEndPoint? V6=null,sbyte PortStep=0,IPEndPoint? Lan=null,ManagedUpnp.Lease? Upnp=null);
+    internal record Result(IPEndPoint? Candidate,int Rejected,IPEndPoint? Alternate=null,string Hint="未测到",IPEndPoint? V6=null,sbyte PortStep=0,IPEndPoint? Lan=null,ManagedUpnp.Lease? Upnp=null,NatMappingKind NatKind=NatMappingKind.Unknown);
     internal static async Task<Result> Discover(UdpClient udp,IPEndPoint server,CancellationToken life)
     {
         life.ThrowIfCancellationRequested();

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.60 (dev)
+- **聊天与网络面板体验优化**：队内聊天输入框支持方向键上/下浏览历史发送记录；非房主成员同样可查看全员相对房主的延迟；拓扑图中的各个节点卡片支持单独拖拽并实时重绘连线；F9 流量统计扩展为汇总全部链路（中继 + 直连 P2P + Steam 备用）。
+- **托管直连 P2P 增强（P0 + P1）**：支持认证对端地址动态学习与 1-RTT 反向探测、多出口 CGNAT/IPv6 漫游、本地全局 IPv6 发现回退、房主/客机并行 `Gather()`、扩展 STUN 池与 NAT 分类，以及基于 NAT 类型的多 Socket 生日悖论与梳状端口探测。
+- **跨链路自适应小窗口 GF(256) 系统 FEC（`SBT5`）**：利用智能加速冗余发包槽位发送 GF(256) 校验包（$K=2\dots4, M=2$），跨全部链路（含 Steam 备用）汇总解码恢复丢包，不影响智能优化挡位与发包预算。
+- **实验性：房主代操与代结束回合（默认关闭）**：房主可在高级设置中开启，支持为队友代点/撤销结束回合、代出牌、代用/弃药水、跟随房主选路、投票下一幕、宝箱选/跳过遗物、处理挂起的选牌/选药水同步选择、篝火选项及个人/共享事件选项，并向被接管队友展示顶部接管横幅与一键夺回控制权按钮。
+- **5–16 人篝火与商店角色占位重构**：篝火（`NRestSiteRoom`）与商店（`NMerchantRoom`）改为纯原版局部容器坐标排布（`BgContainer` / `%CharacterContainer`），消除 `_Ready()`/`Resized` 坐标塌缩与角色大小不一问题；5–8 人篝火完整保留原版木头坐姿并自动向两侧延展全幕木头，9–16 人采用统一等比缩放与交错排布、按 `Y` 升序修正遮挡层级，并为篝火角色查找增加空保护；商店保持全员落地、前排亮色、左侧不裁切与清晰排间景深。
+- **测试扩充**：新增 `LanProxyTests`、`LanProxyWireTests`、P0/P1 直连与 GF(256) FEC 测试，以及 `LanExpandedLobbyTests` 5–16 人篝火与商店布局测试。
+
 ## 0.2.59
 - **修复退出游戏时 Steam 无法检测退出的问题**：`SteamBackupSession` 断开队友时补齐 `CloseSessionWithUser`，并在 `Entry.Init()` 中通过静态 Harmony 前置补丁挂钩 `SteamInitializer.Uninitialize()`，在 `SteamAPI.Shutdown()` 关闭 IPC 管道前先关闭全部 SteamNetworkingMessages 会话与传输层，彻底消除退出时的 Valve IPC 断言及挂起的 minidump 上传进程。
 - **消除 F9 网络面板周期性主线程卡顿**：将 `EasyTierHudReader.ReadAsync` 改为后台线程池执行（`Task.Run`），并将 `EasyTierNetworkHud` 收到 `GameQuality` 更新时的同步重绘合并为 `RequestPaint()`，避免与 4 秒快照刷新重叠触发主线程卡顿。

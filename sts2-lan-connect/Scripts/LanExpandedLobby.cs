@@ -102,6 +102,13 @@ internal static class LanExpandedLobby
             harmony.Patch(AccessTools.Method(typeof(NRestSiteRoom), nameof(NRestSiteRoom._Ready)),
                 transpiler: new HarmonyMethod(typeof(LanExpandedLobby), nameof(ExpandRestSite)),
                 postfix: new HarmonyMethod(typeof(LanExpandedLobby), nameof(LayoutRestSite)));
+            var restLookupGuard = new HarmonyMethod(typeof(LanExpandedLobby), nameof(GuardRestSiteCharacterLookup));
+            if (AccessTools.Method(typeof(NRestSiteRoom), "OnPlayerChangedHoveredRestSiteOption") is { } restHover)
+                harmony.Patch(restHover, prefix: restLookupGuard);
+            if (AccessTools.Method(typeof(NRestSiteRoom), "OnBeforePlayerSelectedRestSiteOption") is { } restBeforeSelect)
+                harmony.Patch(restBeforeSelect, prefix: restLookupGuard);
+            if (AccessTools.Method(typeof(NRestSiteRoom), "OnAfterPlayerSelectedRestSiteOption") is { } restAfterSelect)
+                harmony.Patch(restAfterSelect, prefix: restLookupGuard);
             harmony.Patch(AccessTools.Method(typeof(NMerchantRoom), "AfterRoomIsLoaded"),
                 postfix: new HarmonyMethod(typeof(LanExpandedLobby), nameof(LayoutMerchantRoom)));
             harmony.Patch(AccessTools.Method(typeof(NTreasureRoomRelicCollection), "InitializeRelics"),
@@ -238,6 +245,12 @@ internal static class LanExpandedLobby
                 {
                     Name = $"LanConnectRestSeat{slots.Count + 1}",
                     MouseFilter = Control.MouseFilterEnum.Ignore,
+                    AnchorLeft = template.AnchorLeft,
+                    AnchorTop = template.AnchorTop,
+                    AnchorRight = template.AnchorRight,
+                    AnchorBottom = template.AnchorBottom,
+                    GrowHorizontal = template.GrowHorizontal,
+                    GrowVertical = template.GrowVertical,
                     Scale = template.Scale
                 };
                 parent.AddChild(slot);
@@ -247,48 +260,28 @@ internal static class LanExpandedLobby
         return slots[index];
     }
 
-    private const string RestResizeHook = "sts2_lan_rest_resize";
-    private const string MerchantResizeHook = "sts2_lan_shop_resize";
     private sealed record MerchantOriginalScale(Vector2 Value);
     private static readonly ConditionalWeakTable<NMerchantCharacter, MerchantOriginalScale> MerchantScales = new();
+
+    private static bool GuardRestSiteCharacterLookup(NRestSiteRoom __instance, ulong playerId)
+    {
+        return __instance.Characters.Any(c => c?.Player?.NetId == playerId);
+    }
 
     private static void LayoutRestSite(NRestSiteRoom __instance)
     {
         if (__instance.Characters.Count <= LanLargeRoomLayout.VanillaParty
             || RestSlots.GetValue(__instance) is not List<Control> slots) return;
-
-        // Reorder scenery only, not the list native selection uses. Moving
-        // the first (nearer) half after the back row keeps their native art
-        // in front without letting it draw over the later ChoicesScreen.
-        int near = (__instance.Characters.Count + 1) / 2;
-        for (int i = 0; i < near; i++)
-        {
-            var parent = slots[i].GetParent();
-            parent.MoveChild(slots[i], parent.GetChildCount() - 1);
-        }
-
-        void Layout() => LanLargeRoomLayout.LayoutRest(__instance, slots);
-        Layout();
-        if (__instance.HasMeta(RestResizeHook)) return;
-        __instance.SetMeta(RestResizeHook, true);
-        __instance.Resized += Layout;
+        LanLargeRoomLayout.LayoutRest(__instance, slots);
     }
 
     private static void LayoutMerchantRoom(NMerchantRoom __instance)
     {
         var visuals = __instance.PlayerVisuals;
         if (visuals.Count <= LanLargeRoomLayout.VanillaParty) return;
-        void Layout()
-        {
-            var active = __instance.PlayerVisuals;
-            var baseScales = active.Select(visual =>
-                MerchantScales.GetValue(visual, key => new MerchantOriginalScale(key.Scale)).Value).ToArray();
-            LanLargeRoomLayout.LayoutMerchant(__instance, active, baseScales);
-        }
-        Layout();
-        if (__instance.HasMeta(MerchantResizeHook)) return;
-        __instance.SetMeta(MerchantResizeHook, true);
-        __instance.Resized += Layout;
+        var baseScales = visuals.Select(visual =>
+            MerchantScales.GetValue(visual, key => new MerchantOriginalScale(key.Scale)).Value).ToArray();
+        LanLargeRoomLayout.LayoutMerchant(visuals, baseScales);
     }
 
     private static void ExpandTreasureRoom(NTreasureRoomRelicCollection __instance)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 
 namespace Sts2LanConnect.Scripts;
@@ -8,11 +9,13 @@ internal sealed class EasyTierGraphCamera
 {
     internal float Zoom { get; private set; } = 1;
     internal Vector2 Offset { get; private set; }
+    internal Dictionary<uint, Vector2> NodeOffsets { get; } = new();
     private Vector2 _viewport, _content;
     private bool _fit = true;
 
     internal void Reset()
     {
+        NodeOffsets.Clear();
         _fit = true;
         Fit();
     }

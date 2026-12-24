@@ -135,11 +135,15 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             return index >= 0 ? RelayDisplayLabels[index] : $"未知中继 {lane+1}";
         }
         var names=active.GroupBy(x=>x.Peer.RelayId).ToDictionary(g=>g.Key,g=>Title(g.First().Uri));
+        var totalDirect = Bond?.TotalDirectTraffic() ?? default;
+        var totalSteam = Bond?.TotalSteamTraffic() ?? default;
         var rows = new List<EasyTierHudPeer>
         {
             new(peer.Id,endpoint.Hostname,endpoint.SteamId,0,endpoint.Token,Ip(peer.VirtualIp),true,false,0,0,null,
-                (ulong)physical.Sum(x=>(long)x.Peer.Rx),(ulong)physical.Sum(x=>(long)x.Peer.Tx),
-                (ulong)physical.Sum(x=>x.Peer.RxBytes),(ulong)physical.Sum(x=>x.Peer.TxBytes))
+                (ulong)(physical.Sum(x=>x.Peer.RelayRx)+totalDirect.Rx+totalSteam.Rx),
+                (ulong)(physical.Sum(x=>x.Peer.RelayTx)+totalDirect.Tx+totalSteam.Tx),
+                (ulong)(physical.Sum(x=>x.Peer.RelayRxBytes)+totalDirect.RxBytes+totalSteam.RxBytes),
+                (ulong)(physical.Sum(x=>x.Peer.RelayTxBytes)+totalDirect.TxBytes+totalSteam.TxBytes))
             { ManagedDetail=Bond is null?null:$"额外副本 {Bond.RedundantPackets} · 去重 {Bond.DuplicatesBeforeEnet} · 本地队列丢弃 {Bond.Drops}",
               PacketStrategy=Bond?.PacketStrategy(0) }
         };
@@ -172,12 +176,21 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             if(Bond is not null) details=$"可用线路 {verified} · "+details;
             long directRtt=directSelected?Bond!.DirectRtt(route.Ip):-1;
             if(Bond?.DirectStatus(route.Ip) is {} direct) details = details is null ? direct : direct+"；"+details;
+            var directTraffic = Bond?.DirectTraffic(route.Ip) ?? default;
+            var steamTraffic = Bond?.SteamTraffic(route.Ip) ?? default;
+            if (steamTraffic.Rx > 0 || steamTraffic.Tx > 0)
+            {
+                string steamText = $"Steam 备用 · 收 {steamTraffic.Rx} 包/{steamTraffic.RxBytes} B · 发 {steamTraffic.Tx} 包/{steamTraffic.TxBytes} B";
+                details = details is null ? steamText : details + "；" + steamText;
+            }
             if(Bond?.Diagnostic(route.Ip) is {} stage) details=stage+"；"+details;
             rows.Add(new(route.Id,token is not null || display.Length==0?ip:display,0,0,token,ip,false,false,
                 directSelected?route.Id:Bond is null?via:(lanes.FirstOrDefault(l => l.Selected && l.Ready)?.Id ?? 0),directSelected?1:-1,
                 directRtt>=0?directRtt:null,
-                (ulong)paths.Sum(x=>x.Route.Rx),(ulong)paths.Sum(x=>x.Route.Tx),
-                (ulong)paths.Sum(x=>x.Route.RxBytes),(ulong)paths.Sum(x=>x.Route.TxBytes))
+                (ulong)(paths.Sum(x=>x.Route.Rx)+directTraffic.Rx+steamTraffic.Rx),
+                (ulong)(paths.Sum(x=>x.Route.Tx)+directTraffic.Tx+steamTraffic.Tx),
+                (ulong)(paths.Sum(x=>x.Route.RxBytes)+directTraffic.RxBytes+steamTraffic.RxBytes),
+                (ulong)(paths.Sum(x=>x.Route.TxBytes)+directTraffic.TxBytes+steamTraffic.TxBytes))
                 {ManagedFirstHop=!directSelected,BackupHop=backupHop,ManagedDetail=details,PacketStrategy=Bond?.PacketStrategy(route.Ip),Nat=Bond?.NatHint(route.Ip) is {} nat?"本机 UDP：" + nat:null,Tunnel=directSelected?Bond?.DirectFamily(route.Ip):null});
         }
         // Local identity wins a collision, followed by the verified relay.

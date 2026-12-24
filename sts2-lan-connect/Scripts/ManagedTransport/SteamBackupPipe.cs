@@ -8,10 +8,15 @@ namespace ManagedProof;
 // All probe handling is on the game thread; the bounded queue decouples UDP workers.
 internal sealed class SteamBackupPipe(ulong remoteSteam, Guid local, Guid remote)
 {
-    internal const int Header = 45, MaxFrame = 1412, MaxWire = Header + MaxFrame;
-    private const uint Magic = 0x31425453; // STB1
+    internal const int Header = 45, MaxFrame = 1416, MaxWire = Header + MaxFrame;
+    private const uint Magic = 0x31425453, BlockParityMagic = 0x53425435; // STB1 / SBT5
     private const byte Ping = 1, Ack = 2, Game = 3;
     private long lastAck = -100_000, challengeAt = -100_000;
+    private long _rx, _tx, _rxBytes, _txBytes;
+    internal long Rx => Interlocked.Read(ref _rx);
+    internal long Tx => Interlocked.Read(ref _tx);
+    internal long RxBytes => Interlocked.Read(ref _rxBytes);
+    internal long TxBytes => Interlocked.Read(ref _txBytes);
     private readonly Dictionary<ulong,long> outstanding=new(3);
     private int closed;
     private readonly Channel<(byte[] Frame,long At)> pending = Channel.CreateBounded<(byte[],long)>(
@@ -24,8 +29,13 @@ internal sealed class SteamBackupPipe(ulong remoteSteam, Guid local, Guid remote
 
     internal bool Offer(byte[] frame,long now) => Ready(now) && IsGame(frame) && pending.Writer.TryWrite((frame,now));
 
-    private static bool IsGame(byte[] frame) => frame.Length is >12 and <=MaxFrame &&
-        BinaryPrimitives.ReadUInt32LittleEndian(frame) == PacketRepair.Game && PacketRepair.Number(frame) != 0;
+    private static bool IsGame(byte[] frame)
+    {
+        if (frame.Length is <= 12 or > MaxFrame || PacketRepair.Number(frame) == 0) return false;
+        uint tag = BinaryPrimitives.ReadUInt32LittleEndian(frame);
+        if (tag == PacketRepair.Game) return frame.Length <= 1412;
+        return tag == BlockParityMagic && frame.Length >= 17;
+    }
 
     internal byte[]? Probe(long now)
     {
@@ -48,10 +58,15 @@ internal sealed class SteamBackupPipe(ulong remoteSteam, Guid local, Guid remote
             if (!Ready(now) || now - item.At is < 0 or >=300) continue;
             var wire = Write(Game,0,item.Frame);
             if (!send(wire)) break;
+            Interlocked.Increment(ref _tx);
+            Interlocked.Add(ref _txBytes, wire.Length);
             sent++;
-            if (Copies(PacketRepair.Number(item.Frame)) == 2)
+            bool isBlockParity = BinaryPrimitives.ReadUInt32LittleEndian(item.Frame) == BlockParityMagic;
+            if (!isBlockParity && Copies(PacketRepair.Number(item.Frame)) == 2)
             {
                 if (!send(wire)) break;
+                Interlocked.Increment(ref _tx);
+                Interlocked.Add(ref _txBytes, wire.Length);
                 sent++;
             }
         }
@@ -67,14 +82,26 @@ internal sealed class SteamBackupPipe(ulong remoteSteam, Guid local, Guid remote
         ulong nonce = BinaryPrimitives.ReadUInt64LittleEndian(wire.AsSpan(37,8));
         if (wire.Length == Header && nonce != 0)
         {
-            if (kind == Ping) return (Write(Ack,nonce,[]),null);
+            if (kind == Ping)
+            {
+                Interlocked.Increment(ref _rx);
+                Interlocked.Add(ref _rxBytes, wire.Length);
+                return (Write(Ack,nonce,[]),null);
+            }
             if (kind == Ack && outstanding.Remove(nonce,out long sentAt) && now-sentAt is >=0 and <1_800)
+            {
+                Interlocked.Increment(ref _rx);
+                Interlocked.Add(ref _rxBytes, wire.Length);
                 Interlocked.Exchange(ref lastAck, now);
+            }
             return default;
         }
         if (kind != Game || nonce != 0 || !Ready(now)) return default;
         var frame = wire[Header..];
-        return IsGame(frame) ? (null,frame) : default;
+        if (!IsGame(frame)) return default;
+        Interlocked.Increment(ref _rx);
+        Interlocked.Add(ref _rxBytes, wire.Length);
+        return (null,frame);
     }
 
     private byte[] Write(byte type,ulong nonce,byte[] payload)

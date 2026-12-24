@@ -20,6 +20,7 @@ internal sealed class ManagedDirectControl : INetMessage
     internal uint Address, AlternateAddress, LanAddress;
     internal ushort AlternatePort, V6Port, LanPort;
     internal sbyte PortStep;
+    internal byte NatKind;
     internal byte[] V6Address=new byte[16];
     public bool ShouldBroadcast=>false;
     public bool ShouldBuffer=>false;
@@ -34,6 +35,7 @@ internal sealed class ManagedDirectControl : INetMessage
         w.WriteULong(AlternatePort,16);
         w.WriteULong(V6Port,16);
         w.WriteByte(unchecked((byte)PortStep),8);
+        w.WriteByte(NatKind,8);
         w.WriteULong(LanAddress,32);
         w.WriteULong(LanPort,16);
         foreach(var a in new[]{Guest,Host,Public,Proof,V6Address})
@@ -48,6 +50,7 @@ internal sealed class ManagedDirectControl : INetMessage
         AlternatePort=(ushort)r.ReadULong(16);
         V6Port=(ushort)r.ReadULong(16);
         PortStep=unchecked((sbyte)r.ReadByte(8));
+        NatKind=r.ReadByte(8);
         LanAddress=(uint)r.ReadULong(32);
         LanPort=(ushort)r.ReadULong(16);
         foreach(var a in new[]{Guest,Host,Public,Proof,V6Address})
@@ -66,6 +69,8 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     private uint advertisedAlternate, guestAlternate, hostAlternate;
     private ushort advertisedAlternatePort, guestAlternatePort, hostAlternatePort;
     private sbyte advertisedPortStep, guestPortStep, hostPortStep;
+    private NatMappingKind advertisedNatKind, guestNatKind, hostNatKind;
+    private bool hostGathered;
     private uint advertisedLanAddress, guestLanAddress, hostLanAddress;
     private ushort advertisedLanPort, guestLanPort, hostLanPort;
     private IPEndPoint? advertisedV6, guestV6, hostV6;
@@ -118,7 +123,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         server.ConnectedPeers.Any(p=>p.peerId==other && p.readyForBroadcasting));
     private static bool Empty(byte[] bytes)=>bytes.All(x=>x==0);
     private static bool Eq(ReadOnlySpan<byte>a,ReadOnlySpan<byte>b)=>CryptographicOperations.FixedTimeEquals(a,b);
-    private static bool HasNoEndpoint(ManagedDirectControl m)=>m.Port==0 && m.Address==0 && m.AlternatePort==0 && m.AlternateAddress==0 && m.V6Port==0 && m.PortStep==0 && m.LanAddress==0 && m.LanPort==0 && Empty(m.V6Address) && Empty(m.Public);
+    private static bool HasNoEndpoint(ManagedDirectControl m)=>m.Port==0 && m.Address==0 && m.AlternatePort==0 && m.AlternateAddress==0 && m.V6Port==0 && m.PortStep==0 && m.NatKind==0 && m.LanAddress==0 && m.LanPort==0 && Empty(m.V6Address) && Empty(m.Public);
     private void Send(byte type,ushort port=0,byte[]? pub=null,byte[]? proof=null)
     {
         var v6=type is 3 or 4?advertisedV6:null;
@@ -128,6 +133,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
             AlternateAddress=port==0?0:advertisedAlternate, AlternatePort=port==0?(ushort)0:advertisedAlternatePort,
             V6Port=(ushort)(v6?.Port??0), V6Address=v6?.Address.GetAddressBytes()??new byte[16],
             PortStep=port==0?(sbyte)0:advertisedPortStep,
+            NatKind=type is 3 or 4?(byte)advertisedNatKind:(byte)0,
             LanAddress=includeLan?advertisedLanAddress:0, LanPort=includeLan?advertisedLanPort:(ushort)0};
         if(service is NetHostGameService actual)actual.SendMessage(message,other);
         else service.SendMessage(message);
@@ -152,7 +158,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
             Curve=ECCurve.NamedCurves.nistP256,Q=new ECPoint{X=remotePublic[..32],Y=remotePublic[32..]}
         });
         byte[] secret=ephemeral!.DeriveKeyMaterial(peer.PublicKey);
-        Span<byte> binding=stackalloc byte[90];
+        Span<byte> binding=stackalloc byte[92];
         binding.Clear();
         BinaryPrimitives.WriteUInt64BigEndian(binding,host?local:other);
         BinaryPrimitives.WriteUInt64BigEndian(binding[8..],host?other:local);
@@ -180,11 +186,13 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         BinaryPrimitives.WriteUInt16BigEndian(binding[82..],guestLanPort);
         BinaryPrimitives.WriteUInt32BigEndian(binding[84..],hostLanAddress);
         BinaryPrimitives.WriteUInt16BigEndian(binding[88..],hostLanPort);
+        binding[90]=(byte)guestNatKind;
+        binding[91]=(byte)hostNatKind;
 
         try
         {
             salt=SHA256.HashData([..g,..h,..gPub,..hPub,..binding]);
-            key=HKDF.DeriveKey(HashAlgorithmName.SHA256,secret,32,salt,Encoding.ASCII.GetBytes("sts2-managed-direct/rendezvous-v4"));
+            key=HKDF.DeriveKey(HashAlgorithmName.SHA256,secret,32,salt,Encoding.ASCII.GetBytes("sts2-managed-direct/rendezvous-v5"));
         }
         finally{CryptographicOperations.ZeroMemory(secret);ephemeral.Dispose();ephemeral=null;}
     }
@@ -217,6 +225,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
                 try { discoveryLife.Cancel(); } catch(ObjectDisposedException) {}
                 if(discovery is null)
                 {
+                    ReleasePendingUpnp();
                     pendingSocket?.Dispose(); pendingSocket=null;
                 }
                 else
@@ -251,6 +260,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         MappingRejected=finished.Result.Rejected;
         advertisedV6=finished.Result.V6;
         advertisedPortStep=finished.Result.PortStep;
+        advertisedNatKind=finished.Result.NatKind;
         pendingUpnp=finished.Result.Upnp;
         if(finished.Result.Candidate is {} primary)
         {
@@ -271,14 +281,17 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         {
             if(!host && stage == Phase.GatherGuest && Current(other))
             {
-                gPub=NewPub();guestPort=advertised;guestAddress=advertisedAddress;guestAlternate=advertisedAlternate;guestAlternatePort=advertisedAlternatePort;guestV6=advertisedV6;guestPortStep=advertisedPortStep;guestLanAddress=advertisedLanAddress;guestLanPort=advertisedLanPort;
+                gPub=NewPub();guestPort=advertised;guestAddress=advertisedAddress;guestAlternate=advertisedAlternate;guestAlternatePort=advertisedAlternatePort;guestV6=advertisedV6;guestPortStep=advertisedPortStep;guestNatKind=advertisedNatKind;guestLanAddress=advertisedLanAddress;guestLanPort=advertisedLanPort;
                 stage = Phase.AwaitHost;Send(3,advertised,gPub);
+            }
+            else if(host && stage == Phase.Hello && Current(other))
+            {
+                // Host finished parallel Gather() before Guest's Kind=3 arrived; hold ready until Kind=3.
+                hostGathered=true;
             }
             else if(host && stage == Phase.GatherHost && Current(other))
             {
-                hPub=NewPub();hostPort=advertised;hostAddress=advertisedAddress;hostAlternate=advertisedAlternate;hostAlternatePort=advertisedAlternatePort;hostV6=advertisedV6;hostPortStep=advertisedPortStep;hostLanAddress=advertisedLanAddress;hostLanPort=advertisedLanPort;
-                Derive(gPub);
-                stage = Phase.AwaitProof;Send(4,advertised,hPub,Proof(true));
+                CompleteHostOffer();
             }
             else
             {
@@ -289,6 +302,12 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         }
         catch(Exception e) when(e is ArgumentException or InvalidOperationException or CryptographicException or SocketException)
         { Rejected++;stage = Phase.Failed;ReleasePendingUpnp();pendingSocket?.Dispose();pendingSocket=null; }
+    }
+    private void CompleteHostOffer()
+    {
+        hPub=NewPub();hostPort=advertised;hostAddress=advertisedAddress;hostAlternate=advertisedAlternate;hostAlternatePort=advertisedAlternatePort;hostV6=advertisedV6;hostPortStep=advertisedPortStep;hostNatKind=advertisedNatKind;hostLanAddress=advertisedLanAddress;hostLanPort=advertisedLanPort;
+        Derive(gPub);
+        stage = Phase.AwaitProof;Send(4,advertised,hPub,Proof(true));
     }
     private static IPEndPoint Endpoint(uint address,int port) =>
         new(new IPAddress(new byte[]{(byte)(address>>24),(byte)(address>>16),(byte)(address>>8),(byte)address}),port);
@@ -304,6 +323,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         bool emptyV6=m.V6Port==0 && Empty(m.V6Address);
         if(!primary && !emptyV4 || !validV6 && !emptyV6 || !primary && !validV6)return false;
         if(m.PortStep is < -8 or > 8 || m.PortStep!=0 && !primary) return false;
+        if(m.NatKind > (byte)NatMappingKind.MultiExit) return false;
         bool validLan = m.LanAddress==0 && m.LanPort==0 ||
             m.LanPort is >= 1024 and <= 65535 && ManagedStun.PrivateV4(Endpoint(m.LanAddress,m.LanPort).Address);
         if(!validLan) return false;
@@ -313,7 +333,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     }
 
     private void Activate(int peerPort,uint peerAddress,ushort secondPort,uint secondAddress,IPEndPoint? v6,
-        sbyte peerPortStep,uint peerLanAddress,ushort peerLanPort)
+        sbyte peerPortStep,NatMappingKind peerNatKind,uint peerLanAddress,ushort peerLanPort)
     {
         if(pendingSocket is null)throw new InvalidOperationException("Mapped socket unavailable");
         var endpoints=new List<IPEndPoint>(ManagedDirectPath.MaxCandidates);
@@ -354,7 +374,10 @@ internal sealed class ManagedDirectRendezvous : IDisposable
                 initialDelayMs: host ? 0 : bond.DirectPunchDelayMs(remote),
                 primaryCandidates: primaryCount,
                 allowPrivateV4: allowPrivateV4,
-                upnpLease: upnp);
+                upnpLease: upnp,
+                localNat: advertisedNatKind,
+                peerNat: peerNatKind,
+                peerPortStep: peerPortStep);
         }
         catch
         {
@@ -394,7 +417,11 @@ internal sealed class ManagedDirectRendezvous : IDisposable
                 deadline = Environment.TickCount64 + 14000;
                 g=m.Guest;
                 h=RandomNumberGenerator.GetBytes(16);
-                stage = Phase.Hello;Send(2);return;
+                stage = Phase.Hello;Send(2);
+                // Parallel gather: start Host STUN/UPnP discovery concurrently with Guest
+                // to halve setup latency and eliminate 5-6s NAT port allocation drift.
+                Gather();
+                return;
             }
             if(host && stage == Phase.Hello && m.Kind==1 && Eq(g,m.Guest) && Empty(m.Host) && HasNoEndpoint(m) && Empty(m.Proof)) {Send(2);return;}
             if(!host && stage == Phase.Hello && m.Kind==2 && Eq(g,m.Guest) && !Empty(m.Host) && !Eq(g,m.Host)
@@ -405,18 +432,21 @@ internal sealed class ManagedDirectRendezvous : IDisposable
             if(!Eq(g,m.Guest)||!Eq(h,m.Host)){Rejected++;return;}
             if(host && stage == Phase.Hello && m.Kind==3 && HasCandidates(m) && !Empty(m.Public) && Empty(m.Proof))
             {
-                gPub=m.Public;guestPort=m.Port;guestAddress=m.Address;guestAlternate=m.AlternateAddress;guestAlternatePort=m.AlternatePort;guestV6=ParseV6(m);guestPortStep=m.PortStep;guestLanAddress=m.LanAddress;guestLanPort=m.LanPort;stage = Phase.GatherHost;Gather();return;
+                gPub=m.Public;guestPort=m.Port;guestAddress=m.Address;guestAlternate=m.AlternateAddress;guestAlternatePort=m.AlternatePort;guestV6=ParseV6(m);guestPortStep=m.PortStep;guestNatKind=(NatMappingKind)m.NatKind;guestLanAddress=m.LanAddress;guestLanPort=m.LanPort;
+                if (hostGathered) CompleteHostOffer();
+                else stage = Phase.GatherHost;
+                return;
             }
             if(!host && stage == Phase.AwaitHost && m.Kind==4 && HasCandidates(m) && !Empty(m.Public))
             {
-                hPub=m.Public;hostPort=m.Port;hostAddress=m.Address;hostAlternate=m.AlternateAddress;hostAlternatePort=m.AlternatePort;hostV6=ParseV6(m);hostPortStep=m.PortStep;hostLanAddress=m.LanAddress;hostLanPort=m.LanPort;Derive(hPub);
+                hPub=m.Public;hostPort=m.Port;hostAddress=m.Address;hostAlternate=m.AlternateAddress;hostAlternatePort=m.AlternatePort;hostV6=ParseV6(m);hostPortStep=m.PortStep;hostNatKind=(NatMappingKind)m.NatKind;hostLanAddress=m.LanAddress;hostLanPort=m.LanPort;Derive(hPub);
                 if(!Eq(Proof(true),m.Proof)){Rejected++;stage = Phase.Failed;ReleasePendingUpnp();pendingSocket?.Dispose();pendingSocket=null;return;}
                 Send(5,proof:Proof(false));
-                Activate(hostPort,hostAddress,hostAlternatePort,hostAlternate,hostV6,hostPortStep,hostLanAddress,hostLanPort);return;
+                Activate(hostPort,hostAddress,hostAlternatePort,hostAlternate,hostV6,hostPortStep,hostNatKind,hostLanAddress,hostLanPort);return;
             }
             if(host && stage == Phase.AwaitProof && m.Kind==5 && HasNoEndpoint(m) && Eq(Proof(false),m.Proof))
             {
-                Activate(guestPort,guestAddress,guestAlternatePort,guestAlternate,guestV6,guestPortStep,guestLanAddress,guestLanPort);return;
+                Activate(guestPort,guestAddress,guestAlternatePort,guestAlternate,guestV6,guestPortStep,guestNatKind,guestLanAddress,guestLanPort);return;
             }
             Rejected++;
         }

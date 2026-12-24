@@ -20,7 +20,29 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
     {
         if (!row.IsNodeReady()) return;
         var badge = row.GetNodeOrNull<EasyTierRosterQuality>(BadgeName);
-        if (EasyTierGameQuality.Current is not { Service: NetHostGameService { IsConnected: true } host } sample)
+        if (EasyTierGameQuality.Current is not { Service: { IsConnected: true } service } sample ||
+            service is not (NetHostGameService or NetClientGameService))
+        {
+            badge?.Deactivate(row);
+            return;
+        }
+
+        bool isHost = service is NetHostGameService;
+        bool isHostPlayer = isHost ? playerId == service.NetId : service is NetClientGameService c && playerId == c.HostNetId;
+        EasyTierNetworkHud.Quality quality;
+        if (isHost)
+        {
+            quality = sample.For(playerId);
+        }
+        else if (isHostPlayer)
+        {
+            quality = sample.For(playerId);
+        }
+        else if (RoomTopologySession.ReadHostQualityForPlayer(service, playerId) is { } reported)
+        {
+            quality = reported;
+        }
+        else
         {
             badge?.Deactivate(row);
             return;
@@ -36,12 +58,14 @@ internal sealed partial class EasyTierRosterQuality : PanelContainer
         }
 
         badge.Activate(row);
-        bool local = playerId == host.NetId;
-        var quality = sample.For(playerId);
-        string value = EasyTierHudText.RosterQuality(local, quality.Rtt, quality.Loss);
+        string value = isHostPlayer && isHost
+            ? EasyTierHudText.RosterQuality(true, quality.Rtt, quality.Loss)
+            : isHostPlayer
+                ? "房主 · " + (EasyTierHudText.ValidDelay(quality.Rtt) ? EasyTierHudText.GameDelay(quality.Rtt) : "— ms")
+                : EasyTierHudText.RosterQuality(false, quality.Rtt, quality.Loss);
         if (badge._text.Text != value)
             badge._text.Text = value;
-        Color color = local ? EasyTierOverlayStyle.Blue : quality.Color;
+        Color color = isHostPlayer && isHost ? EasyTierOverlayStyle.Blue : quality.Color;
         if (!badge._hasColor || badge._lastColor != color)
         {
             badge._lastColor = color;
