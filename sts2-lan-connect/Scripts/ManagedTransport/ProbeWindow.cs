@@ -41,8 +41,38 @@ internal sealed class ProbeWindow<T>(long lifetimeMs, Func<T, T, bool> matches)
         lock (slots)
         {
             Expire(now);
-            slots[cursor] = (value, now, true, countTimeout);
-            cursor = (cursor + 1) % slots.Length;
+            int target = -1;
+            for (int offset = 0; offset < slots.Length; offset++)
+            {
+                int i = (cursor + offset) % slots.Length;
+                if (!slots[i].Pending) { target = i; break; }
+            }
+            if (target < 0)
+            {
+                long oldestUncounted = long.MaxValue;
+                long oldestCounted = long.MaxValue;
+                int uncountedIdx = -1, countedIdx = -1;
+                for (int offset = 0; offset < slots.Length; offset++)
+                {
+                    int i = (cursor + offset) % slots.Length;
+                    ref var entry = ref slots[i];
+                    if (!entry.CountTimeout)
+                    {
+                        if (entry.SentAt < oldestUncounted) { oldestUncounted = entry.SentAt; uncountedIdx = i; }
+                    }
+                    else if (countTimeout && entry.SentAt < oldestCounted)
+                    {
+                        oldestCounted = entry.SentAt;
+                        countedIdx = i;
+                    }
+                }
+                target = uncountedIdx >= 0 ? uncountedIdx : countedIdx;
+                if (target < 0) return;
+                if (slots[target].Pending && slots[target].CountTimeout)
+                    Outcome(true);
+            }
+            slots[target] = (value, now, true, countTimeout);
+            cursor = (target + 1) % slots.Length;
         }
     }
 

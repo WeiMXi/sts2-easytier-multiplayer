@@ -279,6 +279,8 @@ internal static class PacketRepair
             return slot.Data != null && slot.Seq == seq && now - slot.At <= TtlMs ? slot.Data : null;
         }
 
+        private const int MaxCascadeSteps = 96;
+
         internal void PushParity(byte[] parity, long now, List<byte[]> recovered)
         {
             if (parity.Length is < BlockHeader + 1 or > MaxBlockLength) return;
@@ -308,10 +310,30 @@ internal static class PacketRepair
             if (pIdx == 0) groups[idx].P0 ??= parity;
             else groups[idx].P1 ??= parity;
 
+            int cursor = recovered.Count;
             TrySolveGroup(ref groups[idx], now, recovered);
+            Cascade(cursor, now, recovered);
         }
 
         internal void OnDataAdded(ulong seq, long now, List<byte[]> recovered)
+        {
+            int cursor = recovered.Count;
+            SolveGroupsContaining(seq, now, recovered);
+            Cascade(cursor, now, recovered);
+        }
+
+        private void Cascade(int cursor, long now, List<byte[]> recovered)
+        {
+            int steps = 0;
+            while (cursor < recovered.Count && steps < MaxCascadeSteps)
+            {
+                ulong seq = Number(recovered[cursor++]);
+                steps++;
+                SolveGroupsContaining(seq, now, recovered);
+            }
+        }
+
+        private void SolveGroupsContaining(ulong seq, long now, List<byte[]> recovered)
         {
             for (int i = 0; i < groups.Length; i++)
             {
@@ -345,9 +367,9 @@ internal static class PacketRepair
                 int miss = missing[0];
                 byte[]? solved = g.P0 != null
                     ? SolveOne(g.BaseSeq, k, miss, g.P0, coeffIsOne: true, known)
-                    : g.P1 != null
-                        ? SolveOne(g.BaseSeq, k, miss, g.P1, coeffIsOne: false, known)
-                        : null;
+                    : null;
+                if (solved == null && g.P1 != null)
+                    solved = SolveOne(g.BaseSeq, k, miss, g.P1, coeffIsOne: false, known);
                 if (solved != null)
                 {
                     g.P0 = null;
@@ -541,7 +563,12 @@ internal static class PacketRepair
                     var batch = new List<byte[]>(2);
                     bd.OnDataAdded(Number(frame), now, batch);
                     byte[]? legacyRepair = (decoder ??= new Decoder()).Push(frame, now);
-                    if (legacyRepair != null) batch.Add(legacyRepair);
+                    if (legacyRepair != null)
+                    {
+                        bd.StoreData(legacyRepair, now);
+                        batch.Add(legacyRepair);
+                        bd.OnDataAdded(Number(legacyRepair), now, batch);
+                    }
                     AcceptRecovered(batch, output, ref recoveredCount);
                     return false;
                 }
@@ -550,9 +577,13 @@ internal static class PacketRepair
                     byte[]? legacyRepair = (decoder ??= new Decoder()).Push(frame, now);
                     if (legacyRepair != null && seen.Accept(Number(legacyRepair)))
                     {
-                        (blockDecoder ??= new BlockDecoder()).StoreData(legacyRepair, now);
                         output.Add(legacyRepair);
                         recoveredCount++;
+                        var bd = blockDecoder ??= new BlockDecoder();
+                        bd.StoreData(legacyRepair, now);
+                        var batch = new List<byte[]>(2);
+                        bd.OnDataAdded(Number(legacyRepair), now, batch);
+                        AcceptRecovered(batch, output, ref recoveredCount);
                     }
                     return false;
                 }

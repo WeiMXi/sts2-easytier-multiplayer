@@ -33,8 +33,9 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     }
 
     private readonly UdpClient _udp;
-    private volatile UdpClient? _wonSocket;
-    private UdpClient ActiveUdp => _wonSocket ?? _udp;
+    private readonly object _winnerGate = new();
+    private UdpClient? _wonSocket;
+    private Task? _disposeTask;
     private readonly ManagedDirectPath _proof;
     private readonly IPEndPoint[] _peers;
     private readonly IPEndPoint[] _sprayTargets;
@@ -53,6 +54,11 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     private const int BirthdayWaveIntervalMs = 60;
     private const int SpeculativeBatchSize = 3;
     private const int SprayBatchSize = 10;
+    private const int MaxReverseProbeEndpoints = 4;
+    private const long ReverseProbeCooldownMs = 250;
+    private readonly object _reverseGate = new();
+    private readonly (IPEndPoint? Endpoint, long LastAt)[] _reverseProbes = new (IPEndPoint?, long)[MaxReverseProbeEndpoints];
+    private int _reverseCursor;
     private readonly int _initialDelayMs;
     private readonly int _primaryCount;
     private readonly ManagedUpnp.Lease? _upnpLease;
@@ -107,6 +113,69 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     internal bool Busy => _send.Reader.Count >= BusyThreshold;
     internal bool TrySend(byte[] payload, bool isExtra = false) =>
         payload.Length<=1212 && Ready && (!isExtra || !Busy) && _send.Writer.TryWrite(payload);
+
+    internal bool TryAcquireReverseProbe(IPEndPoint endpoint, long now)
+    {
+        lock (_reverseGate)
+        {
+            int freeIdx = -1;
+            int expiredIdx = -1;
+            for (int offset = 0; offset < _reverseProbes.Length; offset++)
+            {
+                int i = (_reverseCursor + offset) % _reverseProbes.Length;
+                var entry = _reverseProbes[i];
+                if (entry.Endpoint is null)
+                {
+                    if (freeIdx < 0) freeIdx = i;
+                    continue;
+                }
+                if (entry.Endpoint.Equals(endpoint))
+                {
+                    if (now - entry.LastAt < ReverseProbeCooldownMs)
+                        return false;
+                    _reverseProbes[i] = (endpoint, now);
+                    return true;
+                }
+                if (expiredIdx < 0 && now - entry.LastAt >= ReverseProbeCooldownMs)
+                    expiredIdx = i;
+            }
+            int target = freeIdx >= 0 ? freeIdx : expiredIdx;
+            if (target < 0) return false;
+            _reverseProbes[target] = (endpoint, now);
+            _reverseCursor = (target + 1) % _reverseProbes.Length;
+            return true;
+        }
+    }
+
+    internal (UdpClient Socket, IPEndPoint? Selected) SnapshotTarget(long now)
+    {
+        lock (_winnerGate)
+            return (_wonSocket ?? _udp, _proof.Selected(now));
+    }
+
+    internal bool ProcessDatagram(UdpClient socket, byte[] buffer, IPEndPoint normalized, long now,
+        out byte[]? reply, out byte[]? game, out bool shouldReverseProbe, out bool claimedWinner)
+    {
+        reply = null;
+        game = null;
+        shouldReverseProbe = false;
+        claimedWinner = false;
+        lock (_winnerGate)
+        {
+            var winner = _wonSocket;
+            if (winner is not null && !ReferenceEquals(winner, socket))
+                return false;
+            (reply, game) = _proof.Receive(buffer, normalized, now);
+            if (_wonSocket is null && _proof.Ready(now))
+            {
+                Volatile.Write(ref _wonSocket, socket);
+                claimedWinner = true;
+            }
+            shouldReverseProbe = reply is not null && _wonSocket is null && !_proof.Ready(now);
+            return true;
+        }
+    }
+
     private async Task TryProbe(UdpClient socket, byte[] probe, IPEndPoint endpoint, CancellationToken ct)
     {
         try
@@ -117,16 +186,6 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         }
         catch (SocketException) { } // One inaccessible family must not cancel the other.
         catch (ObjectDisposedException) { }
-    }
-    private bool TryClaimWinner(UdpClient socket)
-    {
-        if (ReferenceEquals(_wonSocket, socket)) return true;
-        if (Interlocked.CompareExchange(ref _wonSocket, socket, null) == null)
-        {
-            try { _punchLife.Cancel(); } catch (ObjectDisposedException) { }
-            return true;
-        }
-        return ReferenceEquals(_wonSocket, socket);
     }
     private async Task Run(Func<byte[],CancellationToken,Task<bool>> receive)
     {
@@ -139,28 +198,45 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
             {
                 while (!token.IsCancellationRequested)
                 {
-                    bool isWinner = ReferenceEquals(_wonSocket, socket);
+                    var winner = Volatile.Read(ref _wonSocket);
+                    bool isWinner = ReferenceEquals(winner, socket);
+                    if (winner is not null && !isWinner)
+                    {
+                        if (isPrimary)
+                            await Task.Delay(Timeout.Infinite, token);
+                        return;
+                    }
                     if (!isPrimary && !isWinner && punchToken.IsCancellationRequested)
                         return;
-                    var readToken = isPrimary || isWinner ? token : punchToken;
+                    var readToken = isWinner || (isPrimary && punchToken.IsCancellationRequested) ? token : punchToken;
                     UdpReceiveResult datagram;
                     try { datagram = await socket.ReceiveAsync(readToken); }
-                    catch (OperationCanceledException) when (!isPrimary && !ReferenceEquals(_wonSocket, socket) && punchToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested && punchToken.IsCancellationRequested)
                     {
-                        return;
+                        continue;
                     }
                     catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused
                         or SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.MessageSize
                         or SocketError.WouldBlock or SocketError.TryAgain or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable)
                     {
                         // A delayed ICMP error may belong to a different candidate.
-                        await Task.Delay(10, readToken);
+                        try { await Task.Delay(10, readToken); }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested && punchToken.IsCancellationRequested) { }
                         continue;
                     }
                     long now = Environment.TickCount64;
-                    bool wasReady = _proof.Ready(now);
                     var normalized = ManagedStun.Normalize(datagram.RemoteEndPoint);
-                    var (reply, game) = _proof.Receive(datagram.Buffer, normalized, now);
+                    if (!ProcessDatagram(socket, datagram.Buffer, normalized, now,
+                        out var reply, out var game, out bool shouldReverseProbe, out bool claimedWinner))
+                    {
+                        if (isPrimary)
+                            await Task.Delay(Timeout.Infinite, token);
+                        return;
+                    }
+                    if (claimedWinner)
+                    {
+                        try { _punchLife.Cancel(); } catch (ObjectDisposedException) { }
+                    }
                     if (reply is not null || game is not null)
                     {
                         Interlocked.Increment(ref _rx);
@@ -168,36 +244,48 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                     }
                     if (reply is not null)
                     {
+                        var sendToken = ReferenceEquals(Volatile.Read(ref _wonSocket), socket) ? token : readToken;
                         try
                         {
-                            await socket.SendAsync(reply, datagram.RemoteEndPoint, token);
+                            await socket.SendAsync(reply, datagram.RemoteEndPoint, sendToken);
                             Interlocked.Increment(ref _tx);
                             Interlocked.Add(ref _txBytes, reply.Length);
                         }
-                        catch (SocketException) { }
-                        // Immediately probe back the authenticated sender endpoint on this exact socket
-                        // so NAT1/NAT2/UPnP <-> NAT4 completes bidirectional handshake in 1 RTT.
-                        if (!_proof.Ready(now))
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested && punchToken.IsCancellationRequested)
                         {
-                            var reverseProbe = _proof.ProbeImmediate(now);
-                            await TryProbe(socket, reverseProbe, normalized, token);
+                            continue;
                         }
-                    }
-                    if (!wasReady && _proof.Ready(now))
-                    {
-                        if (!TryClaimWinner(socket) && !isPrimary)
-                            return;
+                        catch (SocketException) { }
+                        catch (ObjectDisposedException) { }
+                        // Immediately probe back the authenticated sender endpoint on this exact socket
+                        // so NAT1/NAT2/UPnP <-> NAT4 completes bidirectional handshake in 1 RTT,
+                        // bounded per endpoint and distinct peers so birthday waves cannot overflow ProbeWindow.
+                        if (shouldReverseProbe && Volatile.Read(ref _wonSocket) is null && TryAcquireReverseProbe(normalized, now))
+                        {
+                            if (_proof.ProbeImmediate(now) is { } reverseProbe)
+                            {
+                                try { await TryProbe(socket, reverseProbe, normalized, sendToken); }
+                                catch (OperationCanceledException) when (!token.IsCancellationRequested && punchToken.IsCancellationRequested)
+                                {
+                                    continue;
+                                }
+                            }
+                        }
                     }
                     if (game is not null) await receive(game, token);
                 }
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested || (!isPrimary && punchToken.IsCancellationRequested)) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested || (!isPrimary && !ReferenceEquals(Volatile.Read(ref _wonSocket), socket) && punchToken.IsCancellationRequested)) { }
             catch (ObjectDisposedException) { }
             catch (SocketException) when (!isPrimary) { }
             finally
             {
                 if (!isPrimary)
                 {
+                    if (ReferenceEquals(Volatile.Read(ref _wonSocket), socket) && !token.IsCancellationRequested)
+                    {
+                        try { _life.Cancel(); } catch (ObjectDisposedException) { }
+                    }
                     try { socket.Dispose(); } catch { }
                 }
             }
@@ -244,7 +332,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                        Environment.TickCount64 - started < BirthdayWindowMs)
                 {
                     long now = Environment.TickCount64;
-                    var waveProbe = _proof.ProbeImmediate(now);
+                    if (_proof.ProbeImmediate(now) is not { } waveProbe) break;
                     var observed = _proof.ObservedPeers();
                     for (int s = 0; s < auxSockets.Count && !punchToken.IsCancellationRequested; s++)
                     {
@@ -301,8 +389,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                     if (now - lastVerified > DestroyTimeoutMs) return;
                     if (_proof.Probe(now) is { } probe)
                     {
-                        var selected = _proof.Selected(now);
-                        var activeUdp = ActiveUdp;
+                        var (activeUdp, selected) = SnapshotTarget(now);
                         if (selected is not null) await TryProbe(activeUdp, probe, selected, token);
                         else
                         {
@@ -343,8 +430,8 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                 for (int i = 0; i < 32 && _send.Reader.TryRead(out var frame); i++)
                 {
                     long now = Environment.TickCount64;
-                    if (_proof.Selected(now) is not { } target || _proof.Game(frame, now) is not { } payload) continue;
-                    var activeUdp = ActiveUdp;
+                    var (activeUdp, target) = SnapshotTarget(now);
+                    if (target is null || _proof.Game(frame, now) is not { } payload) continue;
                     try
                     {
                         await activeUdp.SendAsync(payload, ManagedStun.OnSocket(activeUdp, target), token);
@@ -364,21 +451,29 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         catch(SocketException) {}  // fixture link failure never tears down the game
         finally
         {
-            await _life.CancelAsync();
+            try { await _life.CancelAsync(); } catch (ObjectDisposedException) { }
             try{await Task.WhenAll(a,b,c);}catch(OperationCanceledException) when(token.IsCancellationRequested){}
             catch(SocketException){}
         }
     }
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        await _life.CancelAsync();
-        try{await _run;}
+        Task task;
+        lock (_winnerGate)
+            task = _disposeTask ??= DisposeCoreAsync();
+        return new ValueTask(task);
+    }
+    private async Task DisposeCoreAsync()
+    {
+        try { await _life.CancelAsync(); } catch (ObjectDisposedException) { }
+        try { await _run; }
+        catch (OperationCanceledException) { }
         finally
         {
-            _udp.Dispose();
+            try { _udp.Dispose(); } catch (ObjectDisposedException) { }
             _proof.Dispose();
-            _punchLife.Dispose();
-            _life.Dispose();
+            try { _punchLife.Dispose(); } catch (ObjectDisposedException) { }
+            try { _life.Dispose(); } catch (ObjectDisposedException) { }
             if (_upnpLease is not null) await _upnpLease.DisposeAsync();
         }
     }

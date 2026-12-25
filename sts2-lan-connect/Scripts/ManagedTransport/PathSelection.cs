@@ -25,16 +25,17 @@ internal readonly record struct PathQuality(double Rtt, double Jitter, double Lo
 
     internal double Score(RoutingMode mode, bool direct)
     {
-        if (direct && mode == RoutingMode.PreferDirect && !Degraded) return -1;
         if (Samples == 0) return 100_000;
+        if (direct && mode == RoutingMode.PreferDirect && !Degraded) return -1;
         double score = mode switch
         {
             RoutingMode.Stable => Rtt + 4 * Jitter + 2500 * Loss,
             RoutingMode.LowLatency => Rtt + Jitter + 750 * Loss,
             _ => Rtt + 2 * Jitter + 1500 * Loss
         };
-        if (direct && mode == RoutingMode.Automatic && !Degraded && Loss < 0.05)
-            score = Math.Max(0, score - 15);
+        if (Degraded) return score + 10_000;
+        if (direct && mode == RoutingMode.Automatic && Loss < 0.05)
+            score -= 15;
         return score;
     }
 }
@@ -46,6 +47,7 @@ internal sealed class PathSelection
     private int current = -1;
     internal readonly RouteHistory History = new();
     private long since, challengerAt;
+    private long directChallengerAt = -1;
     private int challenger = -1;
     private const long HealthyHoldMs = 10_000, RequiredLeadMs = 6_000, DirectUpgradeLeadMs = 2_500;
     private int failed = -1;
@@ -83,6 +85,8 @@ internal sealed class PathSelection
                 recoverAfter=now+8000;
             }
             bool degraded = available && paths[current]!.Value.Degraded;
+            bool staleIncumbent = available && paths[current]!.Value.Samples == 0;
+            bool unhealthy = degraded || staleIncumbent;
             if (mode == RoutingMode.PreferDirect && paths.Length > 0)
             {
                 if (paths[^1] is { Degraded: true })
@@ -91,54 +95,69 @@ internal sealed class PathSelection
                     avoidDirectUntil = now + 4000;
                 }
                 else if (directWasDegraded && paths[^1] is { Degraded: false } recovered &&
-                    ((now >= avoidDirectUntil && recovered.Samples >= 3) || (recovered.Samples >= 6 && recovered.Loss < 0.02)))
+                    now >= avoidDirectUntil && recovered.Samples >= 3)
                     directWasDegraded = false;
             }
             int best = available ? current : -1;
             double bestScore = available ? paths[current]!.Value.Score(mode, current == paths.Length - 1)
                 : double.PositiveInfinity;
             double incumbent = bestScore;
+            bool priorChallengerValid = false;
+            bool directQualifies = false;
             for (int i = 0; i < paths.Length; i++)
             {
                 if (paths[i] is not { } quality) continue;
-                if (available && !degraded && i==failed && now<recoverAfter) continue;
+                if (available && !unhealthy && i==failed && now<recoverAfter) continue;
                 bool direct = i == paths.Length - 1;
                 bool preferred = direct && mode == RoutingMode.PreferDirect && !directWasDegraded;
-                if (available && i != current && direct && directWasDegraded && mode == RoutingMode.PreferDirect && !degraded)
+                if (available && i != current && direct && directWasDegraded && mode == RoutingMode.PreferDirect && !unhealthy)
                     continue;
-                if (available && i != current && (quality.Samples < 3 || degraded && quality.Degraded && !preferred)) continue;
+                if (available && i != current && (quality.Samples < 3 || (degraded && quality.Degraded && !preferred))) continue;
                 double score = quality.Score(mode, direct);
                 double minGain = direct && current != paths.Length - 1 && !quality.Degraded && quality.Loss < 0.05 ? 5 : 18;
-                if (score < bestScore && (!available || preferred || incumbent - score >= minGain))
+                bool qualifies = !available || unhealthy || preferred || incumbent - score >= minGain;
+                if (available && i == challenger && i != current && !quality.Degraded && score < incumbent && qualifies)
+                    priorChallengerValid = true;
+                if (available && direct && i != current && !quality.Degraded && quality.Loss < 0.05 && score < incumbent && qualifies)
+                    directQualifies = true;
+                if (score < bestScore && qualifies)
                 {
                     bestScore = score;
                     best = i;
                 }
             }
-            if (best == current || !available || degraded)
+            if (best == current || !available || unhealthy)
             {
                 challenger = -1;
+                directChallengerAt = -1;
             }
             else
             {
                 if (challenger != best)
                 {
+                    if (!priorChallengerValid)
+                        challengerAt = now;
                     challenger = best;
-                    challengerAt = now;
                 }
+                if (!directQualifies)
+                    directChallengerAt = -1;
+                else if (directChallengerAt < 0)
+                    directChallengerAt = now;
+
                 bool directUpgrade = best == paths.Length - 1 && current != paths.Length - 1 &&
-                    paths[best] is { Samples: >= 4, Degraded: false };
-                if (directUpgrade)
+                    paths[best] is { Samples: >= 4, Degraded: false, Loss: < 0.05 };
+                if (directUpgrade && directChallengerAt >= 0 && now - directChallengerAt >= DirectUpgradeLeadMs)
                 {
-                    if (now - challengerAt < DirectUpgradeLeadMs)
-                        best = current;
-                    else
-                        challenger = -1;
+                    challenger = -1;
+                    directChallengerAt = -1;
                 }
                 else if (now - since < HealthyHoldMs || now - challengerAt < RequiredLeadMs)
                     best = current;
                 else
+                {
                     challenger = -1;
+                    directChallengerAt = -1;
+                }
             }
             if (best != current)
             {

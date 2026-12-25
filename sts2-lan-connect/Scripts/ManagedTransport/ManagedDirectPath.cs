@@ -35,6 +35,7 @@ internal sealed class ManagedDirectPath : IDisposable
         }
     }
     private readonly object gate=new();
+    private bool disposed;
     private ulong sent, high, seen;
     private readonly ProbeWindow<byte[]> challenges = new(ProbeTimeoutMs,
         static (a, b) => CryptographicOperations.FixedTimeEquals(a, b));
@@ -103,6 +104,7 @@ internal sealed class ManagedDirectPath : IDisposable
     {
         lock(gate)
         {
+            if(disposed) return null;
             if(firstProbeAt < 0) firstProbeAt = now;
             long minInterval = selected is null && now - firstProbeAt < WarmupWindowMs
                 ? WarmupProbeIntervalMs
@@ -114,10 +116,11 @@ internal sealed class ManagedDirectPath : IDisposable
             return Protect(Kind.Probe,challenge);
         }
     }
-    internal byte[] ProbeImmediate(long now)
+    internal byte[]? ProbeImmediate(long now)
     {
         lock(gate)
         {
+            if(disposed) return null;
             if(firstProbeAt < 0) firstProbeAt = now;
             var challenge = RandomNumberGenerator.GetBytes(ChallengeSize);
             challenges.Issue(challenge, now, countTimeout: false);
@@ -126,7 +129,7 @@ internal sealed class ManagedDirectPath : IDisposable
     }
     public byte[]? Game(byte[] data,long now)
     {
-        lock(gate)return now<=validUntil && data.Length is >0 and <=GameMax?Protect(Kind.Game,data):null;
+        lock(gate)return !disposed && now<=validUntil && data.Length is >0 and <=GameMax?Protect(Kind.Game,data):null;
     }
     private bool AcceptCounter(ulong n)
     {
@@ -170,6 +173,7 @@ internal sealed class ManagedDirectPath : IDisposable
         var plaintext=new byte[n];
         lock(gate)
         {
+            if(disposed) return Ignore();
             try
             {
                 Span<byte> nonce=stackalloc byte[12];
@@ -203,5 +207,14 @@ internal sealed class ManagedDirectPath : IDisposable
             return (null,null);
         }
     }
-    public void Dispose(){lock(gate){tx.Dispose();rx.Dispose();}}
+    public void Dispose()
+    {
+        lock(gate)
+        {
+            if(disposed) return;
+            disposed = true;
+            tx.Dispose();
+            rx.Dispose();
+        }
+    }
 }
