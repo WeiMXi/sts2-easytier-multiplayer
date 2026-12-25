@@ -77,9 +77,11 @@ internal static class LanQuickReload
 
     private static void Confirm(NPauseMenu menu)
     {
-        if (_busy || GodotObject.IsInstanceValid(_dialog) || ActiveHost() is not { } host
-            || Engine.GetMainLoop() is not SceneTree tree) return;
+        if (_busy || (GodotObject.IsInstanceValid(_dialog) && !_dialog!.IsQueuedForDeletion()) || ActiveHost() is not { } host
+            || Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root)) return;
 
+        Control? previousFocus = tree.Root.GuiGetFocusOwner();
+        bool startingReload = false;
         var dialog = new ConfirmationDialog
         {
             Title = "快速 SL",
@@ -91,6 +93,8 @@ internal static class LanQuickReload
         _dialog = dialog;
         dialog.Confirmed += () =>
         {
+            startingReload = true;
+            dialog.Hide();
             dialog.QueueFree();
             TaskHelper.RunSafely(ReloadAsync(menu, host));
         };
@@ -100,11 +104,19 @@ internal static class LanQuickReload
             retained.TooltipText = "不退房，保留原联机连接。需要原队伍全员在线。";
             retained.Pressed += () =>
             {
+                startingReload = true;
+                dialog.Hide();
                 dialog.QueueFree();
-                TaskHelper.RunSafely(ReloadWithoutLeavingAsync(menu,host));
+                TaskHelper.RunSafely(ReloadWithoutLeavingAsync(menu, host));
             };
         }
+        dialog.CloseRequested += dialog.QueueFree;
         dialog.Canceled += dialog.QueueFree;
+        dialog.TreeExiting += () =>
+        {
+            if (ReferenceEquals(_dialog, dialog)) _dialog = null;
+            if (!startingReload) EasyTierUi.RestoreFocusDeferred(previousFocus);
+        };
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(dialog);
         dialog.PopupCentered(new Vector2I(520, 0));

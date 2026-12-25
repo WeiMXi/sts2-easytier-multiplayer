@@ -27,6 +27,7 @@ internal static class LanQuickReloadProgress
     private static PanelContainer? _panel;
     private static Label? _message;
     private static string _display = "";
+    private static readonly ProgressOverlayFaultGuard FaultGuard = new();
     private static bool _uiUnavailable;
 
     internal static void BeginHost(EasyTierRoom room) =>
@@ -104,21 +105,22 @@ internal static class LanQuickReloadProgress
 
     internal static void Tick()
     {
-        if (_uiUnavailable) return;
+        long now = System.Environment.TickCount64;
+        if (_uiUnavailable || !FaultGuard.CanRun(now)) return;
         try
         {
-            long now = System.Environment.TickCount64;
             if (_operation is not { } state || now >= state.ShowUntil ||
                 (state.Current == Stage.HostWait && (RunManager.Instance.IsInProgress || !EasyTierSession.IsRunning)))
             {
                 _operation = null;
                 if (GodotObject.IsInstanceValid(_panel)) _panel!.Hide();
+                FaultGuard.RecordHealthy();
                 return;
             }
 
             if (!GodotObject.IsInstanceValid(_panel) || !GodotObject.IsInstanceValid(_message))
             {
-                if (Engine.GetMainLoop() is not SceneTree tree) return;
+                if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root)) return;
                 Build(tree);
             }
 
@@ -138,8 +140,14 @@ internal static class LanQuickReloadProgress
             _panel.OffsetLeft = -width * .5f;
             _panel.OffsetRight = width * .5f;
             _panel.Show();
+            FaultGuard.RecordHealthy();
         }
-        catch { _uiUnavailable = true; /* Never interfere with native reload or join. */ }
+        catch
+        {
+            FaultGuard.RecordFault(now);
+            _uiUnavailable = FaultGuard.IsDisabled;
+            /* Never interfere with native reload or join. */
+        }
     }
 
     private static string TextFor(Stage stage) => stage switch
@@ -154,14 +162,13 @@ internal static class LanQuickReloadProgress
         Stage.GuestHandshake => "正在与续局房主连接并校验版本…",
         Stage.GuestRoster => "版本已校验，正在读取续局存档成员…",
         Stage.GuestReady => "已重连并准备。",
-        Stage.GuestFailed => "未自动重连，可在多人菜单尝试重进上次房间。",
+        Stage.GuestFailed => "未自动重连，可在多人菜单尝试「重进上次远程房间」。",
         _ => ""
     };
 
     private static void Build(SceneTree tree)
     {
         var layer = new CanvasLayer { Name = "Sts2LanQuickReloadProgressLayer", Layer = 60 };
-        tree.Root.AddChild(layer);
         var panel = new PanelContainer
         {
             Name = "Sts2LanQuickReloadProgress", MouseFilter = Control.MouseFilterEnum.Ignore,
@@ -177,6 +184,7 @@ internal static class LanQuickReloadProgress
         panel.AddChild(text);
         layer.AddChild(panel);
         text.AddThemeFontOverride("font", EasyTierNetworkHud.CreateHudFont());
+        tree.Root.AddChild(layer);
         _panel = panel;
         _message = text;
         _display = "";

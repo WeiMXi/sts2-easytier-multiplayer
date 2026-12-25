@@ -125,12 +125,20 @@ internal static class LanProxySync
     private static bool _installed;
     private static int _uiVersion;
 
-    internal static int Version => Book.Version + _uiVersion;
+    internal static int Version => Book.Version + Volatile.Read(ref _uiVersion);
     internal static bool IsFeatureEnabled => Book.Policy.Enabled && !SpectatorSession.IsBusy;
     internal static bool IsHostFeatureEnabled =>
         IsFeatureEnabled && _service is NetHostGameService { IsConnected: true } && _run != null;
     internal static bool IsLocallyTakenOver =>
         IsFeatureEnabled && _service is NetClientGameService { IsConnected: true } client && Book.IsTakenOver(client.NetId);
+    internal static int PendingChoiceCount
+    {
+        get
+        {
+            if (!IsHostFeatureEnabled) return 0;
+            lock (ChoiceGate) return PendingChoices.Count;
+        }
+    }
     internal static bool IsPlayerTakenOver(ulong playerId) => Book.IsTakenOver(playerId);
     internal static IReadOnlyList<string> SnapshotNotices() => Book.SnapshotNotices();
 
@@ -410,7 +418,7 @@ internal static class LanProxySync
                     1, 1, true, fallback.ToArray());
             }
             PendingChoices[__0.NetId] = info;
-            _uiVersion++;
+            Interlocked.Increment(ref _uiVersion);
         }
 
         ulong pid = __0.NetId;
@@ -422,7 +430,7 @@ internal static class LanProxySync
                 if (PendingChoices.TryGetValue(pid, out var existing) && existing.ChoiceId == cid)
                 {
                     PendingChoices.Remove(pid);
-                    _uiVersion++;
+                    Interlocked.Increment(ref _uiVersion);
                 }
             }
         }, TaskContinuationOptions.ExecuteSynchronously);
@@ -625,18 +633,18 @@ internal static class LanProxySync
     internal static void ReclaimLocalControl()
     {
         if (_service is not NetClientGameService { IsConnected: true } client) return;
-        if (!Book.ClearPlayer(client.NetId)) return;
         try
         {
-            client.SendMessage(new LanProxyMessage
+            Book.TryReclaimLocal(client.NetId, () => client.SendMessage(new LanProxyMessage
             {
                 Op = LanProxyOp.ReclaimControl,
                 TargetPlayerId = client.NetId
-            });
+            }));
         }
         catch (Exception ex)
         {
             Log.Warn("SpireLink proxy reclaim send failed: " + ex.GetType().Name);
+            LanConnectPopupUtil.ShowInfo("未能通知房主收回控制权，请检查网络后重试。");
         }
     }
 
@@ -895,7 +903,7 @@ internal static class LanProxySync
         var sync = RunManager.Instance?.RestSiteSynchronizer;
         if (player == null || sync == null || _run?.CurrentRoom?.RoomType != RoomType.RestSite)
         {
-            error = "当前不在营火房间。";
+            error = "当前不在篝火房间。";
             return false;
         }
         string label;
@@ -904,16 +912,18 @@ internal static class LanProxySync
             var options = sync.GetOptionsForPlayer(targetId);
             if (options == null || idx < 0 || idx >= options.Count || !options[idx].IsEnabled)
             {
-                error = "该营火选项当前不可用。";
+                error = "该篝火选项当前不可用。";
                 return false;
             }
             label = FormatLoc(options[idx].Title, options[idx].OptionId);
         }
         else
         {
-            label = "跳过营火";
+            label = "跳过篝火";
         }
 
+        // Auto-enable takeover before sending so any follow-up card selection (e.g. Smith) routes to host cleanly.
+        EnsureTakeoverActive(targetId);
         var msg = new LanProxyMessage
         {
             Op = LanProxyOp.ProxyRestSiteOption,
@@ -923,7 +933,7 @@ internal static class LanProxySync
         };
         if (!BroadcastFromHost(msg, out error)) return false;
         ApplyProxyRestSiteLocal(player, optionIndex);
-        Book.AddNotice($"已代 {ResolveName(targetId)} 执行营火：{label}。");
+        Book.AddNotice($"已代 {ResolveName(targetId)} 执行篝火：{label}。");
         return true;
     }
 
@@ -944,6 +954,8 @@ internal static class LanProxySync
             return false;
         }
         uint pageIndex = EventPageIndexField?.GetValue(sync) is uint p ? p : 0;
+        // Auto-enable takeover before sending so any event-triggered card selection routes to host cleanly.
+        EnsureTakeoverActive(targetId);
         var msg = new LanProxyMessage
         {
             Op = LanProxyOp.ProxyEventOption,
@@ -1116,6 +1128,7 @@ internal static class LanProxySync
         {
             if (optionIndex is int idx)
             {
+                if (idx < 0) return;
                 if (RestChooseOptionMethod?.Invoke(sync, [player, idx]) is Task restTask)
                     ObserveTask(restTask, "rest site option");
             }
@@ -1142,6 +1155,7 @@ internal static class LanProxySync
 
     private static void ApplyProxyEventLocal(Player player, int optionIndex, uint pageIndex, bool isShared)
     {
+        if (optionIndex < 0) return;
         var sync = RunManager.Instance?.EventSynchronizer;
         if (sync == null) return;
         try

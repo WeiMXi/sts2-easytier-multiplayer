@@ -30,7 +30,7 @@ internal static class EasyTierRunRecovery
 
     private static bool ActiveGuestGrace => _active is NetClientGameService && _extended is not null;
     internal static string? TerminalNotice => Now < _terminalUntil
-        ? "原连接已断开。可尝试「重联上次房间」；若无法加入，请等房主开启原存档续局。" : null;
+        ? "原连接已断开。可尝试「重进上次远程房间」；若无法加入，请等房主开启原存档续局。" : null;
     internal static bool ShowCancel => ActiveGuestGrace && _waiting != 0;
     internal static long? SecondsUntilCancel => ShowCancel ? GuestWait.SecondsUntilCancel(Now) : null;
 

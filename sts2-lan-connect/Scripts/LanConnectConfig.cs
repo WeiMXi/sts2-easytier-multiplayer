@@ -151,9 +151,10 @@ internal static class LanConnectConfig
         {
             lock (Sync)
             {
-                if (_data.ExperimentalSpectator == value) return;
+                if (_data.ExperimentalSpectator == value || _loadFailed) return;
+                bool previous = _data.ExperimentalSpectator;
                 _data.ExperimentalSpectator = value;
-                SaveUnsafe();
+                if (!TrySaveUnsafe(out _)) _data.ExperimentalSpectator = previous;
             }
         }
     }
@@ -165,9 +166,10 @@ internal static class LanConnectConfig
         {
             lock (Sync)
             {
-                if (_data.ExperimentalTeammateLoan == value) return;
+                if (_data.ExperimentalTeammateLoan == value || _loadFailed) return;
+                bool previous = _data.ExperimentalTeammateLoan;
                 _data.ExperimentalTeammateLoan = value;
-                SaveUnsafe();
+                if (!TrySaveUnsafe(out _)) _data.ExperimentalTeammateLoan = previous;
             }
         }
     }
@@ -179,9 +181,10 @@ internal static class LanConnectConfig
         {
             lock (Sync)
             {
-                if (_data.ExperimentalLoanTaxCurse == value) return;
+                if (_data.ExperimentalLoanTaxCurse == value || _loadFailed) return;
+                bool previous = _data.ExperimentalLoanTaxCurse;
                 _data.ExperimentalLoanTaxCurse = value;
-                SaveUnsafe();
+                if (!TrySaveUnsafe(out _)) _data.ExperimentalLoanTaxCurse = previous;
             }
         }
     }
@@ -193,10 +196,52 @@ internal static class LanConnectConfig
         {
             lock (Sync)
             {
-                if (_data.ExperimentalHostProxy == value) return;
+                if (_data.ExperimentalHostProxy == value || _loadFailed) return;
+                bool previous = _data.ExperimentalHostProxy;
                 _data.ExperimentalHostProxy = value;
-                SaveUnsafe();
+                if (!TrySaveUnsafe(out _)) _data.ExperimentalHostProxy = previous;
             }
+        }
+    }
+
+    internal static bool TrySaveExperimentalOptions(bool spectator, bool loan, bool taxCurse, bool hostProxy, out string error)
+    {
+        bool effectiveTaxCurse = loan && taxCurse;
+        lock (Sync)
+        {
+            if (_loadFailed)
+            {
+                error = "原配置文件读取失败，为保护原有联机身份未保存实验性选项。";
+                return false;
+            }
+
+            if (_data.ExperimentalSpectator == spectator &&
+                _data.ExperimentalTeammateLoan == loan &&
+                _data.ExperimentalLoanTaxCurse == effectiveTaxCurse &&
+                _data.ExperimentalHostProxy == hostProxy)
+            {
+                error = string.Empty;
+                return true;
+            }
+
+            bool prevSpectator = _data.ExperimentalSpectator;
+            bool prevLoan = _data.ExperimentalTeammateLoan;
+            bool prevTaxCurse = _data.ExperimentalLoanTaxCurse;
+            bool prevHostProxy = _data.ExperimentalHostProxy;
+
+            _data.ExperimentalSpectator = spectator;
+            _data.ExperimentalTeammateLoan = loan;
+            _data.ExperimentalLoanTaxCurse = effectiveTaxCurse;
+            _data.ExperimentalHostProxy = hostProxy;
+
+            if (TrySaveUnsafe(out error))
+                return true;
+
+            _data.ExperimentalSpectator = prevSpectator;
+            _data.ExperimentalTeammateLoan = prevLoan;
+            _data.ExperimentalLoanTaxCurse = prevTaxCurse;
+            _data.ExperimentalHostProxy = prevHostProxy;
+            return false;
         }
     }
 
@@ -230,17 +275,27 @@ internal static class LanConnectConfig
         }
     }
 
-    private static void SaveUnsafe()
+    private static void SaveUnsafe() => TrySaveUnsafe(out _);
+
+    private static bool TrySaveUnsafe(out string error)
     {
-        if(_loadFailed)return;
+        if(_loadFailed)
+        {
+            error="原配置文件读取失败，为保护原有联机身份未保存实验性选项。";
+            return false;
+        }
         try
         {
             WorkshopStorage.Write(ConfigFileName,
                 JsonSerializer.Serialize(_data,new JsonSerializerOptions{WriteIndented=true}), 65536);
+            error=string.Empty;
+            return true;
         }
         catch(Exception ex)
         {
             Log.Warn($"sts2_lan_connect could not persist settings: {ex.GetType().Name}");
+            error="未能保存实验性选项，请检查模组存储空间。";
+            return false;
         }
     }
 }

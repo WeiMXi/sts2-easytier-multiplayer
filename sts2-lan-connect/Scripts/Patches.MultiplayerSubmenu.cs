@@ -265,6 +265,8 @@ internal static class MultiplayerSubmenuPatches
             portrait.Texture = _remoteArtwork;
     }
 
+    private static AcceptDialog? _resumeDialog;
+
     private static void ChooseRemoteResume(NMultiplayerSubmenu submenu)
     {
         if (EasyTierRememberedRooms.Current.Host is null)
@@ -272,7 +274,11 @@ internal static class MultiplayerSubmenuPatches
             OnLanContinuePressed(submenu, remote: true);
             return;
         }
-        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(submenu)) return;
+        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root) || !GodotObject.IsInstanceValid(submenu)) return;
+        if (GodotObject.IsInstanceValid(_resumeDialog) && !_resumeDialog!.IsQueuedForDeletion()) return;
+
+        Control? previousFocus = tree.Root.GuiGetFocusOwner();
+        bool resuming = false;
         var dialog = new AcceptDialog
         {
             Title = "继续远程联机",
@@ -280,8 +286,11 @@ internal static class MultiplayerSubmenuPatches
             DialogAutowrap = true,
             OkButtonText = "取消"
         };
+        _resumeDialog = dialog;
         void Resume(bool renew)
         {
+            resuming = true;
+            dialog.Hide();
             dialog.QueueFree();
             if (GodotObject.IsInstanceValid(submenu) && submenu.IsVisibleInTree()
                 && !EasyTierSession.IsRunning && SaveManager.Instance.HasMultiplayerRunSave)
@@ -292,6 +301,11 @@ internal static class MultiplayerSubmenuPatches
         dialog.Confirmed += dialog.QueueFree;
         dialog.CloseRequested += dialog.QueueFree;
         dialog.Canceled += dialog.QueueFree;
+        dialog.TreeExiting += () =>
+        {
+            if (ReferenceEquals(_resumeDialog, dialog)) _resumeDialog = null;
+            if (!resuming) EasyTierUi.RestoreFocusDeferred(previousFocus);
+        };
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(dialog);
         dialog.PopupCentered(new Vector2I(525, 0));
