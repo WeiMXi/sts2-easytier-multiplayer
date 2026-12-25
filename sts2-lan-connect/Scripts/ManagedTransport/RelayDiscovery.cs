@@ -114,14 +114,26 @@ internal static class RelayDiscovery
         ConnectCallback=async (context,ct)=>new NetworkStream(await OpenPublic(context.DnsEndPoint.Host,context.DnsEndPoint.Port,ct),ownsSocket:true)
     };
 
+    private const int ConnectPerIpTimeoutMs = 1500;
+
     internal static async Task<Socket> OpenPublic(string host,int port,CancellationToken ct)
     {
         var all=await Dns.GetHostAddressesAsync(host,AddressFamily.InterNetwork,ct);
-        foreach(var ip in all.Where(PublicV4).Take(4))
+        return await ConnectFirstAsync(all.Where(PublicV4).Take(4), port, ConnectPerIpTimeoutMs, ct);
+    }
+
+    internal static async Task<Socket> ConnectFirstAsync(IEnumerable<IPAddress> addresses, int port, int perIpTimeoutMs,
+        CancellationToken ct, Func<Socket, IPAddress, int, CancellationToken, ValueTask>? connect = null)
+    {
+        connect ??= static (socket, ip, p, token) => socket.ConnectAsync(ip, p, token);
+        foreach(var ip in addresses)
         {
             var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp){NoDelay=true};
-            try { await socket.ConnectAsync(ip,port,ct); return socket; }
+            using var attempt=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attempt.CancelAfter(perIpTimeoutMs);
+            try { await connect(socket,ip,port,attempt.Token); return socket; }
             catch(SocketException) { socket.Dispose(); }
+            catch(OperationCanceledException) when(!ct.IsCancellationRequested) { socket.Dispose(); }
             catch { socket.Dispose(); throw; }
         }
         throw new IOException("Discovery endpoint has no reachable public IPv4 address");

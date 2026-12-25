@@ -217,74 +217,140 @@ internal static class ManagedStun
         return list.ToArray();
     }
 
-    internal static async Task<Result> Discover(UdpClient udp,CancellationToken ct,bool tryUpnp=false)
+    private const int TotalDiscoverBudgetMs = 5600;
+    private const int V4DiscoverBudgetMs = 3800;
+
+    internal static Task<Result> Discover(UdpClient udp,CancellationToken ct,bool tryUpnp=false)
+    {
+#if STS2_DIRECT_LAB
+        if(FixtureServer is {} fixture)
+            return DiscoverFixture(udp, fixture, ct);
+#endif
+        // Domestic low-latency STUN servers first, with global RFC 8489 fallbacks.
+        (string Host, int Port)[] servers =
+        [
+            ("stun.miwifi.com", 3478),
+            ("stun.chat.bilibili.com", 3478),
+            ("stun.cloudflare.com", 3478),
+            ("stun.hitv.com", 3478),
+            ("stun.qq.com", 3478),
+            ("stun.l.google.com", 19302),
+        ];
+        return DiscoverCore(
+            udp,
+            ct,
+            tryUpnp,
+            TotalDiscoverBudgetMs,
+            V4DiscoverBudgetMs,
+            resolveV4: async token =>
+            {
+                var resolutions = servers.Select(s => Resolve(s.Host, s.Port, token)).ToArray();
+                await Task.WhenAll(resolutions);
+                return resolutions.Select(t => t.Result).OfType<IPEndPoint>().Distinct().ToArray();
+            },
+            resolveV6: token => udp.Client.AddressFamily == AddressFamily.InterNetworkV6
+                ? ResolveV6(token) : Task.FromResult<IPEndPoint?>(null),
+            probeServer: (server, token) => Discover(udp, server, token),
+            localV6Fallback: () => LocalGlobalV6Endpoint(udp),
+            startUpnp: (port, token) => ManagedUpnp.TryMapUdpAsync(port, token));
+    }
+
+#if STS2_DIRECT_LAB
+    private static async Task<Result> DiscoverFixture(UdpClient udp, IPEndPoint fixture, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TotalDiscoverBudgetMs);
+        Result first = new(null,0), second = new(null,0), third = new(null,0), v6 = new(null,0);
+        IPEndPoint? lan = LocalLanEndpoint(udp);
+        try
+        {
+            first=await Discover(udp,fixture,budget.Token);
+            if(FixtureAlternate is {} fallback && !fallback.Equals(fixture))
+                second=await Discover(udp,fallback,budget.Token);
+            if(FixtureThird is {} thirdFixture &&
+               first.Candidate is {} f1 && second.Candidate is {} f2 &&
+               f1.Address.Equals(f2.Address) && f1.Port != f2.Port)
+                third=await Discover(udp,thirdFixture,budget.Token);
+            if(FixtureV6 is {} v6Fixture && udp.Client.AddressFamily==AddressFamily.InterNetworkV6)
+                v6=await Discover(udp,v6Fixture,budget.Token);
+        }
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested){}
+        return Merge(first,second,third,v6,lan,null);
+    }
+#endif
+
+    internal static async Task<Result> DiscoverCore(
+        UdpClient udp,
+        CancellationToken ct,
+        bool tryUpnp,
+        int totalBudgetMs,
+        int v4BudgetMs,
+        Func<CancellationToken, Task<IPEndPoint[]>> resolveV4,
+        Func<CancellationToken, Task<IPEndPoint?>> resolveV6,
+        Func<IPEndPoint, CancellationToken, Task<Result>> probeServer,
+        Func<IPEndPoint?> localV6Fallback,
+        Func<int, CancellationToken, Task<ManagedUpnp.Lease?>> startUpnp)
     {
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(5600);
+        budget.CancelAfter(totalBudgetMs);
         Result first = new(null,0), second = new(null,0), third = new(null,0), v6 = new(null,0);
         ManagedUpnp.Lease? upnp = null;
         Task<ManagedUpnp.Lease?>? upnpTask = null;
         IPEndPoint? lan = LocalLanEndpoint(udp);
         try
         {
-#if STS2_DIRECT_LAB
-            if(FixtureServer is {} fixture)
-            {
-                first=await Discover(udp,fixture,budget.Token);
-                if(FixtureAlternate is {} fallback && !fallback.Equals(fixture))
-                    second=await Discover(udp,fallback,budget.Token);
-                if(FixtureThird is {} thirdFixture &&
-                   first.Candidate is {} f1 && second.Candidate is {} f2 &&
-                   f1.Address.Equals(f2.Address) && f1.Port != f2.Port)
-                    third=await Discover(udp,thirdFixture,budget.Token);
-                if(FixtureV6 is {} v6Fixture && udp.Client.AddressFamily==AddressFamily.InterNetworkV6)
-                    v6=await Discover(udp,v6Fixture,budget.Token);
-                return Merge(first,second,third,v6,lan,null);
-            }
-#endif
             if (tryUpnp && udp.Client.LocalEndPoint is IPEndPoint localEp && localEp.Port is >= 1024 and <= 65535)
-                upnpTask = ManagedUpnp.TryMapUdpAsync(localEp.Port, budget.Token);
-            // Domestic low-latency STUN servers first, with global RFC 8489 fallbacks.
-            var v6Lookup = udp.Client.AddressFamily==AddressFamily.InterNetworkV6
-                ? ResolveV6(budget.Token) : Task.FromResult<IPEndPoint?>(null);
-            (string Host, int Port)[] servers =
-            [
-                ("stun.miwifi.com", 3478),
-                ("stun.chat.bilibili.com", 3478),
-                ("stun.cloudflare.com", 3478),
-                ("stun.hitv.com", 3478),
-                ("stun.qq.com", 3478),
-                ("stun.l.google.com", 19302),
-            ];
-            var resolutions = servers.Select(s => Resolve(s.Host, s.Port, budget.Token)).ToArray();
-            await Task.WhenAll(resolutions);
-            var addresses = resolutions.Select(t => t.Result).OfType<IPEndPoint>().Distinct().ToArray();
-            int nextIdx = 0;
-            while (nextIdx < addresses.Length && first.Candidate is null)
-                first = await Discover(udp, addresses[nextIdx++], budget.Token);
-            while (nextIdx < addresses.Length && second.Candidate is null)
-                second = await Discover(udp, addresses[nextIdx++], budget.Token);
-            if (first.Candidate is { } p1 && second.Candidate is { } p2 &&
-                p1.Address.Equals(p2.Address) && p1.Port != p2.Port)
+                upnpTask = startUpnp(localEp.Port, budget.Token);
+            var v6Lookup = resolveV6(budget.Token);
+            using (var v4Budget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token))
             {
-                while (nextIdx < addresses.Length && third.Candidate is null)
-                    third = await Discover(udp, addresses[nextIdx++], budget.Token);
-                if (third.Candidate is null && addresses.Length > 0)
-                    third = await Discover(udp, new IPEndPoint(addresses[0].Address, 3479), budget.Token);
+                v4Budget.CancelAfter(v4BudgetMs);
+                try
+                {
+                    var addresses = await resolveV4(v4Budget.Token);
+                    int nextIdx = 0;
+                    while (nextIdx < addresses.Length && first.Candidate is null)
+                        first = await probeServer(addresses[nextIdx++], v4Budget.Token);
+                    while (nextIdx < addresses.Length && second.Candidate is null)
+                        second = await probeServer(addresses[nextIdx++], v4Budget.Token);
+                    if (first.Candidate is { } p1 && second.Candidate is { } p2 &&
+                        p1.Address.Equals(p2.Address) && p1.Port != p2.Port)
+                    {
+                        while (nextIdx < addresses.Length && third.Candidate is null)
+                            third = await probeServer(addresses[nextIdx++], v4Budget.Token);
+                        if (third.Candidate is null && addresses.Length > 0)
+                            third = await probeServer(new IPEndPoint(addresses[0].Address, 3479), v4Budget.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (!budget.IsCancellationRequested) { }
             }
-            if (await v6Lookup is { } ipv6) v6 = await Discover(udp, ipv6, budget.Token);
-            if (v6.Candidate is null && LocalGlobalV6Endpoint(udp) is { } localV6)
-                v6 = new Result(localV6, v6.Rejected);
+            if (await v6Lookup is { } ipv6) v6 = await probeServer(ipv6, budget.Token);
             if (upnpTask is not null) upnp = await upnpTask;
         }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested){}
         finally
         {
-            if (upnp is null && upnpTask is { IsCompletedSuccessfully: true })
-                upnp = upnpTask.Result;
+            if (v6.Candidate is null && !ct.IsCancellationRequested && localV6Fallback() is { } localV6)
+                v6 = new Result(localV6, v6.Rejected);
+            if (upnp is null && upnpTask is not null)
+            {
+                if (upnpTask.IsCompletedSuccessfully)
+                    upnp = upnpTask.Result;
+                else
+                {
+                    // An in-flight UPnP AddPortMapping completing after exit would otherwise leak the router mapping.
+                    _ = upnpTask.ContinueWith(static t =>
+                    {
+                        if (t.IsFaulted) { _ = t.Exception; return; }
+                        if (t.IsCompletedSuccessfully && t.Result is { } lateLease)
+                            _ = lateLease.DisposeAsync().AsTask().ContinueWith(
+                                static d => { _ = d.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                }
+            }
             if (upnp is not null && ct.IsCancellationRequested)
             {
-                _ = upnp.DisposeAsync().AsTask().ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                _ = upnp.DisposeAsync().AsTask().ContinueWith(static t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                 upnp = null;
             }
         }
