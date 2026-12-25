@@ -23,20 +23,53 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
     {
         if (!row.IsNodeReady() || !row.IsInsideTree()) return;
         var badge = row.GetNodeOrNull<EasyTierRunRosterQuality>(BadgeName);
+        static void HideBadge(EasyTierRunRosterQuality? existing, NMultiplayerPlayerState target)
+        {
+            if (existing is null) return;
+            existing.ReleaseRowReservation(target);
+            existing.Hide();
+        }
         if (!row.IsVisibleInTree() || RunManager.Instance is not { IsInProgress: true, IsCleaningUp: false } run ||
-            EasyTierGameQuality.Current is not { Service: NetHostGameService { IsConnected: true } host } sample ||
-            !ReferenceEquals(run.NetService, host) ||
-            row.Player is not { } player || player.NetId == 0 || player.NetId == host.NetId ||
+            EasyTierGameQuality.Current is not { Service: { IsConnected: true } service } sample ||
+            service is not (NetHostGameService or NetClientGameService) ||
+            !ReferenceEquals(run.NetService, service) ||
+            row.Player is not { } player || player.NetId == 0 ||
+            (service is NetHostGameService && player.NetId == service.NetId) ||
             // The root HealthBar stretches across the row. Its inner control is the
             // actual compact HP strip (and its local bottom is independent of row height).
             row.GetNodeOrNull<Control>("%HealthBar/HpBarContainer") is not { } bar ||
             !bar.IsVisibleInTree() || bar.Size.X <= 0 || bar.Size.Y <= 0)
         {
-            if (badge is not null)
+            HideBadge(badge, row);
+            return;
+        }
+
+        bool isHostRow = false;
+        EasyTierNetworkHud.Quality quality;
+        if (service is NetHostGameService)
+        {
+            quality = sample.For(player.NetId);
+        }
+        else if (service is NetClientGameService client)
+        {
+            if (client.HostNetId != 0 && player.NetId == client.HostNetId)
             {
-                badge.ReleaseRowReservation(row);
-                badge.Hide();
+                isHostRow = true;
+                quality = sample.For(client.HostNetId);
             }
+            else if (RoomTopologySession.ReadHostQualityForPlayer(client, player.NetId) is { } reported)
+            {
+                quality = reported;
+            }
+            else
+            {
+                HideBadge(badge, row);
+                return;
+            }
+        }
+        else
+        {
+            HideBadge(badge, row);
             return;
         }
 
@@ -47,7 +80,10 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
             badge.Setup(row);
         }
 
-        badge.ApplyQuality(sample.For(player.NetId));
+        if (isHostRow)
+            badge.ApplyDisplay(EasyTierHudText.RunRosterQuality(true, quality.Rtt, quality.Loss), quality);
+        else
+            badge.ApplyQuality(quality);
 
         // Anchor to the visible strip's lower-left edge in the row's local space.
         Vector2 barBottom = bar.GetGlobalTransform() * new Vector2(0, bar.Size.Y);
@@ -95,9 +131,11 @@ internal sealed partial class EasyTierRunRosterQuality : PanelContainer
             row.CustomMinimumSize = new Vector2(minimum.X, _rowHeightBeforeReservation);
     }
 
-    private void ApplyQuality(EasyTierNetworkHud.Quality quality)
+    private void ApplyQuality(EasyTierNetworkHud.Quality quality) =>
+        ApplyDisplay(EasyTierHudText.RunRosterQuality(false, quality.Rtt, quality.Loss), quality);
+
+    private void ApplyDisplay(string text, EasyTierNetworkHud.Quality quality)
     {
-        string text = EasyTierHudText.RosterQuality(false, quality.Rtt, quality.Loss);
         if (_label.Text != text)
         {
             _label.Text = text;

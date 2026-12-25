@@ -69,6 +69,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private bool _open, _stale;
     private string? _readFailureHint;
     private string? _lastSteamStatus;
+    private Viewport? _layoutViewport;
+    private Window? _layoutWindow;
     private int _tab = 2;
 
     internal bool IsExpanded => _open && _source is not null && _miniBlend < 1;
@@ -147,7 +149,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _panel.VisibilityChanged += EndDockDrag;
         _root.VisibilityChanged += PublishChatObstacle;
         _placementHud = this;
-        GetWindow().FocusExited += EndDockDrag;
+        _layoutWindow = GetWindow();
+        if (IsInstanceValid(_layoutWindow)) _layoutWindow.FocusExited += EndDockDrag;
         _dock.MinimumSizeChanged += () => Callable.From(FitDock).CallDeferred();
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 7);
@@ -186,7 +189,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         footerMargin.AddThemeConstantOverride("margin_bottom", 12);
         footerMargin.AddChild(_footer);
         frame.AddChild(footerMargin);
-        GetViewport().SizeChanged += Layout;
+        _layoutViewport = GetViewport();
+        if (IsInstanceValid(_layoutViewport)) _layoutViewport.SizeChanged += Layout;
         Layout();
         SyncTabs();
     }
@@ -198,8 +202,10 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _placementHud = null;
             ChatObstacleChanged?.Invoke();
         }
-        if (IsInstanceValid(GetViewport())) GetViewport().SizeChanged -= Layout;
-        if (IsInstanceValid(GetWindow())) GetWindow().FocusExited -= EndDockDrag;
+        if (_layoutViewport is not null && IsInstanceValid(_layoutViewport)) _layoutViewport.SizeChanged -= Layout;
+        _layoutViewport = null;
+        if (_layoutWindow is not null && IsInstanceValid(_layoutWindow)) _layoutWindow.FocusExited -= EndDockDrag;
+        _layoutWindow = null;
         if (_job is not null) _ = _job.ContinueWith(t => _ = t.Exception,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
     }
@@ -323,7 +329,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         }
     }
 
-    private static bool NativeTransitionBlocksHud()
+    internal static bool NativeTransitionBlocksHud()
     {
         var game = NGame.Instance;
         if (!IsInstanceValid(game)) return false;
@@ -523,6 +529,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _scroll.VerticalScrollMode = _tab == 0 ? ScrollContainer.ScrollMode.Disabled : ScrollContainer.ScrollMode.Auto;
         if (_graphViewport is not null && IsInstanceValid(_graphViewport)) _graphViewport.SetHeight(_scroll.CustomMinimumSize.Y);
         _mini.Fit(view.Y, view.X);
+        PositionHistory(view);
         FitDock();
     }
 
@@ -532,7 +539,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private void FitDock()
     {
-        if (!IsInsideTree() || !IsInstanceValid(_dock)) return;
+        if (!IsInstanceValid(this) || !IsInsideTree() || !IsInstanceValid(_dock)) return;
         // Reset a former larger height after a resize or tab switch. Moving
         // the dock bypasses layout and never runs this size calculation.
         Vector2 min = _dock.GetCombinedMinimumSize();
@@ -544,6 +551,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private void PublishChatObstacle()
     {
+        if (!IsInstanceValid(this) || !IsInstanceValid(_panel) || !IsInstanceValid(_dock) || !IsInstanceValid(_mini)) return;
         Rect2? obstacle = _panel.IsVisibleInTree() ? _dock.GetGlobalRect()
             : _mini.IsVisibleInTree() ? _mini.GetGlobalRect() : null;
         if (_chatObstacle == obstacle) return;
@@ -555,7 +563,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private void PlaceDock()
     {
-        if (!IsInsideTree() || !IsInstanceValid(_dock)) return;
+        if (!IsInstanceValid(this) || !IsInsideTree() || !IsInstanceValid(_dock)) return;
         Vector2 view = GetViewport().GetVisibleRect().Size;
         Vector2 size = _dock.Size;
         Vector2 rightDock = new(view.X - size.X - 16f, DefaultDockTop(view.Y));
@@ -611,7 +619,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         bool moved = _dockGrabOffset.HasValue;
         _dockGrabOffset = null;
         if (IsInstanceValid(_dragHandle)) _dragHandle.MouseDefaultCursorShape = Control.CursorShape.Drag;
-        if (moved && IsInsideTree()) PublishChatObstacle();
+        if (moved && IsInstanceValid(this) && IsInsideTree()) PublishChatObstacle();
     }
 
     private static string DescribeNodes(EasyTierHudSnapshot snapshot, EasyTierHudEndpoint? endpoint)
@@ -662,22 +670,25 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 : LinkSampleOld ? "线路正在刷新 · 显示上次线路记录" : DescribeNodes(_snapshot, _source));
         var frame = GameQuality;
         if (_tab == 2) PaintMiniCards(frame);
-        bool useGameCompact = _tab == 2 && frame is not null && (frame.Host || _snapshot is null);
+        var hostQualityMap = _tab == 2 && frame is { Host: false, Service: NetClientGameService }
+            ? RoomTopologySession.ReadHostQualityMap(frame.Service)
+            : null;
+        bool useGameCompact = _tab == 2 && EasyTierHudText.ShouldUseGameCompact(
+            frame is not null, frame?.Host ?? false, _snapshot is not null, hostQualityMap is not null);
         if (_stale && _readFailureHint is { } reason) status += $" · {reason}";
         if (useGameCompact) status += " · 下方显示游戏实测";
         if (SteamBackupSession.HudStatus() is { } steam) status += " · " + steam;
         if (_status.Text != status) _status.Text = status;
         string footer = _tab switch
         {
-            0 => "点击玩家查看详情 · 拖动平移 · 滚轮缩放。实线＝直连，虚线＝下一跳，数字为链路 RTT。",
+            0 => "点击玩家查看详情 · 拖动节点调位 · 拖动画布平移 · 滚轮缩放。实线＝直连，虚线＝下一跳，数字为链路 RTT。",
             1 => Notes + " 路径仅展示可识别的节点，多于两跳时可能省略。",
-            _ => useGameCompact ? "与成员列表使用同一组游戏心跳 RTT。"
-                : "游戏心跳与直连链路分别标注，未测量显示 —。"
+            _ => EasyTierHudText.CompactFooter(useGameCompact, frame?.Host ?? false, hostQualityMap is not null)
         };
         if (_footer.Text != footer) _footer.Text = footer;
         if (useGameCompact)
         {
-            PaintGameCompact(frame!);
+            PaintGameCompact(frame!, hostQualityMap);
             return;
         }
         if (_snapshot is not { Peers.Count: > 0 } snapshot)
@@ -724,9 +735,9 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         }
         var shared = _tab == 0 ? RoomTopologySession.Read(gameService) : null;
         if (shared is not null)
-            UpdateText(_footer, "房间拓扑 · 房主视角 · 未验证的线路不画连线。拖动平移，滚轮缩放。");
+            UpdateText(_footer, "房间拓扑 · 房主视角 · 未验证的线路不画连线。拖动节点调位，拖动画布平移，滚轮缩放。");
         else if (_tab == 0 && gameService is NetClientGameService)
-            UpdateText(_footer, "房主拓扑尚未收到或已过期 · 显示本机视角。拖动平移，滚轮缩放。");
+            UpdateText(_footer, "房主拓扑尚未收到或已过期 · 显示本机视角。拖动节点调位，拖动画布平移，滚轮缩放。");
         var shown = new EasyTierHudSnapshot(shared ?? rows.ToArray());
         var displayNames = shown.Peers.ToDictionary(p => p.Id, p => shared is not null && p.Local
             ? LanPlayerProfileRegistry.GetKnownName(p.GameId) ?? "房主" : PlayerName(p));
@@ -741,10 +752,12 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             if (!byId.TryGetValue(node.Id, out var current) || current.GameId != node.GameId) return;
             ShowHistory(current, shared is not null);
         }
+        bool isHostService = gameService is NetHostGameService;
+        ulong clientHostNetId = (gameService as NetClientGameService)?.HostNetId ?? 0;
         var layoutPeers = _tab == 2 ? shown.Peers.Where(p => !p.Public) : shown.Peers;
         string layout = (shared is null ? "" : "room\n") + string.Join("\n", layoutPeers.Select(p => _tab == 2
             ? $"{p.Id}|{Nickname(p)}"
-            : $"{p.Id}|{p.GameId}|{p.Local}|{p.Public}|{p.Hops}|{p.ManagedFirstHop}|{p.NextHop}|{p.BackupHop}|{p.Ip}|{p.Name}|{Nickname(p)}|{p.Version}|{p.Nat}|{p.Tunnel}|{Character(p)}|{p.TxBytes is not null || p.RxBytes is not null || p.TxPackets is not null || p.RxPackets is not null}"));
+            : $"{p.Id}|{p.GameId}|{p.Local}|{p.Public}|{p.Hops}|{p.ManagedFirstHop}|{p.NextHop}|{p.BackupHop}|{p.Ip}|{p.Name}|{Nickname(p)}|{p.Version}|{p.Nat}|{p.Tunnel}|{Character(p)}|{p.TxBytes is not null || p.RxBytes is not null || p.TxPackets is not null || p.RxPackets is not null}|{EasyTierHudText.SupportsSteamBackupDisplay(p.Local, p.Public, isHostService, p.GameId, clientHostNetId)}"));
         if (_layouts[_tab] == layout)
         {
             if (_tab == 0)
@@ -778,7 +791,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             _detailGrid.AddThemeConstantOverride("v_separation", DetailCardGutter);
             _body.AddChild(_detailGrid);
             Layout();
-            foreach (var peer in shown.Peers) AddDetails(peer, shown, Nickname, Character(peer));
+            foreach (var peer in shown.Peers) AddDetails(peer, shown, Nickname, Character(peer), gameService);
             _detailGrid.MinimumSizeChanged += () => Callable.From(Layout).CallDeferred();
             Layout();
         }
@@ -815,31 +828,42 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 {
                     var member = _source is { } source ? EasyTierHudRoster.Find(source, peer) : null;
                     ulong id = member?.GameId ?? peer.GameId;
-                    if (id != 0) mapped.TryAdd(id, member is null ? peer :
+                    if (id == 0 && peer.Ip == EasyTierRoom.HostIp && service is NetClientGameService { HostNetId: not 0 } guestClient)
+                        id = guestClient.HostNetId;
+                    if (id != 0) mapped.TryAdd(id, member is null ? peer with { GameId = id } :
                         peer with { Name = member.Name, SteamId = member.SteamId, GameId = id });
                 }
-        string localName = LanPlayerProfileSync.ResolveLocalName();
+        string localName = EasyTierHudText.LocalDisplayName(LanPlayerProfileSync.ResolveLocalName());
         var hostQualityMap = service is NetClientGameService
             ? RoomTopologySession.ReadHostQualityMap(service)
             : null;
+        Dictionary<ulong, EasyTierHudPeer>? sharedByGameId = null;
+        if (service is NetClientGameService && RoomTopologySession.Read(service) is { } sharedTopology)
+        {
+            sharedByGameId = new Dictionary<ulong, EasyTierHudPeer>(sharedTopology.Length);
+            foreach (var sp in sharedTopology)
+                if (!sp.Local && !sp.Public && sp.GameId != 0)
+                    sharedByGameId.TryAdd(sp.GameId, sp);
+        }
         if (hostQualityMap is not null && hostQualityMap.TryGetValue(self, out var selfQuality))
-            rows.Add(new("local", string.IsNullOrWhiteSpace(localName) ? "本机" : localName, characters.GetValueOrDefault(self),
+            rows.Add(new("local", localName, characters.GetValueOrDefault(self),
                 selfQuality.Delay(), selfQuality.Drop, "本机", selfQuality.Color));
         else
-            rows.Add(new("local", string.IsNullOrWhiteSpace(localName) ? "本机" : localName, characters.GetValueOrDefault(self),
+            rows.Add(new("local", localName, characters.GetValueOrDefault(self),
                 "—", "—", "本机", Muted));
         foreach (ulong id in (frame?.Peers.Keys ?? []).Concat(characters.Keys).Concat(mapped.Keys)
             .Concat(hostQualityMap is null ? [] : hostQualityMap.Keys)
             .Where(id => id != 0 && id != self).Distinct())
         {
             var peer = mapped.GetValueOrDefault(id);
+            var sharedPeer = sharedByGameId?.GetValueOrDefault(id);
             string name = LanPlayerProfileRegistry.GetKnownName(id) ?? (peer is not null ? PlayerName(peer) :
                 service is NetClientGameService client && client.HostNetId == id ? "房主" : $"玩家 {rows.Count}");
             var quality = frame?.Peers.ContainsKey(id) == true ? frame.For(id) :
                 hostQualityMap is not null && hostQualityMap.TryGetValue(id, out var reported) ? reported :
                 peer is null ? new(null, null, false) : QualityForPeer(peer);
             rows.Add(new($"player:{id}", name, characters.GetValueOrDefault(id), quality.Delay(), quality.Drop,
-                MiniLink(peer, id), quality.Color));
+                MiniLink(peer, id, sharedPeer, service), quality.Color));
         }
         Vector2 miniView = GetViewport().GetVisibleRect().Size;
         _mini.ShowRows(rows, miniView.Y, miniView.X);
@@ -847,11 +871,20 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         PublishChatObstacle();
     }
 
-    private string MiniLink(EasyTierHudPeer? peer, ulong gameId = 0)
+    private string MiniLink(EasyTierHudPeer? peer, ulong gameId = 0, EasyTierHudPeer? sharedPeer = null,
+        MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService? service = null)
     {
         ulong id = gameId != 0 ? gameId : peer?.GameId ?? 0;
-        string steamSuffix = id != 0 && SteamBackupSession.PeerStatus(id) is { Ready: true } ? " + Steam" : "";
-        if (peer is null) return "链路未知" + steamSuffix;
+        bool allowSteam = EasyTierHudText.SupportsSteamBackupDisplay(
+            isLocal: false, isPublic: false,
+            isHost: service is NetHostGameService,
+            peerGameId: id,
+            clientHostNetId: (service as NetClientGameService)?.HostNetId ?? 0);
+        string steamSuffix = allowSteam && SteamBackupSession.PeerStatus(id) is { Ready: true } ? " + Steam" : "";
+        string? hostRoute = sharedPeer is null
+            ? null
+            : EasyTierHudText.HostReportedMiniLink(sharedPeer.Hops, sharedPeer.NextHop, sharedPeer.ManagedFirstHop);
+        if (peer is null) return (hostRoute ?? "链路未知") + steamSuffix;
         string link;
         if (peer.Tunnel is "P2P UDP/IPv6") link = "IPv6 直连";
         else if (peer.Tunnel is "P2P UDP") link = "IPv4 直连";
@@ -861,19 +894,16 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             link = hop?.Tunnel is "tcp" or "udp" or "wss" or "ws" ? $"{hop.Tunnel.ToUpperInvariant()} 中继" : "中继";
         }
         else if (peer.Hops == 1) link = "直连";
-        else return "链路未知" + steamSuffix;
+        else return (hostRoute ?? "链路未知") + steamSuffix;
         return (LinkSampleOld ? "上次" + link : link) + steamSuffix;
     }
 
-    private void PaintGameCompact(EasyTierGameQuality frame)
+    private void PaintGameCompact(EasyTierGameQuality frame, Dictionary<ulong, Quality>? hostQualityMap)
     {
         ulong self = frame.Service.NetId;
-        var hostQualityMap = frame.Service is NetClientGameService
-            ? RoomTopologySession.ReadHostQualityMap(frame.Service)
-            : null;
         var rows = new List<(ulong Id, string Name, string Delay)>
         {
-            (0, LanPlayerProfileSync.ResolveLocalName(),
+            (0, EasyTierHudText.LocalDisplayName(LanPlayerProfileSync.ResolveLocalName()),
                 hostQualityMap is not null && hostQualityMap.TryGetValue(self, out var selfQ) ? selfQ.Delay() : "本机")
         };
         var added = new HashSet<ulong> { self };
@@ -885,7 +915,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         }
         if (hostQualityMap is not null)
         {
-            foreach (var (id, quality) in hostQualityMap)
+            foreach (var (id, quality) in hostQualityMap.OrderBy(kv => kv.Key))
             {
                 if (!added.Add(id)) continue;
                 string name = LanPlayerProfileRegistry.GetKnownName(id) ?? $"玩家 {rows.Count}";
@@ -960,10 +990,18 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     private Quality QualityForPeer(EasyTierHudPeer peer)
     {
-        if (!peer.Local && !peer.Public && peer.GameId != 0 && GameQuality is { } frame &&
-            (frame.Host || frame.Service is NetClientGameService client && client.HostNetId == peer.GameId))
-            // A missing native heartbeat isn't interchangeable with a direct EasyTier link sample.
-            return frame.For(peer.GameId);
+        if (!peer.Local && !peer.Public && peer.GameId != 0)
+        {
+            var frame = GameQuality;
+            if (frame is not null &&
+                (frame.Host || frame.Service is NetClientGameService client && client.HostNetId == peer.GameId))
+                // A missing native heartbeat isn't interchangeable with a direct EasyTier link sample.
+                return frame.For(peer.GameId);
+            var service = frame?.Service ?? EasyTierSession.GetHudGameService();
+            if (service is NetClientGameService guest && guest.HostNetId != peer.GameId &&
+                RoomTopologySession.ReadHostQualityForPlayer(guest, peer.GameId) is { } reported)
+                return reported;
+        }
         return new Quality(peer.LinkMs, peer.LinkLoss, false, StaleLink: LinkSampleOld);
     }
 
@@ -992,8 +1030,16 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private PanelContainer? _history;
     private void CloseHistory()
     {
-        _history?.QueueFree();
+        if (IsInstanceValid(_history)) _history!.QueueFree();
         _history = null;
+    }
+
+    private void PositionHistory(Vector2 view)
+    {
+        if (!IsInstanceValid(_history)) return;
+        var (width, height, x, y) = EasyTierHudText.ClampCenteredModal(view.X, view.Y, 380f, 400f, 10f);
+        _history!.Size = new Vector2(width, height);
+        _history.Position = new Vector2(x, y);
     }
 
     private void ShowHistory(EasyTierHudPeer peer, bool shared)
@@ -1018,15 +1064,19 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             string route = peer.Hops switch { 1 => "直连", 2 => "中继", _ => "线路未确认" };
             var quality = new Quality(peer.LinkMs, peer.LinkLoss, true);
-            scroll.AddChild(Text($"房主视角 · 点击时快照\n{route} · 游戏心跳\n{quality.Detail}", 16, Ink));
+            var summary = Text($"房主视角 · 点击时快照\n{route} · 游戏心跳\n{quality.Detail}", 16, Ink);
+            summary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            summary.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            scroll.AddChild(summary);
         }
         else
             scroll.AddChild(new EasyTierPeerHistory(peer.Id, _hudFont) { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
-        panel.Size = new Vector2(Math.Min(380, _root.Size.X - 20), Math.Min(400, _root.Size.Y - 20));
-        panel.Position = (_root.Size - panel.Size) / 2;
+        Vector2 view = _root.Size.X > 0 && _root.Size.Y > 0 ? _root.Size : GetViewport().GetVisibleRect().Size;
+        PositionHistory(view);
     }
 
-    private void AddDetails(EasyTierHudPeer peer, EasyTierHudSnapshot all, Func<EasyTierHudPeer, string> nickname, string? character)
+    private void AddDetails(EasyTierHudPeer peer, EasyTierHudSnapshot all, Func<EasyTierHudPeer, string> nickname,
+        string? character, MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService? gameService)
     {
         var card = new PanelContainer
         {
@@ -1105,7 +1155,12 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             policy.MouseFilter = Control.MouseFilterEnum.Pass;
             policy.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
             stack.AddChild(policy);
-            if (!peer.Local)
+            bool showSteamBackup = EasyTierHudText.SupportsSteamBackupDisplay(
+                peer.Local, peer.Public,
+                gameService is NetHostGameService,
+                peer.GameId,
+                (gameService as NetClientGameService)?.HostNetId ?? 0);
+            if (showSteamBackup)
             {
                 var initialSteam = SteamBackupSession.PeerStatus(peer.GameId);
                 lastSteamColor = initialSteam is null ? Muted : initialSteam.Value.Ready ? Teal : Amber;
@@ -1138,8 +1193,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             string exact = count.HasValue ? Exact(count) + (bytes ? " B" : " 包") : "未上报";
             if (output.TooltipText != exact) output.TooltipText = exact;
         }
-        if (!peer.Local && (peer.TxBytes is not null || peer.RxBytes is not null ||
-            peer.TxPackets is not null || peer.RxPackets is not null))
+        if (peer.TxBytes is not null || peer.RxBytes is not null ||
+            peer.TxPackets is not null || peer.RxPackets is not null)
         {
             var meters = new GridContainer { Name = "EasyTierConnectionTraffic", Columns = 2 };
             meters.AddThemeConstantOverride("h_separation", 8);
@@ -1161,10 +1216,10 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 row.AddChild(output);
                 meters.AddChild(row);
             }
-            Meter("UploadBytes", "↑ 流量", "累计上传", peer.TxBytes, true, Blue, out txBytes);
-            Meter("DownloadBytes", "↓ 流量", "累计下载", peer.RxBytes, true, Teal, out rxBytes);
-            Meter("SentPackets", "↑ 包", "发送包数", peer.TxPackets, false, Blue, out txPackets);
-            Meter("ReceivedPackets", "↓ 包", "接收包数", peer.RxPackets, false, Teal, out rxPackets);
+            Meter("UploadBytes", "↑ 流量", peer.Local ? "本机全部链路累计上传" : "累计上传", peer.TxBytes, true, Blue, out txBytes);
+            Meter("DownloadBytes", "↓ 流量", peer.Local ? "本机全部链路累计下载" : "累计下载", peer.RxBytes, true, Teal, out rxBytes);
+            Meter("SentPackets", "↑ 包", peer.Local ? "本机全部链路发送包数" : "发送包数", peer.TxPackets, false, Blue, out txPackets);
+            Meter("ReceivedPackets", "↓ 包", peer.Local ? "本机全部链路接收包数" : "接收包数", peer.RxPackets, false, Teal, out rxPackets);
             stack.AddChild(meters);
             stack.AddChild(EasyTierOverlayStyle.Divider());
         }
@@ -1348,6 +1403,19 @@ internal sealed partial class EasyTierTopologyView : Control
     private const int MaxPerColumn = 5;
     private const int Top = 19;
     private enum WireKind { PrimaryDirect, PrimaryRelay, Backup }
+    private readonly record struct PrimaryEdge(
+        uint ParentId,
+        uint PeerId,
+        Vector2[] Points,
+        Label? Label,
+        int LabelSampleIndex,
+        Vector2 LabelOffset);
+    private readonly record struct BackupEdge(
+        uint ParentId,
+        uint PeerId,
+        Vector2[] Points,
+        Label Label,
+        Vector2 LabelOffset);
     private static readonly Color Blue = EasyTierOverlayStyle.Blue, Violet = EasyTierOverlayStyle.Violet, Mint = EasyTierOverlayStyle.Leaf;
     private static readonly Color SolidTrail = new("#daba73"), RelayTrail = new("#9badce"), BackupTrail = new("#6fa8b8");
     private static StyleBoxFlat? _localCard, _playerCard, _relayCard;
@@ -1355,7 +1423,8 @@ internal sealed partial class EasyTierTopologyView : Control
     private readonly Dictionary<uint, Rect2> _nodes = new();
     private readonly Dictionary<uint, Vector2> _basePositions = new();
     private readonly Dictionary<uint, List<Control>> _nodeControls = new();
-    private readonly List<Label> _edgeLabels = new();
+    private readonly List<PrimaryEdge> _primaryEdges = new();
+    private readonly List<BackupEdge> _backupEdges = new();
     private readonly List<Action<IReadOnlyDictionary<uint, EasyTierHudPeer>>> _edgeRefresh = new();
     private readonly List<(Vector2[] Points, WireKind Kind)> _wires = new();
     private readonly Font? _font;
@@ -1367,7 +1436,6 @@ internal sealed partial class EasyTierTopologyView : Control
     private HashSet<uint> _backupRelays = new();
     private int _firstCount;
     private EasyTierHudPeer? _local;
-    private IReadOnlyDictionary<uint, EasyTierHudPeer>? _lastPeers;
 
     internal (int Local, int Relay, int Player) LegendCounts => _snapshot is null ? default :
         (_snapshot.Peers.Count(p => p.Local), _snapshot.Peers.Count(p => p.Public && !p.Local),
@@ -1375,7 +1443,7 @@ internal sealed partial class EasyTierTopologyView : Control
 
     internal uint? NodeAt(Vector2 point)
     {
-        if (_snapshot is null) return null;
+        if (_snapshot is null || !float.IsFinite(point.X) || !float.IsFinite(point.Y)) return null;
         for (int i = _snapshot.Peers.Count - 1; i >= 0; i--)
         {
             var peer = _snapshot.Peers[i];
@@ -1385,28 +1453,47 @@ internal sealed partial class EasyTierTopologyView : Control
         return null;
     }
 
-    internal EasyTierHudPeer? PlayerAt(Vector2 point) => _snapshot?.Peers.FirstOrDefault(p =>
-        !p.Public && !p.Local && _nodes.TryGetValue(p.Id, out var box) && box.HasPoint(point));
+    internal EasyTierHudPeer? PlayerAt(Vector2 point)
+    {
+        if (_snapshot is null || !float.IsFinite(point.X) || !float.IsFinite(point.Y)) return null;
+        for (int i = _snapshot.Peers.Count - 1; i >= 0; i--)
+        {
+            var peer = _snapshot.Peers[i];
+            if (!peer.Public && !peer.Local && _nodes.TryGetValue(peer.Id, out var box) && box.HasPoint(point))
+                return peer;
+        }
+        return null;
+    }
 
     internal void MoveNode(uint id, Vector2 delta)
     {
-        if (!_nodes.TryGetValue(id, out var box)) return;
+        if (!float.IsFinite(delta.X) || !float.IsFinite(delta.Y) || !_nodes.TryGetValue(id, out var box)) return;
         var nextPos = box.Position + delta;
+        if (_basePositions.TryGetValue(id, out var basePos))
+        {
+            var rawOffset = nextPos - basePos;
+            if (!EasyTierGraphCamera.TrySanitizeNodeOffset(new System.Numerics.Vector2(rawOffset.X, rawOffset.Y), out var clean))
+                return;
+            nextPos = basePos + new Vector2(clean.X, clean.Y);
+            if (_nodeOffsets is not null)
+            {
+                if (clean == System.Numerics.Vector2.Zero) _nodeOffsets.Remove(id);
+                else _nodeOffsets[id] = clean;
+            }
+        }
+        var appliedDelta = nextPos - box.Position;
+        if (appliedDelta == Vector2.Zero) return;
         _nodes[id] = new Rect2(nextPos, box.Size);
         if (_nodeControls.TryGetValue(id, out var controls))
             foreach (var c in controls)
-                c.Position += delta;
-        if (_nodeOffsets is not null && _basePositions.TryGetValue(id, out var basePos))
-        {
-            var offset = nextPos - basePos;
-            _nodeOffsets[id] = new System.Numerics.Vector2(offset.X, offset.Y);
-        }
-        RebuildWires();
+                if (IsInstanceValid(c)) c.Position += appliedDelta;
+        UpdateWires();
         QueueRedraw();
     }
 
     internal void ResetNodePositions()
     {
+        _nodeOffsets?.Clear();
         foreach (var (id, basePos) in _basePositions)
         {
             if (!_nodes.TryGetValue(id, out var box)) continue;
@@ -1414,9 +1501,9 @@ internal sealed partial class EasyTierTopologyView : Control
             _nodes[id] = new Rect2(basePos, box.Size);
             if (_nodeControls.TryGetValue(id, out var controls))
                 foreach (var c in controls)
-                    c.Position += delta;
+                    if (IsInstanceValid(c)) c.Position += delta;
         }
-        RebuildWires();
+        UpdateWires();
         QueueRedraw();
     }
 
@@ -1444,7 +1531,6 @@ internal sealed partial class EasyTierTopologyView : Control
 
     internal void RefreshMetrics(IReadOnlyDictionary<uint, EasyTierHudPeer> peers)
     {
-        _lastPeers = peers;
         foreach (var update in _refresh) update(peers);
         foreach (var update in _edgeRefresh) update(peers);
     }
@@ -1452,6 +1538,8 @@ internal sealed partial class EasyTierTopologyView : Control
     public override void _Ready()
     {
         if (_snapshot is null) return;
+        if (_nodeOffsets is not null)
+            EasyTierGraphCamera.PruneNodeOffsets(_nodeOffsets, _snapshot.Peers.Select(p => p.Id).ToHashSet());
         _local = _snapshot.Peers.FirstOrDefault(p => p.Local);
         var first = _snapshot.Peers.Where(p => !p.Local && p.Hops == 1).ToArray();
         var farther = _snapshot.Peers.Where(p => !p.Local && p.Hops != 1).ToArray();
@@ -1472,13 +1560,13 @@ internal sealed partial class EasyTierTopologyView : Control
             PlaceAt(first[i], firstStartX + subCol * (CardWidth + SubColGap), Top + row * (CardHeight + RowGap));
         }
 
-        // Sort multi-hop peers by their parent next-hop Y to minimize edge crossings.
+        // Sort multi-hop peers by their parent next-hop base Y (unaffected by drag offsets).
         if (farther.Length > 1)
         {
             Array.Sort(farther, (a, b) =>
             {
-                float ay = _nodes.TryGetValue(a.NextHop, out Rect2 ar) ? ar.GetCenter().Y : float.MaxValue;
-                float by = _nodes.TryGetValue(b.NextHop, out Rect2 br) ? br.GetCenter().Y : float.MaxValue;
+                float ay = _basePositions.TryGetValue(a.NextHop, out Vector2 ap) ? ap.Y : float.MaxValue;
+                float by = _basePositions.TryGetValue(b.NextHop, out Vector2 bp) ? bp.Y : float.MaxValue;
                 int cmp = ay.CompareTo(by);
                 return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
             });
@@ -1506,7 +1594,8 @@ internal sealed partial class EasyTierTopologyView : Control
             if (p.BackupHop != 0 && p.BackupHop != p.Id) _backupRelays.Add(p.BackupHop);
         }
 
-        RebuildWires();
+        // Create edge labels before node controls so node text always stays above edge labels during drags.
+        InitEdges();
         foreach (var peer in _snapshot.Peers)
         {
             if (!_nodes.TryGetValue(peer.Id, out Rect2 box)) continue;
@@ -1551,9 +1640,22 @@ internal sealed partial class EasyTierTopologyView : Control
                     _hostPerspective ? "房间线路视图" : "本机", 15, Blue);
                 var localStrategy = PlaceNodeLabel(peer.Id, new Rect2(x, y0 + 89, CardWidth - 24, 20),
                     peer.PacketStrategy ?? "发包状态未知", 13, EasyTierOverlayStyle.Muted);
+                bool hasLocalTraffic = peer.TxBytes is not null || peer.RxBytes is not null ||
+                    peer.TxPackets is not null || peer.RxPackets is not null;
+                Label? localSent = hasLocalTraffic
+                    ? PlaceNodeLabel(peer.Id, new Rect2(x, y0 + 111, CardWidth - 24, 20), "↑ " + peer.Sent, 14, EasyTierOverlayStyle.Ink)
+                    : null;
+                Label? localReceived = hasLocalTraffic
+                    ? PlaceNodeLabel(peer.Id, new Rect2(x, y0 + 132, CardWidth - 24, 20), "↓ " + peer.Received, 14, EasyTierOverlayStyle.Ink)
+                    : null;
                 uint localId = peer.Id;
-                _refresh.Add(peers => EasyTierNetworkHud.UpdateText(localStrategy,
-                    peers[localId].PacketStrategy ?? "发包状态未知"));
+                _refresh.Add(peers =>
+                {
+                    var current = peers[localId];
+                    EasyTierNetworkHud.UpdateText(localStrategy, current.PacketStrategy ?? "发包状态未知");
+                    if (localSent is not null) EasyTierNetworkHud.UpdateText(localSent, "↑ " + current.Sent);
+                    if (localReceived is not null) EasyTierNetworkHud.UpdateText(localReceived, "↓ " + current.Received);
+                });
             }
             else
             {
@@ -1585,15 +1687,11 @@ internal sealed partial class EasyTierTopologyView : Control
         QueueRedraw();
     }
 
-    private void RebuildWires()
+    private void InitEdges()
     {
         if (_snapshot is null) return;
-        foreach (var label in _edgeLabels)
-        {
-            RemoveChild(label);
-            label.QueueFree();
-        }
-        _edgeLabels.Clear();
+        _primaryEdges.Clear();
+        _backupEdges.Clear();
         _edgeRefresh.Clear();
         _wires.Clear();
 
@@ -1601,80 +1699,111 @@ internal sealed partial class EasyTierTopologyView : Control
         {
             if (peer.Hops != 1 && peer.NextHop == 0) continue; // Unknown, not the synthetic local node.
             uint parent = peer.Hops == 1 ? _local?.Id ?? 0 : peer.NextHop;
-            if (parent == peer.Id || !_nodes.TryGetValue(parent, out Rect2 from) ||
-                !_nodes.TryGetValue(peer.Id, out Rect2 to)) continue;
-            bool leftToRight = from.GetCenter().X <= to.GetCenter().X;
-            var a = leftToRight ? new Vector2(from.End.X, from.GetCenter().Y) : new Vector2(from.Position.X, from.GetCenter().Y);
-            var b = leftToRight ? new Vector2(to.Position.X, to.GetCenter().Y) : new Vector2(to.End.X, to.GetCenter().Y);
-            Vector2[] curve = Enumerable.Range(0, 25).Select(i => Curve(a, b, i / 24f)).ToArray();
+            if (parent == peer.Id || !_nodes.ContainsKey(parent) || !_nodes.ContainsKey(peer.Id)) continue;
+
+            var points = new Vector2[25];
             var kind = peer.Hops == 1
                 ? (peer.Public && !_primaryRelays.Contains(peer.Id) && _backupRelays.Contains(peer.Id)
                     ? WireKind.Backup : WireKind.PrimaryDirect)
                 : WireKind.PrimaryRelay;
-            _wires.Add((curve, kind));
-            var livePeer = _lastPeers is not null && _lastPeers.TryGetValue(peer.Id, out var lp) ? lp : peer;
+            _wires.Add((points, kind));
+
+            Label? edgeLabel = null;
+            int sampleIndex = 12;
+            Vector2 labelOffset = Vector2.Zero;
             if (peer.Hops == 1 && !peer.Public)
             {
-                var middle = curve[12];
                 static string DirectLabel(EasyTierHudPeer p) =>
                     p.LinkMs is > 0 ? "主用 · " + EasyTierHudText.Latency(false, null, p.LinkMs) : "主用直连";
-                var edge = PlaceEdgeLabel(new Rect2(middle.X - 52, middle.Y - 26, 104, 21),
-                    DirectLabel(livePeer), 12, SolidTrail, centered: true);
+                edgeLabel = PlaceLabel(new Rect2(0, 0, 104, 21), DirectLabel(peer), 12, SolidTrail, centered: true);
+                sampleIndex = 12;
+                labelOffset = new Vector2(-52, -26);
                 uint id = peer.Id;
-                _edgeRefresh.Add(peers => EasyTierNetworkHud.UpdateText(edge, DirectLabel(peers[id])));
+                var captured = edgeLabel;
+                _edgeRefresh.Add(peers => EasyTierNetworkHud.UpdateText(captured, DirectLabel(peers[id])));
             }
             else if (peer.Hops == 1 && _firstCount <= 4)
             {
-                var middle = curve[12];
-                var edge = PlaceEdgeLabel(new Rect2(middle.X - 34, middle.Y - 26, 68, 21),
-                    livePeer.LinkMs is > 0 ? EasyTierHudText.Latency(false, null, livePeer.LinkMs) : "", 13, Blue, centered: true);
+                edgeLabel = PlaceLabel(new Rect2(0, 0, 68, 21),
+                    peer.LinkMs is > 0 ? EasyTierHudText.Latency(false, null, peer.LinkMs) : "", 13, Blue, centered: true);
+                sampleIndex = 12;
+                labelOffset = new Vector2(-34, -26);
                 uint id = peer.Id;
-                _edgeRefresh.Add(peers => EasyTierNetworkHud.UpdateText(edge, peers[id].LinkMs is > 0
+                var captured = edgeLabel;
+                _edgeRefresh.Add(peers => EasyTierNetworkHud.UpdateText(captured, peers[id].LinkMs is > 0
                     ? EasyTierHudText.Latency(false, null, peers[id].LinkMs) : ""));
             }
             else if (!peer.Public && peer.Hops != 1)
             {
-                var middle = curve[11];
-                PlaceEdgeLabel(new Rect2(middle.X - 24, middle.Y - 22, 48, 19), "主用", 12, SolidTrail, centered: true);
+                edgeLabel = PlaceLabel(new Rect2(0, 0, 48, 19), "主用", 12, SolidTrail, centered: true);
+                sampleIndex = 11;
+                labelOffset = new Vector2(-24, -22);
             }
+            _primaryEdges.Add(new PrimaryEdge(parent, peer.Id, points, edgeLabel, sampleIndex, labelOffset));
 
             if (!peer.Public && peer.BackupHop != 0)
             {
                 bool backupDirect = peer.BackupHop == peer.Id;
                 uint backupParent = backupDirect ? (_local?.Id ?? 0) : peer.BackupHop;
-                if (backupParent != 0 && backupParent != parent &&
-                    _nodes.TryGetValue(backupParent, out Rect2 bFrom))
+                if (backupParent != 0 && backupParent != parent && _nodes.ContainsKey(backupParent))
                 {
-                    Vector2[] bCurve;
-                    Vector2 tagPoint;
-                    if (MathF.Abs(bFrom.GetCenter().X - to.GetCenter().X) > CardWidth * 0.5f)
-                    {
-                        bool bLeftToRight = bFrom.GetCenter().X <= to.GetCenter().X;
-                        var ba = bLeftToRight ? new Vector2(bFrom.End.X, bFrom.GetCenter().Y + 8) : new Vector2(bFrom.Position.X, bFrom.GetCenter().Y + 8);
-                        var bb = bLeftToRight ? new Vector2(to.Position.X, to.GetCenter().Y + 8) : new Vector2(to.End.X, to.GetCenter().Y + 8);
-                        bCurve = Enumerable.Range(0, 25).Select(i => Curve(ba, bb, i / 24f)).ToArray();
-                        tagPoint = bCurve[15];
-                    }
-                    else
-                    {
-                        // Same-column backup (e.g., player is direct in column 1 and backup relay is also in column 1).
-                        float edgeX = Math.Max(bFrom.End.X, to.End.X);
-                        var ba = new Vector2(bFrom.End.X, bFrom.GetCenter().Y);
-                        var bb = new Vector2(to.End.X, to.GetCenter().Y);
-                        var c1 = new Vector2(edgeX + 42, ba.Y);
-                        var c2 = new Vector2(edgeX + 42, bb.Y);
-                        bCurve = Enumerable.Range(0, 25).Select(i =>
-                        {
-                            float t = i / 24f, s = 1 - t;
-                            return s * s * s * ba + 3 * s * s * t * c1 + 3 * s * t * t * c2 + t * t * t * bb;
-                        }).ToArray();
-                        tagPoint = bCurve[12];
-                    }
-                    _wires.Add((bCurve, WireKind.Backup));
-                    PlaceEdgeLabel(new Rect2(tagPoint.X - 32, tagPoint.Y + 4, 64, 19),
+                    var bPoints = new Vector2[25];
+                    _wires.Add((bPoints, WireKind.Backup));
+                    var backupLabel = PlaceLabel(new Rect2(0, 0, 64, 19),
                         backupDirect ? "备用直连" : "备用", 12, BackupTrail, centered: true);
+                    _backupEdges.Add(new BackupEdge(backupParent, peer.Id, bPoints, backupLabel, new Vector2(-32, 4)));
                 }
             }
+        }
+        UpdateWires();
+    }
+
+    private void UpdateWires()
+    {
+        foreach (var edge in _primaryEdges)
+        {
+            if (!_nodes.TryGetValue(edge.ParentId, out Rect2 from) ||
+                !_nodes.TryGetValue(edge.PeerId, out Rect2 to)) continue;
+            bool leftToRight = from.GetCenter().X <= to.GetCenter().X;
+            var a = leftToRight ? new Vector2(from.End.X, from.GetCenter().Y) : new Vector2(from.Position.X, from.GetCenter().Y);
+            var b = leftToRight ? new Vector2(to.Position.X, to.GetCenter().Y) : new Vector2(to.End.X, to.GetCenter().Y);
+            for (int i = 0; i < edge.Points.Length; i++)
+                edge.Points[i] = Curve(a, b, i / 24f);
+            if (edge.Label is not null && IsInstanceValid(edge.Label))
+                edge.Label.Position = edge.Points[edge.LabelSampleIndex] + edge.LabelOffset;
+        }
+
+        foreach (var edge in _backupEdges)
+        {
+            if (!_nodes.TryGetValue(edge.ParentId, out Rect2 bFrom) ||
+                !_nodes.TryGetValue(edge.PeerId, out Rect2 to)) continue;
+            Vector2 tagPoint;
+            if (MathF.Abs(bFrom.GetCenter().X - to.GetCenter().X) > CardWidth * 0.5f)
+            {
+                bool bLeftToRight = bFrom.GetCenter().X <= to.GetCenter().X;
+                var ba = bLeftToRight ? new Vector2(bFrom.End.X, bFrom.GetCenter().Y + 8) : new Vector2(bFrom.Position.X, bFrom.GetCenter().Y + 8);
+                var bb = bLeftToRight ? new Vector2(to.Position.X, to.GetCenter().Y + 8) : new Vector2(to.End.X, to.GetCenter().Y + 8);
+                for (int i = 0; i < edge.Points.Length; i++)
+                    edge.Points[i] = Curve(ba, bb, i / 24f);
+                tagPoint = edge.Points[15];
+            }
+            else
+            {
+                // Same-column backup (e.g., player is direct in column 1 and backup relay is also in column 1).
+                float edgeX = Math.Max(bFrom.End.X, to.End.X);
+                var ba = new Vector2(bFrom.End.X, bFrom.GetCenter().Y);
+                var bb = new Vector2(to.End.X, to.GetCenter().Y);
+                var c1 = new Vector2(edgeX + 42, ba.Y);
+                var c2 = new Vector2(edgeX + 42, bb.Y);
+                for (int i = 0; i < edge.Points.Length; i++)
+                {
+                    float t = i / 24f, s = 1 - t;
+                    edge.Points[i] = s * s * s * ba + 3 * s * s * t * c1 + 3 * s * t * t * c2 + t * t * t * bb;
+                }
+                tagPoint = edge.Points[12];
+            }
+            if (IsInstanceValid(edge.Label))
+                edge.Label.Position = tagPoint + edge.LabelOffset;
         }
     }
 
@@ -1692,9 +1821,19 @@ internal sealed partial class EasyTierTopologyView : Control
     {
         var basePos = new Vector2(x, y);
         _basePositions[peer.Id] = basePos;
-        var pos = _nodeOffsets is not null && _nodeOffsets.TryGetValue(peer.Id, out var saved)
-            ? basePos + new Vector2(saved.X, saved.Y)
-            : basePos;
+        Vector2 pos = basePos;
+        if (_nodeOffsets is not null && _nodeOffsets.TryGetValue(peer.Id, out var saved))
+        {
+            if (EasyTierGraphCamera.TrySanitizeNodeOffset(saved, out var clean))
+            {
+                if (clean != saved) _nodeOffsets[peer.Id] = clean;
+                pos = basePos + new Vector2(clean.X, clean.Y);
+            }
+            else
+            {
+                _nodeOffsets.Remove(peer.Id);
+            }
+        }
         _nodes[peer.Id] = new Rect2(pos, new Vector2(CardWidth, CardHeight));
     }
 
@@ -1702,13 +1841,6 @@ internal sealed partial class EasyTierTopologyView : Control
     {
         var label = PlaceLabel(box, text, size, color, centered);
         TrackNodeControl(id, label);
-        return label;
-    }
-
-    private Label PlaceEdgeLabel(Rect2 box, string text, int size, Color color, bool centered = false)
-    {
-        var label = PlaceLabel(box, text, size, color, centered);
-        _edgeLabels.Add(label);
         return label;
     }
 
