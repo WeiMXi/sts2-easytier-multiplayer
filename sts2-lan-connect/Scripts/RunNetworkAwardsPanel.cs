@@ -135,7 +135,8 @@ internal static class RunNetworkAwardsPanel
         void Apply()
         {
             queued = false;
-            if (!active || !GodotObject.IsInstanceValid(section) || !section.IsVisibleInTree()) return;
+            if (!active || !GodotObject.IsInstanceValid(section) || !section.IsVisibleInTree() ||
+                !GodotObject.IsInstanceValid(ui) || !GodotObject.IsInstanceValid(viewport)) return;
             var visible = buttons.Where(b=>GodotObject.IsInstanceValid(b) && b.IsVisibleInTree()).ToArray();
             if (visible.Length == 0) return;
             float scale = Math.Abs(ui.GetGlobalTransformWithCanvas().Y.Y);
@@ -146,7 +147,7 @@ internal static class RunNetworkAwardsPanel
             float needed = Math.Max(0,bottom + 14*scale - earliest);
             float room = Math.Max(0,viewport.GetVisibleRect().End.Y - 26*scale - latest);
             // An unusually short viewport can still need a small shift.
-            if (needed - room > 1 && center is not null)
+            if (needed - room > 1 && center is not null && GodotObject.IsInstanceValid(center))
             {
                 float shift=(needed-room)/scale;
                 center.OffsetTop -= shift; center.OffsetBottom -= shift;
@@ -319,11 +320,10 @@ internal static class RunNetworkAwardsPanel
             Vector2 cardSize = _outer!.GetCombinedMinimumSize();
             cardSize.X = Math.Max(cardSize.X, 240f);
             _outer.Size = cardSize;
-            float x = anchorRect.Position.X + (anchorRect.Size.X - cardSize.X) * 0.5f;
-            float y = anchorRect.Position.Y - cardSize.Y - 12f;
-            if (y < 12f) y = anchorRect.End.Y + 12f;
-            x = Math.Clamp(x, 12f, Math.Max(12f, viewport.X - cardSize.X - 12f));
-            _outer.Position = new Vector2(MathF.Round(x), MathF.Round(y));
+            var (x, y) = EasyTierHudText.ClampTooltipAboveOrBelow(
+                anchorRect.Position.X, anchorRect.Position.Y, anchorRect.Size.X, anchorRect.Size.Y,
+                cardSize.X, cardSize.Y, viewport.X, viewport.Y, 12f);
+            _outer.Position = new Vector2(x, y);
         }
 
         private void EnsureBuilt()

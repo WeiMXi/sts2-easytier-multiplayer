@@ -195,3 +195,189 @@ catch (EasyTierHudReadException e)
     Check(e.Overview == EasyTierHudIssue.RpcFailed && e.Detail == EasyTierHudIssue.RpcFailed,
         "no CLI fallback without a managed provider");
 }
+
+// --- PR 2 UI helper unit & negative regression tests ---
+
+// 1. Run roster & compact tab formatting (host vs client)
+Check(EasyTierHudText.RunRosterQuality(true, 31.2, 0.025) == "房主 · 31.2 ms"
+    && EasyTierHudText.RunRosterQuality(true, 128.5, 0) == "房主 · 129 ms"
+    && EasyTierHudText.RunRosterQuality(true, 2500, 0) == "房主 · 2.5 s"
+    && EasyTierHudText.RunRosterQuality(true, null, null) == "房主 · — ms"
+    && EasyTierHudText.RunRosterQuality(true, double.NaN, 0.1) == "房主 · — ms"
+    && EasyTierHudText.RunRosterQuality(true, -5, 0) == "房主 · — ms"
+    && EasyTierHudText.RunRosterQuality(false, 128.5, .023) == EasyTierHudText.RosterQuality(false, 128.5, .023)
+    && EasyTierHudText.RunRosterQuality(false, null, null) == "— ms / —%",
+    "run roster formats client host row and teammate rows consistently");
+
+Check(EasyTierHudText.LocalDisplayName(null) == "本机"
+    && EasyTierHudText.LocalDisplayName("") == "本机"
+    && EasyTierHudText.LocalDisplayName("   ") == "本机"
+    && EasyTierHudText.LocalDisplayName("玩家甲") == "玩家甲",
+    "blank local display name falls back to 本机");
+
+Check(EasyTierHudText.ShouldUseGameCompact(hasFrame: true, isHost: true, hasSnapshot: true, hasHostQualityMap: false)
+    && EasyTierHudText.ShouldUseGameCompact(hasFrame: true, isHost: false, hasSnapshot: false, hasHostQualityMap: false)
+    && EasyTierHudText.ShouldUseGameCompact(hasFrame: true, isHost: false, hasSnapshot: true, hasHostQualityMap: true)
+    && !EasyTierHudText.ShouldUseGameCompact(hasFrame: true, isHost: false, hasSnapshot: true, hasHostQualityMap: false)
+    && !EasyTierHudText.ShouldUseGameCompact(hasFrame: false, isHost: true, hasSnapshot: false, hasHostQualityMap: true),
+    "non-host compact tab stays on game compact when hostQualityMap is available even after snapshot loads");
+
+Check(EasyTierHudText.CompactFooter(true, isHost: false, hasHostQualityMap: true).Contains("队友数据来自房主上报", StringComparison.Ordinal)
+    && !EasyTierHudText.CompactFooter(true, isHost: true, hasHostQualityMap: false).Contains("房主上报", StringComparison.Ordinal)
+    && EasyTierHudText.CompactFooter(false, isHost: false, hasHostQualityMap: false).Contains("直连链路", StringComparison.Ordinal),
+    "compact footer clarifies host-reported teammate data on clients");
+
+Check(EasyTierHudText.SupportsSteamBackupDisplay(isLocal: false, isPublic: false, isHost: true, peerGameId: 202, clientHostNetId: 0)
+    && !EasyTierHudText.SupportsSteamBackupDisplay(isLocal: true, isPublic: false, isHost: true, peerGameId: 101, clientHostNetId: 0)
+    && !EasyTierHudText.SupportsSteamBackupDisplay(isLocal: false, isPublic: true, isHost: true, peerGameId: 0, clientHostNetId: 0)
+    && EasyTierHudText.SupportsSteamBackupDisplay(isLocal: false, isPublic: false, isHost: false, peerGameId: 101, clientHostNetId: 101)
+    && !EasyTierHudText.SupportsSteamBackupDisplay(isLocal: false, isPublic: false, isHost: false, peerGameId: 202, clientHostNetId: 101)
+    && !EasyTierHudText.SupportsSteamBackupDisplay(isLocal: false, isPublic: false, isHost: false, peerGameId: 0, clientHostNetId: 101)
+    && !EasyTierHudText.SupportsSteamBackupDisplay(isLocal: false, isPublic: false, isHost: false, peerGameId: 101, clientHostNetId: 0),
+    "Steam backup row only displays on host or on clients for the host peer");
+
+Check(EasyTierHudText.HostReportedMiniLink(1, 1, false) == "直连房主"
+    && EasyTierHudText.HostReportedMiniLink(2, 3, true) == "中继房主"
+    && EasyTierHudText.HostReportedMiniLink(2, 3, false) == "中继房主"
+    && EasyTierHudText.HostReportedMiniLink(0, 0, false) is null
+    && EasyTierHudText.HostReportedMiniLink(2, 0, true) is null,
+    "mini-card host-reported route maps direct, relayed, and unknown hops");
+
+// 2. Topology top-down overlap hit-test
+var overlapBoxes = new EasyTierGraphCamera.HitBox[]
+{
+    new(1, IsPlayer: false, 0, 0, 240, 158),   // local (bottom)
+    new(2, IsPlayer: true, 100, 100, 240, 158), // Player A
+    new(3, IsPlayer: false, 120, 110, 240, 158), // Relay dragged on top of Player A
+    new(4, IsPlayer: true, 180, 130, 240, 158), // Player B dragged on top of Relay & Player A
+};
+var relayOverA = new System.Numerics.Vector2(140, 120); // inside A(2) and Relay(3), outside B(4)
+var bOverRelayAndA = new System.Numerics.Vector2(200, 150); // inside A(2), Relay(3), and B(4)
+Check(EasyTierGraphCamera.HitTestTopNode(overlapBoxes, relayOverA) == 3
+    && EasyTierGraphCamera.HitTestTopPlayer(overlapBoxes, relayOverA) == 2
+    && EasyTierGraphCamera.ResolveClickedPlayer(overlapBoxes, pressedNodeId: 3, relayOverA, moved: false) is null,
+    "clicking relay dragged over player does not open hidden player underneath");
+Check(EasyTierGraphCamera.HitTestTopNode(overlapBoxes, bOverRelayAndA) == 4
+    && EasyTierGraphCamera.HitTestTopPlayer(overlapBoxes, bOverRelayAndA) == 4
+    && EasyTierGraphCamera.ResolveClickedPlayer(overlapBoxes, pressedNodeId: 4, bOverRelayAndA, moved: false) == 4
+    && EasyTierGraphCamera.ResolveClickedPlayer(overlapBoxes, pressedNodeId: 4, bOverRelayAndA, moved: true) is null
+    && EasyTierGraphCamera.ResolveClickedPlayer(overlapBoxes, pressedNodeId: 2, relayOverA, moved: false) is null
+    && EasyTierGraphCamera.HitTestTopNode(overlapBoxes, new System.Numerics.Vector2(float.NaN, 120)) is null,
+    "top-down overlap hit-test selects topmost player and rejects mismatched or dragged releases");
+
+// 3. 5px drag deadzone gating
+var pressed = new System.Numerics.Vector2(100, 100);
+var prevPos = pressed;
+bool moved = false;
+Check(!EasyTierGraphCamera.TryConsumeDragDelta(pressed, prevPos, new System.Numerics.Vector2(103, 102), ref moved, out var d0)
+    && !moved && d0 == System.Numerics.Vector2.Zero
+    && !EasyTierGraphCamera.TryConsumeDragDelta(pressed, prevPos, new System.Numerics.Vector2(105, 100), ref moved, out var d1)
+    && !moved && d1 == System.Numerics.Vector2.Zero,
+    "sub-threshold and exact 5px jitter does not drift nodes or mark moved");
+Check(EasyTierGraphCamera.TryConsumeDragDelta(pressed, prevPos, new System.Numerics.Vector2(106, 102), ref moved, out var d2)
+    && moved && d2 == new System.Numerics.Vector2(6, 2),
+    "crossing 5px deadzone applies full accumulated delta from press point");
+prevPos = new System.Numerics.Vector2(106, 102);
+Check(EasyTierGraphCamera.TryConsumeDragDelta(pressed, prevPos, new System.Numerics.Vector2(110, 105), ref moved, out var d3)
+    && d3 == new System.Numerics.Vector2(4, 3)
+    && !EasyTierGraphCamera.TryConsumeDragDelta(pressed, prevPos, new System.Numerics.Vector2(float.NaN, 105), ref moved, out _),
+    "post-threshold drag applies incremental deltas and ignores non-finite motion");
+
+// 4. Zero-scale, NaN, and unbounded NodeOffsets sanitization
+Check(!EasyTierGraphCamera.TryScreenToGraph(new(50, 50), System.Numerics.Vector2.Zero, System.Numerics.Vector2.Zero, out _)
+    && !EasyTierGraphCamera.TryScreenToGraph(new(50, 50), System.Numerics.Vector2.Zero, new(0f, 1f), out _)
+    && !EasyTierGraphCamera.TryScreenToGraph(new(50, 50), System.Numerics.Vector2.Zero, new(-1f, 1f), out _)
+    && !EasyTierGraphCamera.TryScreenToGraph(new(50, 50), System.Numerics.Vector2.Zero, new(float.NaN, 1f), out _)
+    && !EasyTierGraphCamera.TryScreenDeltaToGraph(new(10, 10), System.Numerics.Vector2.Zero, out _)
+    && !EasyTierGraphCamera.TryScreenDeltaToGraph(new(float.PositiveInfinity, 10), System.Numerics.Vector2.One, out _)
+    && EasyTierGraphCamera.TryScreenToGraph(new(60, 40), new(10, 20), new(2, 2), out var mappedPt)
+    && mappedPt == new System.Numerics.Vector2(25, 10)
+    && EasyTierGraphCamera.TryScreenDeltaToGraph(new(10, -6), new(2, 2), out var mappedDelta)
+    && mappedDelta == new System.Numerics.Vector2(5, -3),
+    "screen-to-graph coordinate and delta conversion guards zero, negative, and non-finite scales");
+
+var offsetCam = new EasyTierGraphCamera();
+Check(!offsetCam.SetNodeOffset(1, new(float.NaN, 10), out _)
+    && !offsetCam.SetNodeOffset(1, new(10, float.PositiveInfinity), out _)
+    && offsetCam.NodeOffsets.Count == 0
+    && offsetCam.SetNodeOffset(1, new(999999f, -999999f), out var clampedOff)
+    && clampedOff == new System.Numerics.Vector2(EasyTierGraphCamera.MaxNodeOffset, -EasyTierGraphCamera.MaxNodeOffset)
+    && offsetCam.NodeOffsets[1] == clampedOff,
+    "NodeOffsets rejects NaN/Infinity and clamps unbounded coordinates");
+offsetCam.NodeOffsets[2] = new(float.NaN, 0);
+offsetCam.NodeOffsets[3] = new(50, 60);
+offsetCam.NodeOffsets[4] = new(99999f, 20);
+offsetCam.PruneNodeOffsets(new System.Collections.Generic.HashSet<uint> { 1, 2, 4 });
+Check(offsetCam.NodeOffsets.Count == 2 && !offsetCam.NodeOffsets.ContainsKey(2) && !offsetCam.NodeOffsets.ContainsKey(3)
+    && offsetCam.NodeOffsets[4] == new System.Numerics.Vector2(EasyTierGraphCamera.MaxNodeOffset, 20),
+    "PruneNodeOffsets drops stale/non-finite entries and clamps oversized survivors");
+Check(offsetCam.SetNodeOffset(1, System.Numerics.Vector2.Zero, out _) && !offsetCam.NodeOffsets.ContainsKey(1),
+    "zero node offset removes entry cleanly");
+offsetCam.Resize(new(600, 400), new(800, 500));
+var beforeBadCam = (offsetCam.Zoom, offsetCam.Offset);
+offsetCam.Pan(new(float.NaN, 5));
+offsetCam.ZoomAt(new(float.PositiveInfinity, 10), 1.2f);
+offsetCam.ZoomAt(new(100, 100), 0f);
+Check((offsetCam.Zoom, offsetCam.Offset) == beforeBadCam, "camera ignores non-finite pan/zoom inputs");
+
+// 5. Responsive banner, modal, and tooltip clamping
+Check(EasyTierHudText.ResponsiveWidth(1920, 24, 240, 460) == 460f
+    && EasyTierHudText.ResponsiveWidth(400, 24, 240, 460) == 376f
+    && EasyTierHudText.ResponsiveWidth(200, 24, 240, 460) == 240f
+    && EasyTierHudText.ResponsiveWidth(0, 24, 240, 460) == 240f
+    && EasyTierHudText.ResponsiveWidth(float.NaN, 24, 240, 460) == 240f,
+    "responsive banner width clamps viewport.X - 24 into [240, 460]");
+
+var modalNormal = EasyTierHudText.ClampCenteredModal(1280, 720, 380, 400, 10);
+var modalSmall = EasyTierHudText.ClampCenteredModal(300, 240, 380, 400, 10);
+var modalTiny = EasyTierHudText.ClampCenteredModal(12, 12, 380, 400, 10);
+Check(modalNormal == (380f, 400f, 450f, 160f)
+    && modalSmall == (280f, 220f, 10f, 10f)
+    && modalTiny.Width >= 1f && modalTiny.Height >= 1f,
+    "history modal clamps and centers across normal, small, and tiny viewports");
+
+var tipAbove = EasyTierHudText.ClampTooltipAboveOrBelow(500, 400, 64, 64, 248, 140, 1920, 1080, 12);
+var tipFlippedAndClamped = EasyTierHudText.ClampTooltipAboveOrBelow(10, 40, 64, 64, 248, 220, 400, 280, 12);
+var tipShortScreen = EasyTierHudText.ClampTooltipAboveOrBelow(350, 20, 64, 64, 248, 300, 400, 200, 12);
+Check(tipAbove.Y == 248f
+    && tipFlippedAndClamped.X == 12f && tipFlippedAndClamped.Y == 48f
+    && tipShortScreen.X == 140f && tipShortScreen.Y == 12f,
+    "award hover tooltip flips below near top and clamps both X and Y inside viewport");
+
+// 6. Peer history sample sanitization & chart plotting
+Check(EasyTierHudText.FormatNonNegativeBytes(-1) == "0 B"
+    && EasyTierHudText.FormatNonNegativeBytes(long.MinValue) == "0 B"
+    && EasyTierHudText.FormatNonNegativeBytes(0) == "0 B"
+    && EasyTierHudText.FormatNonNegativeBytes(2048) == "2.0 KiB",
+    "peer history byte formatter clamps negative values to 0 B");
+
+var dirtySamples = new double?[] { null, 20, double.NaN, double.PositiveInfinity, double.NegativeInfinity, -10, 40 };
+var stats = EasyTierHudText.SummarizeDelaySamples(dirtySamples);
+Check(stats.Count == 2 && Math.Abs(stats.Average - 30.0) < 1e-6 && Math.Abs(stats.Max - 40.0) < 1e-6
+    && Math.Abs(EasyTierHudText.ChartTopMs(dirtySamples) - 40.0) < 1e-6
+    && EasyTierHudText.SummarizeDelaySamples([null, double.NaN, -1]).Count == 0
+    && Math.Abs(EasyTierHudText.ChartTopMs([null, double.NaN]) - 10.0) < 1e-6,
+    "peer history delay summary and chart top ignore nulls, negatives, NaN, and Infinity");
+
+Check(!EasyTierHudText.TryPlotDelayPoint(20, 0, 10, 6, 56, 40, out _, out _)
+    && !EasyTierHudText.TryPlotDelayPoint(20, 0, 10, 100, 8, 40, out _, out _)
+    && !EasyTierHudText.TryPlotDelayPoint(double.NaN, 0, 10, 100, 56, 40, out _, out _)
+    && !EasyTierHudText.TryPlotDelayPoint(-5, 0, 10, 100, 56, 40, out _, out _)
+    && EasyTierHudText.TryPlotDelayPoint(20, 0, 1, 106, 56, 40, out float singleX, out float singleY)
+    && MathF.Abs(singleX - 3f) < 1e-4f && MathF.Abs(singleY - 28f) < 1e-4f
+    && EasyTierHudText.TryPlotDelayPoint(40, 9, 10, 106, 56, 40, out float lastX, out float lastY)
+    && MathF.Abs(lastX - 103f) < 1e-4f && MathF.Abs(lastY - 4f) < 1e-4f,
+    "peer history chart guards small plot sizes and non-finite points, scaling X by length - 1");
+
+// 7. RelicSeats(0) / negative count & positive template size fallback
+Check(EasyTierHudText.ComputeRelicSeats(0, 900, 580).Length == 0
+    && EasyTierHudText.ComputeRelicSeats(-5, 900, 580).Length == 0,
+    "RelicSeats returns empty for zero and negative counts without throwing");
+var relic16 = EasyTierHudText.ComputeRelicSeats(16, 0, 0);
+Check(relic16.Length == 16 && relic16.All(s => s.Width > 0 && s.Height > 0 && s.X >= 0 && s.X + s.Width <= 1920.1f),
+    "RelicSeats falls back to 1920x1080 on non-positive viewport and fits 16 relics");
+Check(EasyTierHudText.ResolvePositiveSize(160, 140, 80, 80, 128, 128) == (160f, 140f)
+    && EasyTierHudText.ResolvePositiveSize(0, -1, 90, 0, 128, 128) == (90f, 128f)
+    && EasyTierHudText.ResolvePositiveSize(float.NaN, float.PositiveInfinity, 0, -2, 128, 128) == (128f, 128f),
+    "relic template size resolution falls back cleanly from invalid/zero sizes");
+
