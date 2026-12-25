@@ -43,8 +43,133 @@ wait.Clear();
 Check(wait.ShouldCheck(35_000) && wait.ElapsedSeconds(35_000) is null,
     "re-binding or Quick SL discards the old polling and cancellation eligibility");
 
+// LanConnectConfig atomic experimental options save, failed-load protection, and write-failure rollback.
+{
+    var storage = MegaCrit.Sts2.Core.Modding.ModStorage.For("sts2_lan_connect");
+    storage.Reset();
+    Sts2LanConnect.Scripts.LanConnectConfig.Load();
+
+    Check(!Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalSpectator &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalTeammateLoan &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalLoanTaxCurse &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
+        "experimental options default to false on fresh config");
+
+    // Atomic save performs exactly 1 write and normalizes taxCurse when loan is false.
+    Check(Sts2LanConnect.Scripts.LanConnectConfig.TrySaveExperimentalOptions(true, false, true, true, out string err)
+          && err.Length == 0 && storage.WriteCount == 1,
+        "TrySaveExperimentalOptions persists all four flags in a single atomic write");
+    Check(Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalSpectator &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalTeammateLoan &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalLoanTaxCurse &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
+        "TrySaveExperimentalOptions forces taxCurse false when loan is disabled");
+
+    // Idempotent save with unchanged values performs 0 additional writes.
+    Check(Sts2LanConnect.Scripts.LanConnectConfig.TrySaveExperimentalOptions(true, false, false, true, out err)
+          && err.Length == 0 && storage.WriteCount == 1,
+        "TrySaveExperimentalOptions skips redundant write when values are unchanged");
+
+    // Write failure rolls back all 4 in-memory fields and returns an actionable error.
+    storage.RejectWrite = true;
+    Check(!Sts2LanConnect.Scripts.LanConnectConfig.TrySaveExperimentalOptions(false, true, true, false, out err)
+          && !string.IsNullOrWhiteSpace(err),
+        "TrySaveExperimentalOptions surfaces write failure with non-empty error");
+    Check(Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalSpectator &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalTeammateLoan &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalLoanTaxCurse &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
+        "TrySaveExperimentalOptions rolls back _data when WorkshopStorage.Write fails");
+
+    // Individual setter also rolls back on write failure.
+    Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy = false;
+    Check(Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
+        "individual experimental setter rolls back on write failure");
+
+    // Enabling write again succeeds and survives a fresh Load().
+    storage.RejectWrite = false;
+    Check(Sts2LanConnect.Scripts.LanConnectConfig.TrySaveExperimentalOptions(false, true, true, true, out err)
+          && err.Length == 0 && storage.WriteCount == 2,
+        "TrySaveExperimentalOptions succeeds once storage recovers");
+    Sts2LanConnect.Scripts.LanConnectConfig.Load();
+    Check(!Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalSpectator &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalTeammateLoan &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalLoanTaxCurse &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
+        "saved experimental options round-trip across Load()");
+
+    // Failed Load() (_loadFailed == true) blocks TrySaveExperimentalOptions without clobbering disk or mutating _data.
+    storage.RawSet("config.json", "{corrupt-json");
+    int writesBeforeFailedLoad = storage.WriteCount;
+    Sts2LanConnect.Scripts.LanConnectConfig.Load();
+    Check(!Sts2LanConnect.Scripts.LanConnectConfig.TrySaveExperimentalOptions(true, false, false, false, out err)
+          && !string.IsNullOrWhiteSpace(err)
+          && storage.WriteCount == writesBeforeFailedLoad
+          && storage.ReadText("config.json") == "{corrupt-json",
+        "TrySaveExperimentalOptions rejects when _loadFailed without overwriting config.json");
+    Check(!Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalSpectator &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalTeammateLoan &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalLoanTaxCurse &&
+          Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
+        "TrySaveExperimentalOptions leaves _data untouched when _loadFailed");
+}
+
 static void Check(bool pass, string text)
 {
     if (!pass) throw new Exception(text);
     Console.WriteLine("PASS " + text);
+}
+
+namespace Godot
+{
+    public struct Vector2(float x, float y)
+    {
+        public float X = x;
+        public float Y = y;
+    }
+}
+
+namespace MegaCrit.Sts2.Core.Logging
+{
+    public static class Log
+    {
+        public static void Warn(string text) { }
+    }
+}
+
+namespace MegaCrit.Sts2.Core.Modding
+{
+    internal sealed class ModStorage
+    {
+        private static readonly ModStorage Instance = new();
+        private readonly Dictionary<string, string> _files = new();
+        internal int WriteCount { get; private set; }
+        internal bool RejectWrite { get; set; }
+        internal static ModStorage For(string id) => Instance;
+        internal void Reset() { _files.Clear(); WriteCount = 0; RejectWrite = false; }
+        internal void RawSet(string name, string text) => _files[name] = text;
+        internal bool Exists(string name) => _files.ContainsKey(name);
+        internal string? ReadText(string name) => _files.GetValueOrDefault(name);
+        internal bool ModFolderFileExists(string name) => false;
+        internal string? ReadModFolderText(string name) => null;
+        internal void WriteText(string name, string text)
+        {
+            if (RejectWrite) throw new IOException("simulated write failure");
+            WriteCount++;
+            _files[name] = text;
+        }
+    }
+}
+
+namespace Sts2LanConnect.Scripts
+{
+    internal static class LanPlayerProfileRegistry
+    {
+        internal static string NormalizeDisplayName(string? name) => (name ?? string.Empty).Trim();
+    }
+
+    internal static class LanPlayerProfileSync
+    {
+        internal static void MarkLocalProfileDirty() { }
+    }
 }

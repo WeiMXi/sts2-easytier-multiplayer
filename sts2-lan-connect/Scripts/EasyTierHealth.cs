@@ -46,7 +46,7 @@ internal static partial class EasyTierNodeSettings
             try
             {
                 var (text, _, kind) = await ProbeEndpointAsync(target.Uri.AbsoluteUri, ct, target.Discovered);
-                string note = kind == ProbeKind.Skipped ? "UDP 需实际联机验证" : text;
+                string note = kind == ProbeKind.Skipped ? "该协议暂不支持主动握手测速" : text;
                 return (Line: $"中继 {i+1} · {note}", Kind: kind);
             }
             finally { limit.Release(); }
@@ -59,7 +59,7 @@ internal static partial class EasyTierNodeSettings
             : keys is { Length: 0 } ? "旧房间码缺少中继信息，请向房主索取新版房间码"
             : targets.Length == 0 ? "没有共同中继，请和房主核对已勾选节点"
             : ok > 0 ? $"{ok} 个节点通过 EasyTier 握手检查，可尝试联机"
-            : results.Any(r => r.Kind == ProbeKind.Skipped) ? "尚未确认可达线路，UDP 节点需实际联机验证"
+            : results.Any(r => r.Kind == ProbeKind.Skipped) ? "尚未确认可达线路，所选节点需实际联机验证"
             : "节点连接失败，请检查网络或更换节点";
         string localNames = string.Join("\n", targets.Select((e,i) => $"中继 {i+1} · {e.Uri.Authority}"));
         return new(summary, string.Join("\n", lines), localNames);
@@ -68,6 +68,8 @@ internal static partial class EasyTierNodeSettings
     private static void ShowHealth(PanelContainer panel, VBoxContainer shell, string[] selected,
         string strategy, bool direct)
     {
+        if (panel.FindChild("HealthPanel", false, false) is Node existing && !existing.IsQueuedForDeletion()) return;
+        const string exportButtonLabel = "复制脱敏报告 · 含当前或最近一次连接摘要";
         shell.Hide();
         var box = new VBoxContainer { Name = "HealthPanel" };
         panel.AddChild(box);
@@ -94,7 +96,7 @@ internal static partial class EasyTierNodeSettings
             body.AddChild(label);
             return label;
         }
-        var summary = Line("检查本地 UDP 和所选节点。端口连通与 TLS 握手不能保证加入房间或建立直连。");
+        var summary = Line("检查本机 UDP 绑定与所选节点的 EasyTier 握手连通性（支持 tcp/udp/wss）。握手成功仅说明节点可达，不保证房间存在或直连成功。");
         var more = new Button { Text = "查看检查明细", ToggleMode = true, Visible = false };
         body.AddChild(more);
         var details = Line("");
@@ -103,7 +105,7 @@ internal static partial class EasyTierNodeSettings
         Result? finished = null;
         var saved = Line("");
         saved.Name = "HealthReport";
-        var export = new Button { Name = "ExportHealth", Text = "复制脱敏报告 · 含当前或最近一次连接摘要", Disabled = true };
+        var export = new Button { Name = "ExportHealth", Text = exportButtonLabel, Disabled = true };
         var save = new Button { Name = "SaveHealth", Text = "保存脱敏报告和近期日志到游戏存储", Disabled = true };
         box.AddChild(export);
         box.AddChild(save);
@@ -126,12 +128,21 @@ internal static partial class EasyTierNodeSettings
             }
             if (disposeNow) lifetime.Dispose();
         };
-        back.Pressed += () => { box.QueueFree(); shell.Show(); };
+        back.Pressed += () =>
+        {
+            box.Hide();
+            if (box.GetParent() == panel) panel.RemoveChild(box);
+            box.QueueFree();
+            shell.Show();
+            if (shell.FindChild("HealthCheck", true, false) is Control healthButton)
+                EasyTierUi.RestoreFocusDeferred(healthButton);
+        };
         run.GrabFocus();
         void Reset()
         {
             finished = null;
             export.Disabled = save.Disabled = true;
+            export.Text = exportButtonLabel;
             more.ButtonPressed = more.Visible = false;
             details.Text = saved.Text = summary.Text = "";
         }
@@ -211,8 +222,15 @@ internal static partial class EasyTierNodeSettings
                 }
                 else
                 {
-                    saved.Text = file.ToString();
-                    DisplayServer.ClipboardSet(saved.Text);
+                    string reportText = file.ToString();
+                    saved.Text = reportText;
+                    DisplayServer.ClipboardSet(reportText);
+                    string actual = DisplayServer.ClipboardGet() ?? "";
+                    bool copied = string.Equals(
+                        actual.Replace("\r\n", "\n"),
+                        reportText.Replace("\r\n", "\n"),
+                        StringComparison.Ordinal);
+                    export.Text = copied ? "已复制脱敏报告" : "复制失败 · 请查看下方报告";
                 }
                 scroll.SetDeferred("scroll_vertical", int.MaxValue);
             }

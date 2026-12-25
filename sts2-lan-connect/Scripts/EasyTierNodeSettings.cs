@@ -23,7 +23,8 @@ internal static partial class EasyTierNodeSettings
     internal static void Show(bool forRemotePlay = false)
     {
         if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root)) return;
-        if (GodotObject.IsInstanceValid(_open)) return;
+        if (GodotObject.IsInstanceValid(_open) && !_open!.IsQueuedForDeletion()) return;
+        Control? previousFocus = tree.Root.GuiGetFocusOwner();
 
         EasyTierPeerSelection selection;
         bool readFailed = false;
@@ -114,7 +115,12 @@ internal static partial class EasyTierNodeSettings
         strategy.AddItem("选路策略 · 优先稳定", (int)RoutingMode.Stable);
         strategy.AddItem("选路策略 · 优先直连", (int)RoutingMode.PreferDirect);
         strategy.AddItem("选路策略 · 优先低延迟", (int)RoutingMode.LowLatency);
-        strategy.Select(strategy.GetItemIndex((int)selection.EffectiveMode));
+        strategy.Select(Math.Max(0, strategy.GetItemIndex((int)selection.EffectiveMode)));
+        if (strategy.GetPopup() is { } strategyPopup)
+        {
+            strategyPopup.AddThemeFontOverride("font", EasyTierOverlayFont.Regular);
+            strategyPopup.AddThemeFontOverride("font_separator", EasyTierOverlayFont.Regular);
+        }
         strategy.Name = "RouteStrategy";
         root.AddChild(strategy);
         root.AddChild(advancedToggle);
@@ -171,11 +177,11 @@ internal static partial class EasyTierNodeSettings
             Name = "ExperimentalHostProxy",
             Text = "实验性：允许房主代操队友（代结束回合 / 代出牌 / 代选路，默认关闭）",
             ButtonPressed = LanConnectConfig.ExperimentalHostProxy,
-            TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，房主可在局内聊天面板的「代操」页签为暂时离开或忘记结束回合的队友代点结束回合、出牌、用药水、跟投选路、选宝箱遗物、代完成挂起选牌以及营火/事件选项；队友端会收到提示并可随时一键收回控制权。"
+            TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，房主可在局内聊天面板的「代操」页签为暂时离开或忘记结束回合的队友代点结束回合、出牌、用药水、跟投选路、选宝箱遗物、代完成挂起选牌以及篝火/事件选项；队友端会收到提示并可随时一键收回控制权。"
         };
         advanced.AddChild(hostProxy);
         var packets = new OptionButton { Name = "PacketPolicy",
-            TooltipText = "加入房间时决定与房主之间的往返策略。稳定模式优先走两条线路，单线路时延后补发。智能模式按探测丢包与抖动调整，拥塞时优先单发。极端弱网为相邻两包增加一份校验，可恢复其中一包。额外流量受限。" };
+            TooltipText = "加入房间时决定与房主之间的弱网发包与纠错策略。节省流量单路 1.2 倍；主备双发优先双路各 1.2 倍；智能加速（推荐）每路 2 倍起步并启用跨线路 GF(256) 前向纠错（SBT5），稳定后逐档降载、断流时自动升档；高可用固定每路 1.5–3 倍（最多三条已验证线路）。所有额外流量均受额度限制。" };
         packets.AddItem("节省流量 · 单路 1.2 倍", (int)PacketPolicy.Economy120);
         packets.AddItem("主备双发 · 每路 1.2 倍", (int)PacketPolicy.Dual120);
         packets.AddItem("智能加速 · 每路 2 倍起步，稳定后逐档降低（推荐）", (int)PacketPolicy.Smart);
@@ -189,7 +195,12 @@ internal static partial class EasyTierNodeSettings
             PacketPolicy.DualPath => PacketPolicy.Dual120,
             _ => selection.EffectivePackets,
         };
-        packets.Select(packets.GetItemIndex((int)savedPackets));
+        packets.Select(Math.Max(0, packets.GetItemIndex((int)savedPackets)));
+        if (packets.GetPopup() is { } packetsPopup)
+        {
+            packetsPopup.AddThemeFontOverride("font", EasyTierOverlayFont.Regular);
+            packetsPopup.AddThemeFontOverride("font_separator", EasyTierOverlayFont.Regular);
+        }
         PacketPolicy Policy() => (PacketPolicy)packets.GetSelectedId();
         advanced.AddChild(packets);
 
@@ -219,7 +230,7 @@ internal static partial class EasyTierNodeSettings
             TooltipText = "仅测试已勾选节点：通过 EasyTier 协议握手测真实往返延迟（支持 tcp/udp/wss；txt/srv/https 先展开再测）"
         };
         var reset = new Button { Name = "RestoreDefaults", Text = "恢复推荐设置",
-            TooltipText = "恢复默认节点、自动选路和断流等待，恢复单发。保留 P2P 选择、自定义节点和房间码设置。保存后生效。" };
+            TooltipText = "恢复默认节点、自动选路、智能加速和断流等待。保留 P2P 选择、自定义节点和实验性功能开关。保存后生效。" };
         var clear = new Button { Text = "取消全部勾选" };
         var exportBtn = new Button { Text = "复制已选", TooltipText = "把当前勾选的节点地址复制到剪贴板，方便发给队友保持一致" };
         var importBtn = new Button { Text = "粘贴导入", TooltipText = "从剪贴板批量导入并勾选节点地址（每行一个）" };
@@ -247,7 +258,13 @@ internal static partial class EasyTierNodeSettings
         void UpdateSummary()
         {
             if (!advanced.Visible)
-                advancedToggle.Text = $"高级网络设置  ·  P2P {(direct.ButtonPressed ? "开" : "关")}  ·  断流等待 {(recoveryGrace.ButtonPressed ? "开" : "关")}  ·  {packets.GetItemText(packets.Selected).Split(" · ")[0]}  ▾";
+            {
+                int packetIdx = packets.Selected;
+                string packetLabel = packetIdx >= 0 && packetIdx < packets.ItemCount
+                    ? packets.GetItemText(packetIdx).Split(" · ")[0]
+                    : "智能加速";
+                advancedToggle.Text = $"高级网络设置  ·  P2P {(direct.ButtonPressed ? "开" : "关")}  ·  断流等待 {(recoveryGrace.ButtonPressed ? "开" : "关")}  ·  {packetLabel}  ▾";
+            }
         }
         UpdateSummary();
 
@@ -566,18 +583,23 @@ internal static partial class EasyTierNodeSettings
         health.Pressed += () =>
         {
             InvalidateProbeResults(); Status();
-            ShowHealth(panel, shell, SelectedEndpoints(), strategy.GetItemText(strategy.Selected) + " · " + packets.GetItemText(packets.Selected),
+            string strategyText = strategy.Selected >= 0 && strategy.Selected < strategy.ItemCount
+                ? strategy.GetItemText(strategy.Selected) : "";
+            string packetText = packets.Selected >= 0 && packets.Selected < packets.ItemCount
+                ? packets.GetItemText(packets.Selected) : "";
+            ShowHealth(panel, shell, SelectedEndpoints(), strategyText + " · " + packetText,
                 direct.ButtonPressed);
         };
         reset.Pressed += () =>
         {
-            strategy.Select(strategy.GetItemIndex((int)RoutingMode.Automatic));
-            packets.Select(packets.GetItemIndex((int)PacketPolicy.Smart));
+            strategy.Select(Math.Max(0, strategy.GetItemIndex((int)RoutingMode.Automatic)));
+            packets.Select(Math.Max(0, packets.GetItemIndex((int)PacketPolicy.Smart)));
             recoveryGrace.ButtonPressed = true;
             enabled = EasyTierPeerCatalog.Defaults.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
+            UpdateSummary();
             InvalidateProbeResults();
             RefreshRows();
-            Status("已恢复推荐设置。保留 P2P 选择和自定义节点，点击保存后生效。");
+            Status("已恢复推荐设置。保留 P2P 选择、自定义节点和实验性开关，点击保存后生效。");
         };
         clear.Pressed += () =>
         {
@@ -599,39 +621,32 @@ internal static partial class EasyTierNodeSettings
         };
         importBtn.Pressed += () =>
         {
-            string raw = DisplayServer.ClipboardGet() ?? "";
-            string[] lines = raw.Split(['\r', '\n', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            int added = 0, checkedCount = 0, invalid = 0;
-            foreach (string line in lines)
+            static bool TryParseNode(string rawToken, out string endpoint, out string key)
             {
-                if (line.StartsWith('#')) continue;
-                if (!EasyTierPeerCatalog.TryEndpoint(line, out string endpoint)) { invalid++; continue; }
-                string key = EasyTierPeerCatalog.Key(endpoint);
-                bool known = EasyTierPeerCatalog.Public.Any(p => EasyTierPeerCatalog.Key(p.Endpoint) == key)
-                    || custom.Any(p => EasyTierPeerCatalog.Key(p) == key);
-                if (!known)
+                if (!EasyTierPeerCatalog.TryEndpoint(rawToken, out endpoint))
                 {
-                    if (custom.Count >= EasyTierPeerCatalog.MaxCustom) { invalid++; continue; }
-                    custom.Insert(0, endpoint);
-                    added++;
+                    key = string.Empty;
+                    return false;
                 }
-                if (!enabled.Contains(key) && enabled.Count < EasyTierPeerCatalog.MaxEnabled)
-                {
-                    enabled.Add(key);
-                    checkedCount++;
-                }
+                key = EasyTierPeerCatalog.Key(endpoint);
+                return true;
             }
-            if (added > 0 || checkedCount > 0)
+
+            var result = EasyTierClipboardImport.Apply(
+                DisplayServer.ClipboardGet(),
+                EasyTierPeerCatalog.Public.Select(p => EasyTierPeerCatalog.Key(p.Endpoint)),
+                custom,
+                enabled,
+                EasyTierPeerCatalog.MaxCustom,
+                EasyTierPeerCatalog.MaxEnabled,
+                TryParseNode);
+            if (result.Kind == ClipboardImportKind.Imported)
             {
                 InvalidateProbeResults();
                 RefreshRows();
-                if (added > 0) scroll.ScrollVertical = 0;
-                Status($"已导入 {added} 个新节点，勾选 {checkedCount} 个" + (invalid > 0 ? $"（跳过 {invalid} 项无效/超限）" : "") + "；保存后生效。");
+                if (result.Added > 0) scroll.ScrollVertical = 0;
             }
-            else
-            {
-                Status(invalid > 0 ? $"剪贴板中未找到有效节点地址（跳过 {invalid} 项）。" : "剪贴板中的节点均已勾选或已达上限。");
-            }
+            Status(EasyTierClipboardImport.FormatStatus(result, EasyTierPeerCatalog.MaxCustom));
         };
         save.Pressed += () =>
         {
@@ -640,12 +655,26 @@ internal static partial class EasyTierNodeSettings
                 string[] selected = EasyTierPeerCatalog.Public.Select(p => p.Endpoint).Concat(custom)
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
                 var mode = (RoutingMode)strategy.GetSelectedId();
-                EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
-                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy()));
-                LanConnectConfig.ExperimentalSpectator = spectator.ButtonPressed;
-                LanConnectConfig.ExperimentalTeammateLoan = teammateLoan.ButtonPressed;
-                LanConnectConfig.ExperimentalLoanTaxCurse = teammateLoan.ButtonPressed && loanTaxCurse.ButtonPressed;
-                LanConnectConfig.ExperimentalHostProxy = hostProxy.ButtonPressed;
+                EasyTierPeerSelection nextSelection = EasyTierPeerCatalog.Validate(new(selected, custom.ToArray(),
+                    mode == RoutingMode.LowLatency, recoveryGrace.ButtonPressed,
+                    Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy()));
+
+                bool wantSpectator = spectator.ButtonPressed;
+                bool wantLoan = teammateLoan.ButtonPressed;
+                bool wantTaxCurse = wantLoan && loanTaxCurse.ButtonPressed;
+                bool wantHostProxy = hostProxy.ButtonPressed;
+                bool experimentalChanged = wantSpectator != LanConnectConfig.ExperimentalSpectator
+                    || wantLoan != LanConnectConfig.ExperimentalTeammateLoan
+                    || wantTaxCurse != LanConnectConfig.ExperimentalLoanTaxCurse
+                    || wantHostProxy != LanConnectConfig.ExperimentalHostProxy;
+                if (experimentalChanged && !LanConnectConfig.TrySaveExperimentalOptions(
+                    wantSpectator, wantLoan, wantTaxCurse, wantHostProxy, out string configError))
+                {
+                    Status(configError);
+                    return;
+                }
+
+                EasyTierPeerCatalog.SaveCurrent(nextSelection);
                 layer.QueueFree();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -654,7 +683,12 @@ internal static partial class EasyTierNodeSettings
             }
         };
         cancel.Pressed += layer.QueueFree;
-        layer.TreeExiting += () => CancelActiveProbe(closing: true);
+        layer.TreeExiting += () =>
+        {
+            CancelActiveProbe(closing: true);
+            if (ReferenceEquals(_open, overlay)) _open = null;
+            EasyTierUi.RestoreFocusDeferred(previousFocus);
+        };
         RefreshRows();
         Status(readFailed ? "无法读取原设置；当前未勾选任何节点。点击保存才会替换。" : null);
         void Fit()

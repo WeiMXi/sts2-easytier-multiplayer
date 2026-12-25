@@ -18,11 +18,37 @@ internal static class JoinFriendScreenPatches
     private const string NarrowSidebarButton = "Sts2EasyTierNarrowSidebarButton";
     private const string RejoinButtonName = "Sts2RejoinLastEasyTierRoom";
     private const string SpectateButtonName = "Sts2LanSpectateButton";
+    private const string RemoteJoinButtonName = "Sts2LanRemoteJoinButton";
+    private const string PasteRoomCodeButtonName = "Sts2LanPasteRoomCodeButton";
     private static EasyTierRoom? LastJoinedRoom => EasyTierRememberedRooms.Current.Guests.FirstOrDefault();
+    private static bool _joiningLan;
     private static bool _joiningRemote;
+    private static bool _joiningSpectate;
     private static readonly ConditionalWeakTable<NJoinFriendScreen, EasyTierFriendRoomBrowser> FriendRoomRows = new();
 
-    private static bool RoomJoinBusy => _joiningRemote || SpectatorSession.IsBusy || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
+    private static bool RoomJoinBusy => _joiningLan || _joiningRemote || _joiningSpectate || SpectatorSession.IsBusy || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
+
+    private static void RefreshJoinControlsState(NJoinFriendScreen screen)
+    {
+        if (!GodotObject.IsInstanceValid(screen)) return;
+        bool busy = RoomJoinBusy;
+        if (screen.IsVisibleInTree() && FriendRoomRows.TryGetValue(screen, out var discovery))
+            discovery.Refresh(busy);
+        if (FindJoinContainer(screen) is not { } container) return;
+        if (container.GetNodeOrNull<Button>(RejoinButtonName) is { } recent)
+        {
+            recent.Visible = LastJoinedRoom is not null;
+            recent.Disabled = busy;
+        }
+        if (container.GetNodeOrNull<Button>(SpectateButtonName) is { } spectate)
+            spectate.Disabled = busy;
+        if (container.FindChild(RemoteJoinButtonName, recursive: true, owned: false) is Button remoteJoin)
+            remoteJoin.Disabled = busy;
+        if (container.FindChild(PasteRoomCodeButtonName, recursive: true, owned: false) is Button paste)
+            paste.Disabled = busy;
+        if (container.GetNodeOrNull<Button>(LanConnectConstants.JoinButtonName) is { } lanJoin)
+            lanJoin.Disabled = busy;
+    }
 
     private static void JoinDiscoveredRoom(NJoinFriendScreen screen, EasyTierSteamInvites.FriendRoom room)
     {
@@ -36,7 +62,7 @@ internal static class JoinFriendScreenPatches
                 EasyTierSteamInvites.JoinFriendRoom(screen, room);
         }
         else EasyTierSteamInvites.JoinFriendRoom(screen, room);
-        if (FriendRoomRows.TryGetValue(screen, out var browser)) browser.Refresh(RoomJoinBusy);
+        RefreshJoinControlsState(screen);
     }
 
     // Only successful joins are stored locally. Never log or publish credentials.
@@ -56,15 +82,7 @@ internal static class JoinFriendScreenPatches
             if (screen.IsVisibleInTree()) PlaceJoinSidebar(screen);
             RefreshStoredEndpoint(screen);
             RefreshStoredPlayerName(screen);
-            if (screen.IsVisibleInTree() && FriendRoomRows.TryGetValue(screen, out var discovery))
-                discovery.Refresh(RoomJoinBusy);
-            if (FindJoinContainer(screen)?.GetNodeOrNull<Button>(RejoinButtonName) is { } recent)
-            {
-                recent.Visible = LastJoinedRoom is not null;
-                recent.Disabled = RoomJoinBusy;
-            }
-            if (FindJoinContainer(screen)?.GetNodeOrNull<Button>(SpectateButtonName) is { } spectate)
-                spectate.Disabled = RoomJoinBusy;
+            RefreshJoinControlsState(screen);
         }
         catch (Exception ex)
         {
@@ -190,13 +208,21 @@ internal static class JoinFriendScreenPatches
         };
         Button remoteJoin = new()
         {
+            Name = RemoteJoinButtonName,
             Text = "用房间码加入",
             TooltipText = "直接通过四海联机连接，不需要切换 Steam 隐身状态。请向房主私下索取房间码。",
             CustomMinimumSize = new Vector2(0, 32)
         };
-        var paste = new Button { Text = "粘贴", TooltipText = "从剪贴板读取房主发来的完整房间码", CustomMinimumSize = new Vector2(0, 32) };
+        var paste = new Button
+        {
+            Name = PasteRoomCodeButtonName,
+            Text = "粘贴",
+            TooltipText = "从剪贴板读取房主发来的完整房间码",
+            CustomMinimumSize = new Vector2(0, 32)
+        };
         paste.Pressed += () =>
         {
+            if (RoomJoinBusy) return;
             try
             {
                 roomCode.Text = EasyTierRoom.Decode(DisplayServer.ClipboardGet()).Encode();
@@ -319,7 +345,7 @@ internal static class JoinFriendScreenPatches
 
     private static void JoinByEndpoint(NJoinFriendScreen screen)
     {
-        if (_joiningRemote || EasyTierSteamInvites.IsBusy || !LanExpandedLobby.CheckAvailable()) return;
+        if (RoomJoinBusy || !LanExpandedLobby.CheckAvailable()) return;
         SaveCurrentPlayerName(screen);
 
         NMegaLineEdit? endpointInput = FindEndpointInput(screen);
@@ -339,7 +365,23 @@ internal static class JoinFriendScreenPatches
         LanConnectConfig.LastEndpoint = raw;
         ulong netId = LanConnectConfig.ClientNetId;
         ENetClientConnectionInitializer initializer = new(netId, ip, port);
-        TaskHelper.RunSafely(screen.JoinGameAsync(initializer));
+        TaskHelper.RunSafely(JoinLanAsync(screen, initializer));
+    }
+
+    private static async Task JoinLanAsync(NJoinFriendScreen screen, ENetClientConnectionInitializer initializer)
+    {
+        if (RoomJoinBusy) return;
+        _joiningLan = true;
+        RefreshJoinControlsState(screen);
+        try
+        {
+            await screen.JoinGameAsync(initializer);
+        }
+        finally
+        {
+            _joiningLan = false;
+            RefreshJoinControlsState(screen);
+        }
     }
 
     internal static async Task JoinQuickReloadAsync(NJoinFriendScreen screen, EasyTierRoom room, NSubmenuStack stack, ulong confirmedSeat)
@@ -357,10 +399,11 @@ internal static class JoinFriendScreenPatches
     {
         bool blockedByNetwork = quickReload && knownRoom is not null
             ? !EasyTierSession.CanStartQuickReload(knownRoom, host: false) : EasyTierSession.IsRunning;
-        if (_joiningRemote || EasyTierSteamInvites.IsBusy || blockedByNetwork
+        if (_joiningLan || _joiningRemote || _joiningSpectate || SpectatorSession.IsBusy || EasyTierSteamInvites.IsBusy || blockedByNetwork
             || button?.Disabled == true || (knownRoom is null && input is null) || !LanExpandedLobby.CheckAvailable()) return;
         _joiningRemote = true;
         if (button is not null) button.Disabled = true;
+        RefreshJoinControlsState(screen);
         bool OnJoinScreen() => GodotObject.IsInstanceValid(screen) && screen.IsInsideTree() && screen.IsVisibleInTree();
         using var progress = quickReload ? null : EasyTierConnectProgress.Begin(false,
             EasyTierConnectProgress.Stage.GuestLocal, OnJoinScreen);
@@ -414,7 +457,8 @@ internal static class JoinFriendScreenPatches
         finally
         {
             _joiningRemote = false;
-            if (button is not null && GodotObject.IsInstanceValid(button)) button.Disabled = false;
+            if (button is not null && GodotObject.IsInstanceValid(button)) button.Disabled = RoomJoinBusy;
+            RefreshJoinControlsState(screen);
         }
     }
 
@@ -435,23 +479,27 @@ internal static class JoinFriendScreenPatches
 
     private static async Task SpectateRemoteAsync(NJoinFriendScreen screen, LineEdit roomCode, Button button)
     {
-        if (_joiningRemote || SpectatorSession.IsBusy || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning) return;
+        if (RoomJoinBusy || !LanExpandedLobby.CheckAvailable()) return;
         SaveCurrentPlayerName(screen);
         EasyTierRoom room;
         try { room = EasyTierRoom.Decode(roomCode.Text); }
         catch (InvalidOperationException ex) { EasyTierUi.ShowFailure(ex); return; }
 
+        _joiningSpectate = true;
         button.Disabled = true;
+        RefreshJoinControlsState(screen);
         try
         {
             await SpectatorSession.SpectateAsync(room);
-            RememberJoinedRoom(room);
+            if (SpectatorSession.IsSpectating) RememberJoinedRoom(room);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { EasyTierUi.ShowFailure(ex); }
         finally
         {
-            if (GodotObject.IsInstanceValid(button)) button.Disabled = false;
+            _joiningSpectate = false;
+            if (GodotObject.IsInstanceValid(button)) button.Disabled = RoomJoinBusy;
+            RefreshJoinControlsState(screen);
         }
     }
 
