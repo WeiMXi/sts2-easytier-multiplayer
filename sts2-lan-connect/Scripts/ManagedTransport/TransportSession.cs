@@ -74,6 +74,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         {
             if (_stopped) throw new OperationCanceledException("远程联机已停止。");
             if (_run is not null) throw new InvalidOperationException("远程联机已启动。");
+            EasyTierDiagnostics.Trace($"transport.config host={host} bond={bond} redundant={redundant} mode={mode} direct={directEnabled}");
             _run = Task.Run(RunAsync);
         }
         // Observe exceptional completion even after the game stops the lease.
@@ -170,7 +171,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
                 string traffic = seen is null ? "" : $" · 通告 {Math.Max(0,now-seen.AdvertisedAt)/1000}s 前 · 收 {seen.Rx} 包/{seen.RxBytes} B · 发 {seen.Tx} 包/{seen.TxBytes} B"
                     +(seen.PacketAt>0?$" · 最近收包 {Math.Max(0,now-seen.PacketAt)/1000}s 前":"");
 
-                return LaneTitle(l.Lane) + " · " + state + traffic;
+                return LaneTitle(l.Lane) + " · " + state + traffic + (Bond?.RoomHint(l.Lane,now)??"");
             }));
             int verified=lanes.Count(x=>x.Ready)+(Bond?.IsDirectReady(route.Ip)==true?1:0);
             if(Bond is not null) details=$"可用线路 {verified} · "+details;

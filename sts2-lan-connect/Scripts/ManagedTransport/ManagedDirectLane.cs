@@ -107,15 +107,18 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     internal bool Busy => _send.Reader.Count >= BusyThreshold;
     internal bool TrySend(byte[] payload, bool isExtra = false) =>
         payload.Length<=1212 && Ready && (!isExtra || !Busy) && _send.Writer.TryWrite(payload);
+    private int probeOk,probeErr,sendCode,recvErr,recvCode,echoOk,echoErr,echoCode,v6Sent,received;
     private async Task TryProbe(UdpClient socket, byte[] probe, IPEndPoint endpoint, CancellationToken ct)
     {
         try
         {
             await socket.SendAsync(probe, ManagedStun.OnSocket(socket, endpoint), ct);
+            Interlocked.Increment(ref probeOk);
+            if(endpoint.AddressFamily==AddressFamily.InterNetworkV6)Interlocked.Increment(ref v6Sent);
             Interlocked.Increment(ref _tx);
             Interlocked.Add(ref _txBytes, probe.Length);
         }
-        catch (SocketException) { } // One inaccessible family must not cancel the other.
+        catch (SocketException e) {Interlocked.Increment(ref probeErr);sendCode=(int)e.SocketErrorCode;}
         catch (ObjectDisposedException) { }
     }
     private bool TryClaimWinner(UdpClient socket)
@@ -130,6 +133,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     }
     private async Task Run(Func<byte[],CancellationToken,Task<bool>> receive)
     {
+        long started=Environment.TickCount64;
         var token=_life.Token;
         var punchToken=_punchLife.Token;
 
@@ -153,12 +157,14 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                         or SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.MessageSize
                         or SocketError.WouldBlock or SocketError.TryAgain or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable)
                     {
+                        Interlocked.Increment(ref recvErr);recvCode=(int)e.SocketErrorCode;
                         // A delayed ICMP error may belong to a different candidate.
                         await Task.Delay(10, readToken);
                         continue;
                     }
                     long now = Environment.TickCount64;
                     bool wasReady = _proof.Ready(now);
+                    Interlocked.Increment(ref received);
                     var normalized = ManagedStun.Normalize(datagram.RemoteEndPoint);
                     var (reply, game) = _proof.Receive(datagram.Buffer, normalized, now);
                     if (reply is not null || game is not null)
@@ -172,9 +178,10 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                         {
                             await socket.SendAsync(reply, datagram.RemoteEndPoint, token);
                             Interlocked.Increment(ref _tx);
+                            Interlocked.Increment(ref echoOk);
                             Interlocked.Add(ref _txBytes, reply.Length);
                         }
-                        catch (SocketException) { }
+                        catch (SocketException e) {Interlocked.Increment(ref echoErr);echoCode=(int)e.SocketErrorCode;}
                         // Immediately probe back the authenticated sender endpoint on this exact socket
                         // so NAT1/NAT2/UPnP <-> NAT4 completes bidirectional handshake in 1 RTT.
                         if (!_proof.Ready(now))
@@ -367,6 +374,10 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
             await _life.CancelAsync();
             try{await Task.WhenAll(a,b,c);}catch(OperationCanceledException) when(token.IsCancellationRequested){}
             catch(SocketException){}
+            finally
+            {
+                Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.summary candidates={Paths} primary={_primaryCount} upnp={_upnpLease!=null} probe_ok={probeOk} probe_err={probeErr} send_code={sendCode} recv_err={recvErr} recv_code={recvCode} echo_ok={echoOk} echo_err={echoErr} echo_code={echoCode} v6_sent={v6Sent} received={received} {_proof.Summary} elapsed_ms={Environment.TickCount64-started}");
+            }
         }
     }
     public async ValueTask DisposeAsync()

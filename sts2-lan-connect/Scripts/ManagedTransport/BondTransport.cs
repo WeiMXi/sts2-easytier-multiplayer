@@ -8,7 +8,7 @@ namespace ManagedProof;
 
 // Standard EasyTier foreign networks, one game UDP socket. On-wire
 // sequence and path-health payloads are room-private (protected by EasyTier).
-internal sealed class BondTransport(bool host,int port,string name,string secret,string token,
+internal sealed partial class BondTransport(bool host,int port,string name,string secret,string token,
     (int Lane,string Key,RelayDiscovery.Endpoint Endpoint)[] endpoints, Func<int> allowed,Action<string> report,RoutingMode mode,AdaptiveAvailability? guestAvailability = null)
 {
     private const ushort Game=LoopbackTransport.GamePort, ProbePort=33772, GuestPort=44001;
@@ -386,13 +386,20 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             prior.Backup>=0 && candidates[prior.Backup] is { Samples: >=3, Degraded:false } &&
             (prior.Backup==paths.Length || Age(prior.Backup)<800))
             candidates[prior.Primary]=null;
-        return choice.Update(candidates, mode, now);
+        var hints=guest?.Routing ?? hostHints;
+        if(paths.Length>RoomRouting.MaxRows)return choice.Update(candidates,mode,now);
+        Span<int> bias=stackalloc int[paths.Length+1];
+        foreach(var path in paths)
+            bias[path.Index]=path.Peer.Health.Penalty(now)+(hints.Find(path.Lane,now)?.Bias ?? 0);
+        bias[^1]=0;
+        return choice.Update(candidates, mode, now, bias);
     }
 
     private void RefreshChoice(uint target, Guest? guest)
     {
         Span<PathQuality?> candidates = stackalloc PathQuality?[paths.Length + 1];
         int selected = Select(target, guest, candidates);
+        ExchangeQuality(target,guest,selected,candidates);
         var pacing=guest?.Pacing ?? localPacing;
         long now=Environment.TickCount64;
         if ((guest?.Policy ?? localPolicy) == PacketPolicy.Smart)
@@ -487,6 +494,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         internal readonly PacketPacing Pacing = new();
         internal long TxSequence;
         internal readonly PathSelection Choice=new();
+        internal readonly RoomRouting Routing=new();
         internal bool Valid(int index)=>Environment.TickCount64-Interlocked.Read(ref Confirm[index])<=FreshMs;
         public void Dispose()=>Socket.Dispose();
     }
@@ -572,7 +580,7 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 #endif
         var identity=new Peer.PeerIdentity(host?HostIp:0);
         paths=endpoints.Select((e,i)=>new Path(i,e.Lane,e.Endpoint,
-            new Peer(name+"-b"+e.Key,secret,identity,token,report))).ToArray();
+            new Peer(name+"-b"+e.Key,secret,identity,token,report){DiagnosticLane=e.Lane})).ToArray();
         var loops=new List<Task>();
         void Start(Task t)=>loops.Add(t);
         foreach(var path in paths)
@@ -618,13 +626,13 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
 
     private bool OtherRelayAvailable(Path failed)
     {
-        foreach (var path in paths)
-        {
-            if (path == failed || !path.Peer.LinkReady) continue;
-            if (host ? path.Peer.Advertised.Task.IsCompletedSuccessfully : Viable(path, HostIp, null))
-                return true;
-        }
-        return false;
+        if (!host) return paths.Any(p => p != failed && Viable(p,HostIp,null));
+        if (guests.IsEmpty)
+            return paths.Any(p => p != failed && p.Peer.LinkReady && p.Peer.Advertised.Task.IsCompletedSuccessfully);
+        // An advertised relay alone cannot prove that a particular guest can use it.
+        foreach (var pair in guests)
+            if (!paths.Any(p => p != failed && Viable(p,pair.Key,pair.Value))) return false;
+        return true;
     }
 
     // Keep every relay discoverable. Sample verified reserve links at 1 Hz,
@@ -997,6 +1005,11 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
         if(!host)
         {
             if(source!=HostIp || dp!=GuestPort)return;
+            if(sp==ProbePort && data is [RoomRouting.Tag,..] && path.Valid)
+            {
+                hostHints.Receive(data,true,Environment.TickCount64);
+                return;
+            }
             if(sp==ProbePort && data is [8] && path.Valid && localPolicy==PacketPolicy.Smart)
                 localPacing.Benefit(Environment.TickCount64);
             else if(sp==ProbePort && data.Length==17 && data[0]==3)
@@ -1016,6 +1029,13 @@ internal sealed class BondTransport(bool host,int port,string name,string secret
             return;
         }
         if(sp!=GuestPort || source<0x0a000040 || source>0x0a0000f7) return;
+        if(dp==ProbePort && data is [RoomRouting.Tag,..])
+        {
+            if(guests.TryGetValue(source,out var senderGuest) && senderGuest.Valid(path.Index) &&
+                path.Peer.Route(source,out var ownerId) && ownerId==senderGuest.Owner)
+                senderGuest.Routing.Receive(data,false,Environment.TickCount64);
+            return;
+        }
         if(dp==ProbePort && data.Length==9 && data[0]==10 &&
             guests.TryGetValue(source,out var strategyGuest) && strategyGuest.Valid(path.Index) &&
             path.Peer.Route(source,out var strategyOwner) && strategyOwner==strategyGuest.Owner)

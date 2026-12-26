@@ -109,6 +109,7 @@ internal static class LanLoanSync
                 if (ReferenceEquals(_service, service)) Reset();
             };
             service.RegisterMessageHandler(LoanHandler);
+            EasyTierDiagnostics.Trace("loan.handler_attached");
             service.Disconnected += _onDisconnected;
             LanTaxCurseCard.Install();
             if (service is NetHostGameService)
@@ -544,7 +545,7 @@ internal static class LanLoanSync
     private static void UnregisterFromCurrentService()
     {
         if (_service == null) return;
-        try { _service.UnregisterMessageHandler(LoanHandler); }
+        try { _service.UnregisterMessageHandler(LoanHandler); EasyTierDiagnostics.Trace("loan.handler_detached"); }
         catch (Exception ex) { Log.Warn($"sts2_lan_connect failed to unregister loan handler: {ex.Message}"); }
         try
         {

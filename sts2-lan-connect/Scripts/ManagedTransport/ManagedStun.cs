@@ -330,6 +330,8 @@ internal static class ManagedStun
     }
     private static Result Merge(Result a,Result b,Result c,Result ipv6,IPEndPoint? lan,ManagedUpnp.Lease? upnp)
     {
+        var x=a.Candidate;var y=b.Candidate;var z=c.Candidate;
+        Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.stun v4_a={x!=null} v4_b={y!=null} v4_c={z!=null} ipv6={ipv6.Candidate!=null} lan={lan!=null} upnp={upnp!=null} rejected={a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected} same_ip_ab={(x==null||y==null?-1:x.Address.Equals(y.Address)?1:0)} same_port_ab={(x==null||y==null?-1:x.Port==y.Port?1:0)} same_ip_bc={(y==null||z==null?-1:y.Address.Equals(z.Address)?1:0)} same_port_bc={(y==null||z==null?-1:y.Port==z.Port?1:0)}");
         var stunPrimary = a.Candidate ?? b.Candidate;
         var stunAlternate = a.Candidate is not null && b.Candidate is not null && !a.Candidate.Equals(b.Candidate) ? b.Candidate : null;
         sbyte step = 0;
@@ -360,6 +362,7 @@ internal static class ManagedStun
             : natKind == NatMappingKind.MultiExit ? "多出口 CGNAT（IP 随目标变化）"
             : step != 0 ? $"对称 NAT（线性步长 {(step > 0 ? "+" : "")}{step}）"
             : "对称 NAT（随机端口）";
+        Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.discovery {hint} kind={natKind} ipv6={ipv6.Candidate!=null}");
         return new(primary,a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected,alternate,hint,ipv6.Candidate,step,lan,upnp,natKind);
     }
     private const uint Cookie=0x2112a442;

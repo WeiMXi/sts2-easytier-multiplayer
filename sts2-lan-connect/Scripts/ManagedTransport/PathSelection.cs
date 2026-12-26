@@ -70,7 +70,7 @@ internal sealed class PathSelection
     }
     internal int Current => Routes.Primary;
 
-    internal int Update(ReadOnlySpan<PathQuality?> paths, RoutingMode mode, long now)
+    internal int Update(ReadOnlySpan<PathQuality?> paths, RoutingMode mode, long now, ReadOnlySpan<int> bias = default)
     {
         lock (this)
         {
@@ -95,7 +95,7 @@ internal sealed class PathSelection
                     directWasDegraded = false;
             }
             int best = available ? current : -1;
-            double bestScore = available ? paths[current]!.Value.Score(mode, current == paths.Length - 1)
+            double bestScore = available ? paths[current]!.Value.Score(mode, current == paths.Length - 1) + (bias.IsEmpty ? 0 : bias[current])
                 : double.PositiveInfinity;
             double incumbent = bestScore;
             for (int i = 0; i < paths.Length; i++)
@@ -107,7 +107,7 @@ internal sealed class PathSelection
                 if (available && i != current && direct && directWasDegraded && mode == RoutingMode.PreferDirect && !degraded)
                     continue;
                 if (available && i != current && (quality.Samples < 3 || degraded && quality.Degraded && !preferred)) continue;
-                double score = quality.Score(mode, direct);
+                double score = quality.Score(mode, direct) + (bias.IsEmpty ? 0 : bias[i]);
                 double minGain = direct && current != paths.Length - 1 && !quality.Degraded && quality.Loss < 0.05 ? 5 : 18;
                 if (score < bestScore && (!available || preferred || incumbent - score >= minGain))
                 {
@@ -150,7 +150,7 @@ internal sealed class PathSelection
             for (int i = 0; i < paths.Length; i++)
             {
                 if (i == current || paths[i] is not { } quality) continue;
-                double score = quality.Score(mode, i == paths.Length - 1);
+                double score = quality.Score(mode, i == paths.Length - 1) + (bias.IsEmpty ? 0 : bias[i]);
                 if (score >= backupScore) continue;
                 backupScore = score;
                 backup = i;
@@ -161,7 +161,7 @@ internal sealed class PathSelection
             for(int i=0;i<paths.Length;i++)
             {
                 if(i==current || i==backup || paths[i] is not {} q || q.Degraded) continue;
-                double score=q.Score(mode,i==paths.Length-1);
+                double score=q.Score(mode,i==paths.Length-1) + (bias.IsEmpty ? 0 : bias[i]);
                 if(score>=reserveScore) continue;
                 reserve=i;
                 reserveScore=score;

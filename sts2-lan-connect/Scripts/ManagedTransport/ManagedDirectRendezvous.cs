@@ -335,6 +335,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     private void Activate(int peerPort,uint peerAddress,ushort secondPort,uint secondAddress,IPEndPoint? v6,
         sbyte peerPortStep,NatMappingKind peerNatKind,uint peerLanAddress,ushort peerLanPort)
     {
+        Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.offers pair={GetHashCode():X8} host={host} local_v4={advertised!=0} local_alt={advertisedAlternatePort!=0} local_v6={advertisedV6!=null} local_step={advertisedPortStep} local_lan={advertisedLanPort!=0} remote_v4={peerPort!=0} remote_alt={secondPort!=0} remote_v6={v6!=null} remote_step={peerPortStep} remote_lan={peerLanPort!=0} upnp={pendingUpnp!=null} local_kind={advertisedNatKind} peer_kind={peerNatKind}");
         if(pendingSocket is null)throw new InvalidOperationException("Mapped socket unavailable");
         var endpoints=new List<IPEndPoint>(ManagedDirectPath.MaxCandidates);
         bool allowPrivateV4 = false;
@@ -459,6 +460,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     {
         if(disposed) return;
         disposed = true;
+        Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.end pair={GetHashCode():X8} sent={Sent} candidates_sent={CandidatesSent} rejected={Rejected} negotiated={Negotiated} mapping_failed={MappingFailed} mapping_rejected={MappingRejected}");
         ReleasePendingUpnp();
         if(stage == Phase.Active) _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
         try { discoveryLife.Cancel(); } catch(ObjectDisposedException) {}

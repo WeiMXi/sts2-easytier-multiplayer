@@ -115,25 +115,31 @@ internal static class ManagedUpnp
     internal static async Task<Lease?> TryMapUdpAsync(int internalPort, CancellationToken ct)
     {
         if (internalPort is < 1024 or > 65535) return null;
-        var localIp = FindLocalLanV4();
-        if (localIp is null) return null;
-
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(DiscoverTimeoutMs);
+        string phase="local_interface";
+        bool success=false;
         try
         {
+            var localIp = FindLocalLanV4();
+            if (localIp is null) return null;
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(DiscoverTimeoutMs);
+            phase="gateway_discovery";
             var location = await DiscoverLocationAsync(localIp, budget.Token);
             if (location is null) return null;
 
+            phase="description";
             string? xml = await FetchDescriptionAsync(location, budget.Token);
             if (xml is null) return null;
 
+            phase="service";
             var service = ParseServiceControlUrl(xml, location);
             if (service is null) return null;
 
+            phase="external_ip";
             var externalIp = await GetExternalIpAsync(service.Value.ControlUrl, service.Value.ServiceType, budget.Token);
             if (externalIp is null || !RelayDiscovery.PublicV4(externalIp)) return null;
 
+            phase="mapping";
             bool mapped = await AddPortMappingAsync(service.Value.ControlUrl, service.Value.ServiceType,
                 localIp, internalPort, DefaultLeaseSeconds, budget.Token);
             if (!mapped)
@@ -142,7 +148,8 @@ internal static class ManagedUpnp
             if (!mapped) return null;
 
             var external = new IPEndPoint(externalIp, internalPort);
-            return ManagedStun.ValidCandidate(external)
+            success=ManagedStun.ValidCandidate(external);
+            return success
                 ? new Lease(external, service.Value.ControlUrl, service.Value.ServiceType)
                 : null;
         }
@@ -150,6 +157,7 @@ internal static class ManagedUpnp
         {
             return null;
         }
+        finally { Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.upnp phase={phase} lease={success}"); }
     }
 
     private static async Task<Uri?> DiscoverLocationAsync(IPAddress localIp, CancellationToken ct)

@@ -156,6 +156,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         }
         catch (Exception e) when (Transient(e) && !stop.IsCancellationRequested)
         {
+            Trace($"relay.local_abort link={GetHashCode():X8} message_type={type} {Cause(e)} ping_age_ms={Environment.TickCount64-pingSentAt} pong_age_ms={Environment.TickCount64-lastPong}");
             // A timed out partial TCP write cannot safely be followed by another frame.
             Volatile.Write(ref linkReady,0);
             web?.Abort();
@@ -232,7 +233,46 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         }
     }
 
+    internal RelayHealth Health {get;}=new();
+    internal int DiagnosticLane {get;init;}
+    private string phase="";
+    private int connections;
+    private long connectedAt;
+    private void Trace(string value)
+    {
+        try { report?.Invoke(value); } catch(Exception) { }
+    }
+    private static string Cause(Exception e)
+    {
+        var root=e.GetBaseException();
+        return $"error={e.GetType().Name} hr={e.HResult:X8} inner={e.InnerException?.GetType().Name} root={root.GetType().Name} root_hr={root.HResult:X8} ws_error={(e as WebSocketException)?.WebSocketErrorCode} socket={(root as SocketException)?.SocketErrorCode}";
+    }
     private async Task ConnectOnce(Uri url,CancellationToken ct,bool discovered)
+    {
+        long start=Environment.TickCount64;
+        // Stable diagnostic alias, distinct from the room's relay key. Never log URI or headers.
+        var alias=Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("trace-v3/"+url.Authority)).AsSpan(0,6));
+        string label=$"link={GetHashCode():X8} proto={url.Scheme} lane={DiagnosticLane} node={alias} seq={++connections}";
+        phase="transport";
+        Trace($"relay.connect.begin {label}");
+        try
+        {
+            await OpenLink(url,ct,discovered);
+            connectedAt=Environment.TickCount64;
+            Health.Connected(connectedAt);
+            Trace($"relay.connect.ok {label} ms={connectedAt-start} phase={phase} keepalive_s={web?.Options.KeepAliveInterval.TotalSeconds}");
+        }
+        catch(Exception e)
+        {
+            int status=(int?)web?.HttpStatusCode??0;
+            long now=Environment.TickCount64;
+            Health.Failure(now,status);
+            Trace($"relay.connect.fail {label} phase={phase} ms={now-start} http={status} keepalive_s={web?.Options.KeepAliveInterval.TotalSeconds} {Cause(e)} cancelled={ct.IsCancellationRequested}");
+            throw;
+        }
+    }
+
+    private async Task OpenLink(Uri url,CancellationToken ct,bool discovered)
     {
         if (!RelayDiscovery.Direct(url, configured: !discovered) || url.UserInfo.Length!=0 || url.Query.Length!=0 || url.Fragment.Length!=0)
             throw new ArgumentException("Invalid configured relay URL");
@@ -250,21 +290,26 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         else if (url.Scheme=="wss" || (url.Scheme=="ws" && url.IsLoopback))
         {
             web=new ClientWebSocket();
-            web.Options.KeepAliveInterval=TimeSpan.FromSeconds(15);
+            phase="websocket_connect";
+            web.Options.CollectHttpResponseDetails=true;
+            web.Options.KeepAliveInterval=TimeSpan.FromSeconds(url.Scheme=="wss"?30:15);
             // Do not bypass OS certificate or name validation.
             if(discovered) await web.ConnectAsync(url,RelayDiscovery.PublicWeb,ct);
             else await web.ConnectAsync(url,ct);
         }
         else throw new ArgumentException("Unsupported relay transport");
+        phase="relay_send";
         var handshakeWatch = System.Diagnostics.Stopwatch.StartNew();
         var digest=Derive(Join(UTF(name),UTF(secret)),4);
         await Send(2,0,Join(N(1,0xd1e1a5e1),N(2,id),N(3,1),S(5,name),B(6,digest)),false,ct);
+        phase="relay_receive";
         byte[] f=await Receive(ct);
         // UDP can reorder a relay keepalive ahead of its handshake response.
         // Do not adopt a relay id until an actual validated type-2 response arrives.
         if(udp is not null)
             for(int i=0;i<16 && f[8]!=2 && f[9]==0 && f[8] is 4 or 5 && f.Length==20;i++)
                 f=await Receive(ct);
+        phase="relay_validate";
         if (f[8]!=2 || f[9]!=0 || Le(f.AsSpan(12))!=f.Length-16) throw new InvalidDataException($"Expected legacy relay handshake, got type {f[8]}");
         var answer=new Pb(f[16..]);
         ulong rawRelay=answer.Num(2);
@@ -294,6 +339,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     private long retryWakeAt = -10000;
     internal void NetworkChanged(long changed)
     {
+        Health.Reset();
+        Trace($"relay.network_changed link={GetHashCode():X8}");
         Interlocked.Exchange(ref networkChangedAt, changed);
         Interlocked.Exchange(ref retryWakeAt, Environment.TickCount64);
     }
@@ -312,10 +359,15 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            int left = RemainingRetry(Environment.TickCount64 - start, failures,
-                failures >= 2 && hasBackup?.Invoke() == true, Interlocked.Read(ref retryWakeAt) > start);
-            if (left == 0) return;
-            await Task.Delay(Math.Min(left, 250), ct);
+            bool backup=hasBackup?.Invoke()==true;
+            long elapsed=Environment.TickCount64-start;
+            long left=Math.Max(Health.Delay(backup), RetryDelay(failures,backup))-elapsed;
+            if(left<=0 || Interlocked.Read(ref retryWakeAt)>start)
+            {
+                Trace($"relay.backoff link={GetHashCode():X8} prior_failures={failures} waited_ms={elapsed} alternate={backup}");
+                return;
+            }
+            await Task.Delay((int)Math.Min(left, 250), ct);
         }
     }
 
@@ -327,9 +379,11 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             catch (Exception e) when (Volatile.Read(ref allowReconnect)!=0 && !ct.IsCancellationRequested &&
                 (Transient(e) || e is ObjectDisposedException or InvalidDataException))
             {
+                long now=Environment.TickCount64;
+                Health.Failure(now);
+                Trace($"managed.relay.interrupted link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} {Cause(e)} up_ms={now-connectedAt} pong_age_ms={now-lastPong} rtt_ms={LastRttMs} rx={RelayRx} tx={RelayTx} pong_timeout={e.Message=="Relay stopped replying to keepalive"} close={(int?)web?.CloseStatus} ws_close={e.Message=="WebSocket closed"}");
                 await CloseLink(ct);
                 int failures = 0;
-                report?.Invoke("relay link interrupted; retrying original endpoint");
                 while (!ct.IsCancellationRequested)
                 {
                     await WaitForRetry(failures++, hasBackup, ct);
@@ -339,7 +393,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                     {
                         await Connect(endpoint,attempt.Token,discovered);
                         Interlocked.Increment(ref reconnects);
-                        report?.Invoke("relay transport reopened; awaiting game traffic");
+                        Trace($"managed.relay.reopened link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} attempts={failures}");
                         break;
                     }
                     catch (Exception retry) when (!ct.IsCancellationRequested &&

@@ -17,17 +17,40 @@ internal static class HostSubmenuPatches
     private static readonly FieldInfo? LoadingOverlayField = typeof(NMultiplayerHostSubmenu).GetField("_loadingOverlay", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? StackField = typeof(NSubmenu).GetField("_stack", BindingFlags.Instance | BindingFlags.NonPublic);
 
+    private const string RetryKey = "sts2_lan_host_retry_at";
+    private const string MissingKey = "sts2_lan_template_missing";
+    private static NSubmenuButton? Template(NMultiplayerHostSubmenu menu)
+    {
+        if (menu.GetNodeOrNull<NSubmenuButton>("StandardButton") is {} direct) return direct;
+        if (menu.FindChild("StandardButton",true,false) is NSubmenuButton nested) return nested;
+        foreach (var item in menu.FindChildren("*","",true,false))
+            if (item is NSubmenuButton button && button.Name != LanConnectConstants.HostButtonName &&
+                button.GetNodeOrNull<MegaLabel>("%Title") != null &&
+                button.GetNodeOrNull<MegaRichTextLabel>("%Description") != null) return button;
+        return null;
+    }
+
     internal static void EnsureLanHostButton(NMultiplayerHostSubmenu submenu)
     {
         try
         {
-            if (FindHostButton(submenu) != null)
+            if (FindHostButton(submenu) != null || !submenu.IsVisibleInTree())
             {
                 return;
             }
 
-            NSubmenuButton template = submenu.GetNode<NSubmenuButton>("StandardButton");
-            Node parent = template.GetParent();
+            if (submenu.HasMeta(RetryKey) && submenu.GetMeta(RetryKey).AsInt64() > System.Environment.TickCount64) return;
+            submenu.SetMeta(RetryKey,System.Environment.TickCount64+2000);
+            var template = Template(submenu);
+            if (template?.GetParent() is not {} parent)
+            {
+                if (!submenu.HasMeta(MissingKey))
+                {
+                    submenu.SetMeta(MissingKey,true);
+                    Log.Warn("SpireLink host menu is waiting for a compatible button.");
+                }
+                return;
+            }
             NSubmenuButton? lanButton = template.Duplicate(DuplicateWithoutSignals) as NSubmenuButton;
             if (lanButton == null)
             {
@@ -36,7 +59,7 @@ internal static class HostSubmenuPatches
             }
 
             lanButton.Name = LanConnectConstants.HostButtonName;
-            ConfigureLanButton(lanButton);
+            if (!ConfigureLanButton(lanButton)) { lanButton.QueueFree(); return; }
             lanButton.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => OnLanHostPressed(submenu)));
             parent.AddChild(lanButton);
             parent.MoveChild(lanButton, template.GetIndex() + 1);
@@ -54,6 +77,7 @@ internal static class HostSubmenuPatches
             return;
         }
 
+        if (submenu.HasMeta(HookedMetaKey) && source=="runtime_monitor" && FindHostButton(submenu)!=null) return;
         if (!submenu.HasMeta(HookedMetaKey))
         {
             submenu.SetMeta(HookedMetaKey, true);
@@ -81,9 +105,7 @@ internal static class HostSubmenuPatches
         EnsureLanHostButton(submenu);
         if (!alreadyInstalled && FindHostButton(submenu) != null)
         {
-            NSubmenuButton template = submenu.GetNode<NSubmenuButton>("StandardButton");
-            Node? parent = template.GetParent();
-            Log.Info($"sts2_lan_connect injected LAN host button via {source}; template={template.GetPath()}, parentType={parent?.GetType().FullName ?? "<null>"}");
+            Log.Info($"sts2_lan_connect injected LAN host button via {source}");
         }
     }
 
@@ -101,12 +123,14 @@ internal static class HostSubmenuPatches
         TaskHelper.RunSafely(LanConnectHostFlow.StartLanHostAsync(GameMode.Standard, loadingOverlay, stack));
     }
 
-    private static void ConfigureLanButton(NSubmenuButton button)
+    private static bool ConfigureLanButton(NSubmenuButton button)
     {
-        MegaLabel title = button.GetNode<MegaLabel>("%Title");
-        MegaRichTextLabel description = button.GetNode<MegaRichTextLabel>("%Description");
+        var title = button.GetNodeOrNull<MegaLabel>("%Title");
+        var description = button.GetNodeOrNull<MegaRichTextLabel>("%Description");
+        if (title == null || description == null) return false;
         title.SetTextAutoSize("Host LAN");
         description.Text = "创建一个局域网房间（标准模式），好友可通过 IP 直连。";
+        return true;
     }
 
     private static Control? FindHostButton(NMultiplayerHostSubmenu submenu)
