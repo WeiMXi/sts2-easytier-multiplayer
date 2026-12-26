@@ -16,6 +16,8 @@ internal static class TransportAuditChecks
         CheckManagedDirectLaneLoopbackAsync(check).GetAwaiter().GetResult();
         CheckSteamBackupIndependentFromSmart(check);
         CheckBondRetireClearsSteamBackup(check);
+        CheckHostRelayRetry(check);
+        CheckRelayProofLifetime(check);
         CheckConnectProgressConcurrency(check);
     }
 
@@ -351,6 +353,106 @@ internal static class TransportAuditChecks
         var second = bond.AddSteamBackup(LoopbackTransport.HostIp, pipe2);
         check(second is not null, "Retire clears stale Steam backup so re-leased IP can attach a new pipe");
         bond.RemoveSteamBackup(second!);
+    }
+
+    private static void CheckHostRelayRetry(Action<bool, string> check)
+    {
+        // Seed the same route and round-trip state as the relay readers. No sockets
+        // connect to a remote endpoint and no wall-clock retry sleeps are needed.
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var endpoint = new RelayDiscovery.Endpoint(new Uri("tcp://127.0.0.1:11010"), false);
+        var bond = new BondTransport(true, 0, "retry", "secret", "token", [], () => 0, _ => { }, RoutingMode.Automatic);
+        var type = typeof(BondTransport);
+        var pathType = type.GetNestedType("Path", System.Reflection.BindingFlags.NonPublic)!;
+        var guestType = type.GetNestedType("Guest", System.Reflection.BindingFlags.NonPublic)!;
+        using var failed = new Peer("retry-a", "secret", LoopbackTransport.HostIp, "token", null);
+        using var backup = new Peer("retry-b", "secret", LoopbackTransport.HostIp, "token", null);
+        var paths = Array.CreateInstance(pathType, 2);
+        paths.SetValue(Activator.CreateInstance(pathType, flags, null, [0, 0, endpoint, failed], null), 0);
+        paths.SetValue(Activator.CreateInstance(pathType, flags, null, [1, 1, endpoint, backup], null), 1);
+        type.GetField("paths", flags)!.SetValue(bond, paths);
+        var method = type.GetMethod("OtherRelayAvailable", flags)!;
+        bool CanBackOff() => (bool)method.Invoke(bond, [paths.GetValue(0)])!;
+        var ready = typeof(Peer).GetField("linkReady", flags)!;
+        ready.SetValue(backup, 1);
+        backup.Advertised.TrySetResult();
+        check(CanBackOff(), "an empty host may back off with another advertised relay");
+
+        var guests = (System.Collections.IDictionary)type.GetField("guests", flags)!.GetValue(bond)!;
+        var routes = (System.Collections.IDictionary)typeof(Peer).GetField("routes", flags)!.GetValue(backup)!;
+        long[] Add(UdpClient socket, uint address, uint owner)
+        {
+            var guest = Activator.CreateInstance(guestType, flags, null, [socket, PacketPolicy.Smart, 2, owner], null)!;
+            var confirm = (long[])guestType.GetField("Confirm", flags)!.GetValue(guest)!;
+            confirm[0] = Environment.TickCount64 - 8_000; // primary expired before the next dial
+            guests.Add(address, guest);
+            routes.Add(address, (owner, Environment.TickCount64));
+            return confirm;
+        }
+        using var a = new UdpClient();
+        using var b = new UdpClient();
+        var first = Add(a, 0x0a000040, 2);
+        check(!CanBackOff(), "host advertisement and a route alone cannot back off the only common relay");
+        first[1] = Environment.TickCount64;
+        check(CanBackOff(), "recent round trip on another route allows normal backoff");
+        var second = Add(b, 0x0a000041, 3);
+        check(!CanBackOff(), "a different teammate's healthy alternate cannot cover an isolated player");
+        second[1] = Environment.TickCount64;
+        check(CanBackOff(), "every affected teammate has a verified alternative");
+        routes[0x0a000041u] = (4u, Environment.TickCount64);
+        check(!CanBackOff(), "a new occupant of a reused address cannot inherit another guest's backup");
+        routes[0x0a000041u] = (3u, Environment.TickCount64);
+        second[1] -= 2_000;
+        check(Peer.RemainingRetry(1_100, 8, CanBackOff(), false) == 0,
+            "an expired alternate wakes the host from a long retry delay");
+        second[0] = Environment.TickCount64 - 31_000;
+        check(!CanBackOff(), "fast retries cover a long outage beyond the original timeout");
+        second[0] = Environment.TickCount64 - 96_000;
+        check(!CanBackOff(), "an old timestamp alone cannot retire a guest that still holds a lease");
+        second[0] = -100000;
+        check(!CanBackOff(), "a new guest still needs a working route before the host can back off");
+        guests.Remove(0x0a000041u);
+        check(CanBackOff(), "a retired guest no longer forces fast retries");
+        var enabled = pathType.GetField("Enabled", flags)!;
+        enabled.SetValue(paths.GetValue(1), false);
+        check(!CanBackOff(), "a verified trial slot cannot delay recovery before it carries game traffic");
+        enabled.SetValue(paths.GetValue(1), true);
+        ready.SetValue(backup, 0);
+        check(!CanBackOff(), "a closed backup does not count despite fresh probes");
+    }
+
+    private static void CheckRelayProofLifetime(Action<bool, string> check)
+    {
+        var route = new Peer.LinkActivity(1_000);
+        var other = new Peer.LinkActivity(1_000);
+        var challenges = new ProbeWindow<Peer.RelayProbe>(1_800, static (a, b) => a == b);
+        challenges.Issue(new(41, route), 6_500);
+        check(!route.Confirm(challenges, 42, 6_800) && !other.Confirm(challenges, 41, 6_850) &&
+            route.LastConfirmed == 1_000 && other.LastConfirmed == 1_000,
+            "unknown echoes and another relay cannot extend the keepalive");
+        check(route.Confirm(challenges, 41, 7_000) && route.LastPong == 1_000 &&
+            !Peer.KeepaliveExpired(8_000, route.LastConfirmed, 0) &&
+            Peer.KeepaliveExpired(8_000, other.LastConfirmed, 0),
+            "a valid round trip preserves just the working lane when relay pongs stop");
+        check(!route.Confirm(challenges, 41, 7_100) && route.LastConfirmed == 7_000,
+            "duplicate echoes never refresh the watchdog");
+        challenges.Issue(new(42, route), 7_200);
+        var reopened = new Peer.LinkActivity(7_300);
+        check(!reopened.Confirm(challenges, 42, 7_400) && reopened.LastConfirmed == 7_300,
+            "a reply from before reconnect cannot keep a new relay session alive");
+        check(!route.Confirm(challenges, 42, 9_001) && route.LastConfirmed == 7_000,
+            "an expired probe cannot revive a stalled route");
+        challenges.Issue(new(43, route), 12_000);
+        check(Peer.KeepaliveExpired(13_501, route.LastConfirmed, 0),
+            "outbound probes alone cannot conceal an outage");
+        check(route.Confirm(challenges, 43, 13_502, measure: false) &&
+            route.LastConfirmed == 13_502 && challenges.Quality(13_502).Samples == 0,
+            "a timely piggybacked reply confirms reachability without inventing RTT");
+        reopened.Pong(10_000);
+        check(reopened.LastPong == 10_000 && !Peer.KeepaliveExpired(16_000, reopened.LastConfirmed, 0) &&
+            Peer.KeepaliveExpired(17_000, reopened.LastConfirmed, 0),
+            "idle hosts still use the relay heartbeat and detect genuine silence");
     }
 
     private static void CheckConnectProgressConcurrency(Action<bool, string> check)

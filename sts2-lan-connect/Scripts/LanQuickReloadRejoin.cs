@@ -48,6 +48,7 @@ internal static class LanQuickReloadRejoin
 
     private static void CaptureQuitPopup(NetErrorInfo __0, NErrorPopup? __result)
     {
+        EasyTierSteamInvites.CaptureRecoveryPopup(__0, __result);
         if (__result is not null && !__0.SelfInitiated && __0.GetReason() == NetError.Quit
             && _guestNotice is { } offer && System.Environment.TickCount64 < offer.ExpiresAt
             && (offer.HostQuit || ReferenceEquals(RunManager.Instance?.NetService, offer.Client)))

@@ -16,6 +16,10 @@ internal static class EasyTierRunRecovery
 {
     private static readonly Dictionary<ulong, EasyTierRunRecoveryState> Peers = new();
     private static readonly FieldInfo? GuestPeer = AccessTools.Field(typeof(ENetClient), "_peer");
+    private static readonly Dictionary<ulong, ENetPacketPeer> HostPeers = new();
+    private static MethodInfo? _hostConnection;
+    private static FieldInfo? _hostPeer;
+    private static bool _supportedHostShape;
     private static INetGameService? _active;
     private static EasyTierHudEndpoint? _endpoint;
     private static ENetPacketPeer? _extended;
@@ -30,7 +34,7 @@ internal static class EasyTierRunRecovery
 
     private static bool ActiveGuestGrace => _active is NetClientGameService && _extended is not null;
     internal static string? TerminalNotice => Now < _terminalUntil
-        ? "原连接已断开。可尝试「重联上次房间」；若无法加入，请等房主开启原存档续局。" : null;
+        ? "原连接已断开。可尝试「重进上次远程房间」，或等房主开启原存档续局。" : null;
     internal static bool ShowCancel => ActiveGuestGrace && _waiting != 0;
     internal static long? SecondsUntilCancel => ShowCancel ? GuestWait.SecondsUntilCancel(Now) : null;
 
@@ -47,7 +51,7 @@ internal static class EasyTierRunRecovery
                     ? $"暂时未收到 {_waiting} 位队友的心跳回应，等待网络恢复"
                     : "暂时未收到房主的心跳回应，等待网络恢复";
             }
-            return Now < _recoveredUntil ? "游戏连接已恢复" : null;
+            return EasyTierSteamInvites.MapRequest(_active) ?? (Now < _recoveredUntil ? "游戏连接已恢复" : null);
         }
     }
 
@@ -68,6 +72,8 @@ internal static class EasyTierRunRecovery
                 && UsesStockGuestTimeout(machine);
         }
         catch { _supportedGuestShape = false; }
+        try { _supportedHostShape = UsesStockHostTimeout(); }
+        catch { _supportedHostShape = false; }
 
         var harmony = new Harmony("sts2_lan_connect.run_recovery");
         var prefix = new HarmonyMethod(typeof(EasyTierRunRecovery), nameof(ObservePacket));
@@ -109,6 +115,25 @@ internal static class EasyTierRunRecovery
                     || m.Name != nameof(ENetPacketPeer.SetTimeout));
     }
 
+    private static bool UsesStockHostTimeout()
+    {
+        _hostConnection = AccessTools.DeclaredMethod(typeof(ENetHost), "GetConnectionById", [typeof(ulong)]);
+        if (_hostConnection is null || Nullable.GetUnderlyingType(_hostConnection.ReturnType) is not { } type)
+            return false;
+        _hostPeer = AccessTools.DeclaredField(type, "peer");
+        var handshake = AccessTools.DeclaredMethod(typeof(ENetHost), "DoClientHandshake", [typeof(ENetPacketPeer)]);
+        var machine = handshake?.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType;
+        if (_hostPeer?.FieldType != typeof(ENetPacketPeer) || machine is null ||
+            AccessTools.DeclaredMethod(machine, "MoveNext") is not { } move) return false;
+        var code = PatchProcessor.GetOriginalInstructions(move);
+        var indices = Enumerable.Range(0, code.Count).Where(i => code[i].operand is MethodInfo method &&
+            method.DeclaringType == typeof(ENetPacketPeer) && method.Name == nameof(ENetPacketPeer.SetTimeout)).ToArray();
+        return indices is [var at] && at >= 3 &&
+            code[at - 3].LoadsConstant(EasyTierRunRecoveryState.NativeHostTimeoutLimit) &&
+            code[at - 2].LoadsConstant(EasyTierRunRecoveryState.NativeHostTimeoutMs) &&
+            code[at - 1].LoadsConstant(EasyTierRunRecoveryState.NativeHostTimeoutMs);
+    }
+
     private static void ObservePacket(object __instance, ulong __0)
     {
         if (ReferenceEquals(_active, __instance) && Peers.TryGetValue(__0, out var peer))
@@ -135,13 +160,14 @@ internal static class EasyTierRunRecovery
         {
             long now = Now;
             long age = Peers.Values.Select(p => p.GamePacketAge(now)).Where(a => a >= 0).DefaultIfEmpty(-1).Min();
-            EasyTierDiagnostics.RecoveryEvent(endpoint, $"service_ended waiting={_waiting} last_game_packet_age_ms={age}");
-            if (ActiveGuestGrace && _waiting != 0 && !reason.SelfInitiated &&
+            bool combatWait = CombatSyncRecovery.WaitingForCombat(service);
+            EasyTierDiagnostics.RecoveryEvent(endpoint, $"service_ended waiting={_waiting} last_game_packet_age_ms={age} combat_wait={combatWait}");
+            if (ActiveGuestGrace && (_waiting != 0 || combatWait) && !reason.SelfInitiated &&
                 ReferenceEquals(endpoint, EasyTierSession.GetRecoveryEndpointForService(service)) &&
                 (reason.GetReason() is NetError.Timeout or NetError.UnknownNetworkError))
             {
                 _terminalUntil = now + EasyTierGuestRecoveryWait.TerminalNoticeMs;
-                EasyTierDiagnostics.RecoveryEvent(endpoint, "native_timeout_rejoin_manually");
+                EasyTierDiagnostics.RecoveryEvent(endpoint, "native_connection_lost");
             }
         }
     }
@@ -191,9 +217,8 @@ internal static class EasyTierRunRecovery
             EasyTierDiagnostics.RecoverySnapshot(endpoint);
         }
 
-        // The native host already allows 20 s. Never replace it with a shorter timeout.
-        if (endpoint.RecoveryGrace && service is NetClientGameService client && !_extensionTried
-            && !service.IsGameLoading)
+        // The native timeout continues to run even during a loading transition.
+        if (endpoint.RecoveryGrace && service is NetClientGameService client && !_extensionTried)
             TryExtendGuest(client, endpoint);
 
         int waiting = 0;
@@ -207,7 +232,18 @@ internal static class EasyTierRunRecovery
         else if (service is NetHostGameService host)
         {
             foreach (var peer in host.ConnectedPeers)
-                if (peer.readyForBroadcasting && !SpectatorSession.IsHostSpectator(peer.peerId)) Sample(peer.peerId);
+            {
+                if (!peer.readyForBroadcasting || SpectatorSession.IsHostSpectator(peer.peerId)) continue;
+                if (endpoint.RecoveryGrace && _supportedHostShape &&
+                    (!HostPeers.TryGetValue(peer.peerId, out var current) || !Connected(current)))
+                {
+                    if (ApplyHostGrace(host, peer.peerId))
+                        EasyTierDiagnostics.RecoveryEvent(endpoint, $"host_grace_applied {GraceLimits}");
+                }
+                Sample(peer.peerId);
+            }
+            foreach (ulong id in HostPeers.Keys)
+                if (!host.ConnectedPeers.Any(p => p.peerId == id)) HostPeers.Remove(id);
 
             // Keep a single game's prior peer state from escaping to a kicked/replaced peer.
             if (Peers.Count > host.ConnectedPeers.Count || Peers.Keys.Any(id =>
@@ -251,6 +287,9 @@ internal static class EasyTierRunRecovery
             if (change != EasyTierRunRecoveryState.Change.None)
             {
                 recovered |= change == EasyTierRunRecoveryState.Change.Recovered;
+                if (change == EasyTierRunRecoveryState.Change.Recovered && endpoint.RecoveryGrace &&
+                    PingAfterRecovery(id, service is NetHostGameService))
+                    EasyTierDiagnostics.RecoveryEvent(endpoint, "recovery_ping_sent");
                 EasyTierSession.HeartbeatChange(state.Waiting, silence);
                 EasyTierDiagnostics.RecoveryEvent(endpoint,
                     $"{(state.Waiting ? "waiting" : "recovered")} heartbeat_gap_ms={silence} last_game_packet_age_ms={state.GamePacketAge(now)}");
@@ -258,35 +297,87 @@ internal static class EasyTierRunRecovery
         }
     }
 
-    private static void TryExtendGuest(NetClientGameService service, EasyTierHudEndpoint endpoint)
+    private static bool Connected(ENetPacketPeer peer) => GodotObject.IsInstanceValid(peer) &&
+        peer.GetState() == ENetPacketPeer.PeerState.Connected;
+
+    // Heartbeats can resume while a reliable combat packet is still in
+    // exponential backoff. Request one fresh transport ACK on the transition
+    // back to healthy. This never replays or acknowledges game messages.
+    private static bool PingAfterRecovery(ulong id, bool host)
     {
-        _extensionTried = true;
         try
         {
-            if (_supportedGuestShape && service.NetClient is ENetClient native
-                && GuestPeer?.GetValue(native) is ENetPacketPeer peer && GodotObject.IsInstanceValid(peer)
-                && peer.GetState() == ENetPacketPeer.PeerState.Connected)
+            var peer = host ? HostPeers.GetValueOrDefault(id) : _extended;
+            if (peer is null || !Connected(peer)) return false;
+            peer.Ping();
+            return true;
+        }
+        catch (Exception) { return false; } // Peer may already be closing.
+    }
+
+    private static string GraceLimits => $"min_ms={EasyTierRunRecoveryState.GuestTimeoutMinMs} max_ms={EasyTierRunRecoveryState.GuestTimeoutMaxMs}";
+
+    private static void Extend(ENetPacketPeer peer) =>
+        peer.SetTimeout(EasyTierRunRecoveryState.GuestTimeoutLimit,
+            EasyTierRunRecoveryState.GuestTimeoutMinMs, EasyTierRunRecoveryState.GuestTimeoutMaxMs);
+
+    private static bool ApplyHostGrace(NetHostGameService host, ulong id)
+    {
+        if (!_supportedHostShape || host.NetHost is not ENetHost native ||
+            !host.ConnectedPeers.Any(p => p.peerId == id && p.readyForBroadcasting) ||
+            SpectatorSession.IsHostSpectator(id) ||
+            _hostConnection!.Invoke(native, [id]) is not { } connection ||
+            _hostPeer!.GetValue(connection) is not ENetPacketPeer peer || !Connected(peer)) return false;
+        Extend(peer);
+        HostPeers[id] = peer;
+        return true;
+    }
+
+    private static bool ApplyGuestGrace(NetClientGameService service)
+    {
+        if (!_supportedGuestShape || service.NetClient is not ENetClient native ||
+            GuestPeer?.GetValue(native) is not ENetPacketPeer peer || !Connected(peer)) return false;
+        Extend(peer);
+        _extended = peer;
+        return true;
+    }
+
+    private static void TryExtendGuest(NetClientGameService service, EasyTierHudEndpoint endpoint)
+    {
+        try
+        {
+            if (ApplyGuestGrace(service))
             {
-                peer.SetTimeout(EasyTierRunRecoveryState.GuestTimeoutLimit,
-                    EasyTierRunRecoveryState.GuestTimeoutMinMs, EasyTierRunRecoveryState.GuestTimeoutMaxMs);
-                _extended = peer;
-                EasyTierDiagnostics.RecoveryEvent(endpoint, "guest_grace_applied min_ms=15000 max_ms=30000");
+                _extensionTried = true;
+                EasyTierDiagnostics.RecoveryEvent(endpoint, $"guest_grace_applied {GraceLimits}");
                 return;
             }
+            if (_supportedGuestShape && service.IsGameLoading) return;
         }
         catch { /* A future beta with incompatible internals falls back to native behavior. */ }
+        _extensionTried = true;
         EasyTierDiagnostics.RecoveryEvent(endpoint, "guest_grace_unavailable");
     }
 
     internal static void Clear()
     {
+        foreach (var hostPeer in HostPeers.Values)
+        {
+            try
+            {
+                if (Connected(hostPeer)) hostPeer.SetTimeout(EasyTierRunRecoveryState.NativeHostTimeoutLimit,
+                    EasyTierRunRecoveryState.NativeHostTimeoutMs, EasyTierRunRecoveryState.NativeHostTimeoutMs);
+            }
+            catch { /* A transport may already have released the peer. */ }
+        }
+        HostPeers.Clear();
         if (_extended is { } peer)
         {
             try
             {
                 if (GodotObject.IsInstanceValid(peer) && peer.GetState() == ENetPacketPeer.PeerState.Connected)
                     peer.SetTimeout(EasyTierRunRecoveryState.GuestTimeoutLimit,
-                        EasyTierRunRecoveryState.NativeGuestTimeoutMinMs, EasyTierRunRecoveryState.GuestTimeoutMaxMs);
+                        EasyTierRunRecoveryState.NativeGuestTimeoutMinMs, EasyTierRunRecoveryState.NativeGuestTimeoutMaxMs);
             }
             catch { /* Disconnect/loading also makes native peer resources invalid. */ }
         }

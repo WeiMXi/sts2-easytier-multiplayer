@@ -18,6 +18,7 @@ internal static class SteamBackupSession
     private static INetGameService? service;
     private static BondTransport? bond;
     private static ulong me;
+    private static ulong verifiedHost;
     private static long nextRoster, drainUntil;
     private static int roundRobin;
     private static bool notified;
@@ -83,6 +84,12 @@ internal static class SteamBackupSession
             .Select(p => (p.Steam, p.Game)).ToArray();
     }
 
+    // Remember only a Valve-authenticated round trip for the current service.
+    // The last probe itself will usually be stale by the time ENet times out.
+    internal static ulong VerifiedGuestHost(NetClientGameService client) =>
+        ReferenceEquals(service, client) && SteamInitializer.Initialized && me != 0 &&
+        me == SteamUser.GetSteamID().m_SteamID ? verifiedHost : 0;
+
     internal static void DrainGuestQuit()
     {
         if (service is not NetClientGameService) { Attach(null,null); return; }
@@ -100,7 +107,7 @@ internal static class SteamBackupSession
         Peers.Clear();
         service = transport is null ? null : candidate;
         bond = service is null ? null : transport;
-        me = 0; nextRoster = 0; drainUntil = 0; roundRobin = 0; notified = false;
+        me = verifiedHost = 0; nextRoster = 0; drainUntil = 0; roundRobin = 0; notified = false;
         service?.RegisterMessageHandler(Handler);
     }
 
@@ -268,7 +275,7 @@ internal static class SteamBackupSession
             {
                 foreach (var p in Peers.Values) Remove(p);
                 Peers.Clear();
-                me=0;
+                me=verifiedHost=0;
             }
             return;
         }
@@ -290,6 +297,7 @@ internal static class SteamBackupSession
             if (local==0) return;
             if (me!=0 && me!=local)
             {
+                verifiedHost=0;
                 foreach (var p in Peers.Values) Remove(p);
                 Peers.Clear();
                 nextRoster=0;
@@ -347,6 +355,7 @@ internal static class SteamBackupSession
                     byte[] bytes=new byte[msg.m_cbSize];
                     Marshal.Copy(msg.m_pData,bytes,0,bytes.Length);
                     var (reply,frame)=lane.Pipe.Receive(sender,bytes,now);
+                    if (s is NetClientGameService && lane.Pipe.Ready(now)) verifiedHost = sender;
                     if (reply is not null) Send(sender,reply);
                     if (frame is not null) transport.ReceiveSteamBackup(lane,frame);
                 }
