@@ -19,6 +19,7 @@ public static class Entry
         LanConnectConfig.Load();
         LanExpandedLobby.Install();
         MultiplayerSubmenuPatches.InstallNativeLoadGuard();
+        JoinFriendScreenPatches.InstallNonSteamJoinGuard();
         LanChatSync.Reset();
         LanCombatLog.Reset();
         LanLoanSync.Reset();

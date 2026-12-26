@@ -28,6 +28,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private VBoxContainer _dock = null!;
     private Label _dragHandle = null!;
     private Vector2? _dockPlacement, _dockGrabOffset;
+    private Vector2 _touchPressRootPos;
+    private long _lastTouchTapMs;
     private float _dockWidth;
     private Button _toggle = null!;
     private Button _closeMini = null!;
@@ -93,6 +95,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End, MouseFilter = Control.MouseFilterEnum.Ignore };
         _dockButtons = row;
         _toggle = Action("网络 · F9", Toggle);
+        _toggle.CustomMinimumSize = new Vector2(0, 36);
         _invite = Action("邀请好友", EasyTierUi.ShowSteamFriends);
         _invite.Visible = false;
         row.AddChild(_invite);
@@ -602,6 +605,39 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
                 _dockPlacement = DockPointer(m.Position) - offset;
                 PlaceDock();
             }
+            _dragHandle.AcceptEvent();
+        }
+        else if (input is InputEventScreenTouch { Index: 0 } touch)
+        {
+            if (!touch.Pressed) EndDockDrag();
+            else
+            {
+                long now = System.Environment.TickCount64;
+                if (now - _lastTouchTapMs is > 0 and <= 320)
+                {
+                    _lastTouchTapMs = 0;
+                    _dockPlacement = null;
+                    EndDockDrag();
+                    PlaceDock();
+                    PublishChatObstacle();
+                }
+                else
+                {
+                    Vector2 rootPointer = DockPointer(touch.Position);
+                    _lastTouchTapMs = now;
+                    _touchPressRootPos = rootPointer;
+                    _dockGrabOffset = rootPointer - _dock.Position;
+                }
+            }
+            _dragHandle.AcceptEvent();
+        }
+        else if (input is InputEventScreenDrag { Index: 0 } drag && _dockGrabOffset is Vector2 touchOffset)
+        {
+            Vector2 rootPointer = DockPointer(drag.Position);
+            if (rootPointer.DistanceTo(_touchPressRootPos) > 8f)
+                _lastTouchTapMs = 0;
+            _dockPlacement = rootPointer - touchOffset;
+            PlaceDock();
             _dragHandle.AcceptEvent();
         }
     }

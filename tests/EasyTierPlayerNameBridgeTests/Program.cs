@@ -85,6 +85,55 @@ static void Run(Assembly mod)
         var peerProbing = ((string Text, bool Ready))fmtPeer.Invoke(null, [true, true, true, false])!;
         Check(peerReady.Ready && peerReady.Text.Contains("就绪") && !peerProbing.Ready && peerProbing.Text == "探测中",
             "per-peer Steam backup status distinguishes ready and probing");
+        var fmtCrossHud = steamBackup.GetMethod("FormatCrossPlatformHudStatus", flags)!;
+        var fmtCrossPeer = steamBackup.GetMethod("FormatCrossPlatformPeerStatus", flags)!;
+        Check((string?)fmtCrossHud.Invoke(null, [true, true, true, 0, 0, 1]) == "Steam 备用不适用 · 对端无 Steam" &&
+              (string?)fmtCrossHud.Invoke(null, [true, true, true, 1, 1, 2]) == "Steam 备用 1/1 · 1.2 倍" &&
+              (string?)fmtCrossHud.Invoke(null, [true, false, true, 0, 0, 1]) == "Steam 备用未登录",
+            "cross-platform HUD status distinguishes non-Steam mobile peers from probing Steam peers");
+        var crossNoSteam = ((string Text, bool Ready))fmtCrossPeer.Invoke(null, [true, true, true, false, false])!;
+        var crossSteamReady = ((string Text, bool Ready))fmtCrossPeer.Invoke(null, [true, true, false, true, true])!;
+        Check(!crossNoSteam.Ready && crossNoSteam.Text == "对端无 Steam" && crossSteamReady.Ready,
+            "cross-platform per-peer status labels confirmed non-Steam mobile peers cleanly");
+
+        // Cross-platform / non-Steam menu & join screen guards and mobile layout policies.
+        var mpPatches = Find("MultiplayerSubmenuPatches");
+        mpPatches.GetMethod("InstallNativeLoadGuard", flags)!.Invoke(null, null);
+        mpPatches.GetMethod("InstallNativeLoadGuard", flags)!.Invoke(null, null); // idempotent
+        Check((bool)mpPatches.GetField("_nativeLoadGuardInstalled", flags)!.GetValue(null)! &&
+              mpPatches.GetField("JoinButtonField", flags)!.GetValue(null) is FieldInfo,
+            "MultiplayerSubmenuPatches installs load/host non-Steam guards idempotently and resolves _joinButton");
+        var resolveVisible = mpPatches.GetMethod("ResolveLanCreateVisible", flags)!;
+        var resolveEnabled = mpPatches.GetMethod("ResolveLanCreateEnabled", flags)!;
+        var guideAction = mpPatches.GetMethod("ShouldGuideNonSteamNativeAction", flags)!;
+        Check((bool)guideAction.Invoke(null, [false])! && !(bool)guideAction.Invoke(null, [true])!,
+            "non-Steam native host/load guard activates only when Steam is uninitialized");
+        Check((bool)resolveVisible.Invoke(null, [false, false, false])! &&
+              (bool)resolveEnabled.Invoke(null, [false, false, false])! &&
+              !(bool)resolveVisible.Invoke(null, [false, true, true])! &&
+              !(bool)resolveEnabled.Invoke(null, [false, true, true])! &&
+              !(bool)resolveEnabled.Invoke(null, [true, false, false])! &&
+              (bool)resolveEnabled.Invoke(null, [true, false, true])!,
+            "non-Steam/mobile create buttons stay unlocked without save even if native Steam HostButton is disabled");
+
+        var joinPatches = Find("JoinFriendScreenPatches");
+        joinPatches.GetMethod("InstallNonSteamJoinGuard", flags)!.Invoke(null, null);
+        joinPatches.GetMethod("InstallNonSteamJoinGuard", flags)!.Invoke(null, null); // idempotent
+        Check((bool)joinPatches.GetField("_nonSteamJoinGuardInstalled", flags)!.GetValue(null)! &&
+              joinPatches.GetField("LoadingOverlayField", flags)!.GetValue(null) is FieldInfo &&
+              joinPatches.GetField("RefreshTaskField", flags)!.GetValue(null) is FieldInfo &&
+              joinPatches.GetField("ShowFriendsMethod", flags)!.GetValue(null) is MethodInfo,
+            "JoinFriendScreenPatches installs non-Steam FastMpJoin bypass idempotently against real NJoinFriendScreen");
+        var expandNarrow = joinPatches.GetMethod("ShouldExpandNarrowSidebar", flags)!;
+        var sidebarHeight = joinPatches.GetMethod("ComputeSidebarHeight", flags)!;
+        Check((bool)expandNarrow.Invoke(null, [false, false, false])! &&
+              !(bool)expandNarrow.Invoke(null, [true, false, false])! &&
+              !(bool)expandNarrow.Invoke(null, [false, true, false])! &&
+              (bool)expandNarrow.Invoke(null, [true, true, true])!,
+            "narrow join sidebar auto-expands on non-Steam/mobile by default and respects explicit user toggles");
+        Check(Math.Abs((float)sidebarHeight.Invoke(null, [420f, 80f, 1080f, 12f])! - 420f) < 0.01f &&
+              Math.Abs((float)sidebarHeight.Invoke(null, [520f, 56f, 480f, 12f])! - 412f) < 0.01f,
+            "join sidebar clamps cleanly within compact mobile viewports while preserving full height on desktop");
 
         var chatBubble = Find("LanChatBubble");
         var fmtBubble = chatBubble.GetMethod("FormatBubbleText", flags)!;

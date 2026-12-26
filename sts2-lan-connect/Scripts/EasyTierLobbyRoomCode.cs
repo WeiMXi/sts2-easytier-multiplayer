@@ -103,16 +103,18 @@ internal static class EasyTierLobbyRoomCode
             if (!button.IsVisibleInTree() || button.IsQueuedForDeletion() ||
                 getCurrentRoom() is not { } room) return;
             string code = room.Encode();
-            DisplayServer.ClipboardSet(code);
-            if (DisplayServer.ClipboardGet() == code)
+            if (EasyTierUi.TryCopyToClipboard(code))
             {
                 button.Text = "已复制";
                 button.TooltipText = CopyTip;
             }
             else
             {
-                button.Text = "复制失败";
-                button.TooltipText = "系统剪贴板不可用，请重试。";
+                button.Text = "已展开房间码";
+                button.TooltipText = "剪贴板暂不可用，已在弹窗显示完整房间码。";
+                bool isResume = screen is NSubmenu sub && EasyTierResumeLobby.ReadLobby(sub) is not null;
+                EasyTierUi.ShowRoomCode(room, continuing: isResume, sameCode: isResume,
+                    dread: screen is NDreadScreen, revealCode: true);
             }
 
             int version = ++feedback;

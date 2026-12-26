@@ -187,9 +187,43 @@ internal static class SteamBackupSession
         return ready ? ("就绪 · 1.2 倍", true) : ("探测中", false);
     }
 
+    internal static string? FormatCrossPlatformHudStatus(bool connected, bool steamInitialized, bool hasBond,
+        int ready, int total, int nonSteamPeers)
+    {
+        if (connected && steamInitialized && hasBond && total <= 0 && nonSteamPeers > 0)
+            return "Steam 备用不适用 · 对端无 Steam";
+        return FormatHudStatus(connected, steamInitialized, hasBond, ready, total);
+    }
+
+    internal static (string Text, bool Ready) FormatCrossPlatformPeerStatus(bool steamInitialized, bool hasBond,
+        bool peerNoSteam, bool knownPeer, bool ready)
+    {
+        if (steamInitialized && hasBond && peerNoSteam && !knownPeer)
+            return ("对端无 Steam", false);
+        return FormatPeerStatus(steamInitialized, hasBond, knownPeer, ready);
+    }
+
+    private static int CountLiveNonSteamPeers(INetGameService? active)
+    {
+        if (active is not { IsConnected: true } s || EasyTierSession.GetHudEndpointForService(s) is not { } hud)
+            return 0;
+        var ids = s is NetHostGameService host
+            ? host.ConnectedPeers.Where(p => p.readyForBroadcasting && !SpectatorSession.IsHostSpectator(p.peerId))
+                .Select(p => p.peerId).Distinct().Take(MaxPeers)
+            : s is NetClientGameService { HostNetId: not 0 } guest ? [guest.HostNetId] : Enumerable.Empty<ulong>();
+        int count = 0;
+        foreach (ulong id in ids)
+        {
+            if (Peers.TryGetValue(id, out var existing) && existing.Steam != 0) continue;
+            if (EasyTierHudRoster.HasObservedNoSteam(hud, id)) count++;
+        }
+        return count;
+    }
+
     internal static string? HudStatus()
     {
-        bool connected = (service ?? EasyTierSession.GetHudGameService()) is { IsConnected: true };
+        var current = service ?? EasyTierSession.GetHudGameService();
+        bool connected = current is { IsConnected: true };
         if (!connected) return null;
         bool steamReady = SteamInitializer.Initialized;
         bool hasBond = service is { IsConnected: true } && bond is not null;
@@ -200,18 +234,24 @@ internal static class SteamBackupSession
             long now = Environment.TickCount64;
             ready = Peers.Values.Count(p => p.Lane is { } lane && bond!.SteamBindingCurrent(lane) && lane.Pipe.Ready(now));
         }
-        return FormatHudStatus(connected, steamReady, hasBond, ready, total);
+        int nonSteamPeers = steamReady && hasBond ? CountLiveNonSteamPeers(service) : 0;
+        return FormatCrossPlatformHudStatus(connected, steamReady, hasBond, ready, total, nonSteamPeers);
     }
 
     internal static (string Text, bool Ready)? PeerStatus(ulong gameId)
     {
-        if (gameId == 0 || (service ?? EasyTierSession.GetHudGameService()) is not { IsConnected: true }) return null;
+        var current = service ?? EasyTierSession.GetHudGameService();
+        if (gameId == 0 || current is not { IsConnected: true }) return null;
         bool steamReady = SteamInitializer.Initialized;
         bool hasBond = service is { IsConnected: true } && bond is not null;
         if (!steamReady || !hasBond) return FormatPeerStatus(steamReady, hasBond, false, false);
-        if (!Peers.TryGetValue(gameId, out var entry)) return FormatPeerStatus(true, true, false, false);
+        bool hasBinding = Peers.TryGetValue(gameId, out var entry);
+        bool peerNoSteam = (!hasBinding || entry!.Steam == 0) &&
+            EasyTierHudRoster.HasObservedNoSteam(EasyTierSession.GetHudEndpointForService(service), gameId);
+        if (peerNoSteam) return FormatCrossPlatformPeerStatus(true, true, true, false, false);
+        if (!hasBinding) return FormatPeerStatus(true, true, false, false);
         long now = Environment.TickCount64;
-        bool ready = entry.Lane is { } lane && bond!.SteamBindingCurrent(lane) && lane.Pipe.Ready(now);
+        bool ready = entry!.Lane is { } lane && bond!.SteamBindingCurrent(lane) && lane.Pipe.Ready(now);
         return FormatPeerStatus(true, true, true, ready);
     }
 
@@ -263,6 +303,15 @@ internal static class SteamBackupSession
                 Span<byte> random=stackalloc byte[16];
                 foreach (ulong id in ids)
                 {
+                    if (hud is not null && EasyTierHudRoster.HasObservedNoSteam(hud, id))
+                    {
+                        if (Peers.TryGetValue(id, out var nonSteam) && nonSteam.Steam == 0)
+                        {
+                            Remove(nonSteam);
+                            Peers.Remove(id);
+                        }
+                        continue;
+                    }
                     if (Get(id) is not { } entry) continue;
                     if (entry.Lane is { } old && !transport.SteamBindingCurrent(old)) Remove(entry);
                     if (entry.Lane is null && entry.Steam!=0 && hud is not null)
