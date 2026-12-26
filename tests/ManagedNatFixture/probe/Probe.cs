@@ -99,9 +99,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(service.IsConnected&&ReferenceEquals(CurrentTransport(),original)&&
               (uint)Get(peer,"Id")! ==id && (uint)Get(peer,"VirtualIp")! ==ip,
               "retained native ENet service, peer identifier and IPv4 through link outage");
-        // Submit once after both managed handshakes; native ENet owns any retransmission.
+        // A relay handshake can finish before the other peer is routable.
+        // Verify the probe exchange on each end before the single chat send.
+        var bond=Get(original,"Bond")!;
+        await Wait(()=>(int)Get(bond,"ReadyPaths")! > 0,"bidirectional path after relay reconnect",5000);
         Signal(sent+"-ready");
-        await Wait(()=>Seen(expected+"-ready"),"both relay links reopened");
+        await Wait(()=>Seen(expected+"-ready"),"both peers confirmed restored routes");
         SendChat(sent);
         await Wait(()=>HasChat(expected,sender),"reliable game payload from opposite peer after reconnect",12000);
         Check(service.IsConnected,"native service still connected after bidirectional reliable delivery");
@@ -336,10 +339,10 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(((string?)Get(direct,"ManagedDetail"))?.Contains("通告 ")==true,"F9 reports observed relay route announcement time");
         string expectedHint=Env("FIX_MAPPING") switch
         {
-            "alternate"=>"映射随目的地变化",
+            "alternate"=>"对称 NAT（随机端口）",
             "stun-failover"=>"仅一个地址发现点有结果",
             "ipv6"=>"IPv6 可探测",
-            _=>"两个发现点的映射一致"
+            _=>"锥形 NAT（映射一致）"
         };
         Check((int)Get(direct,"Hops")! ==1 && Get(direct,"LinkMs") is double && ((string)Get(direct,"Nat")!).Contains(expectedHint),
             "F9 shows confirmed P2P hop, measured RTT and conservative mapping status");
@@ -499,10 +502,33 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         string myself=isHost?"host":"guest", theirs=isHost?"guest":"host";
         int lane=Env("FIX_BOND")=="backup-only"?1:0;
         string mode = Env("FIX_BOND")!;
+        if(mode=="auto")
+        {
+            var hud=Static("GetHudEndpoint")!;
+            Check((int)Get(hud,"EnabledSourceCount")! == 8 && (int)Get(hud,"RoomRelayCount")! == 6 &&
+                (int)Get(bond,"InitialLinks")! == 6 && ((Array)Get(bond,"Links")!).Length == 8,
+                "automatic pool advertises six relays and keeps two local standby slots");
+            await Wait(()=>(int)Get(bond,"ReadyPaths")! == 6,"six automatic relays verified");
+            if(!isHost)
+            {
+                var plan=bond.GetType().GetField("ownerPlan",F)!.GetValue(bond)!;
+                var read=plan.GetType().GetMethod("Read",F)!;
+                await Wait(()=>read.Invoke(plan,[System.Environment.TickCount64,18000]) is {} current &&
+                    (ulong)Get(current,"Rescue")! != 0 && (ulong)Get(current,"Second")! != 0,
+                    "live E3 recovery pair",20000);
+                Signal("auto-plan");
+            }
+            else await Wait(()=>Seen("auto-plan"),"guest received host recovery pair",22000);
+            Check(true,"two standby relays negotiated through real relay connections");
+            return;
+        }
         bool one=lane!=0 || mode=="primary-only" || mode=="last-only";
         if(mode=="last-only") lane=11;
         int expected=one?1:mode=="all"?12:mode=="four"?4:2;
-        await Wait(()=>(int)Get(bond,"ReadyPaths")! == expected,"expected verified bidirectional bonded paths");
+        // The fixture starts backup relays only after admission. Allow one
+        // 15-second retry interval after three refused startup connections.
+        int budget=mode is "both" or "all" or "four" ? 25000 : 12000;
+        await Wait(()=>(int)Get(bond,"ReadyPaths")! == expected,"expected verified bidirectional bonded paths",budget);
         if (mode=="four")
         {
             var live=((Delegate)Get(Static("GetHudEndpoint")!,"ManagedSnapshot")!).DynamicInvoke()!;
@@ -713,7 +739,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Check(packets.ItemCount==10 && new int[] {24,23,6,16,17,18,19,20,21,22}.All(id => packets.GetItemIndex(id)>=0),"advanced panel contains all packet policies");
             packets.Select(packets.GetItemIndex(22));
             ControlButton("recoveryGrace").ButtonPressed = false;
+            var management=(OptionButton)ControlButton("NodeManagement");
+            Check(management.GetSelectedId()==1 && !ControlButton("EnableRelayPool").Visible,
+                "legacy settings keep manual selection and hide automatic pool expansion");
             ControlButton("RestoreDefaults").EmitSignal(Button.SignalName.Pressed);
+            Check(management.GetSelectedId()==0 && ControlButton("EnableRelayPool").Visible,
+                "reset enables automatic management and pool expansion");
             Check(!ControlButton("direct").ButtonPressed && packets.GetSelectedId()==6 &&
                 ControlButton("recoveryGrace").ButtonPressed, "reset preserves P2P opt-out and restores recovery");
             ControlButton("CancelNodes").EmitSignal(Button.SignalName.Pressed);
@@ -1446,7 +1477,8 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             if (Env("FIX_PHASE")=="cold") { Cold(); GetTree().Quit(0); return; }
             var catalog=T("EasyTierPeerCatalog");
             var initial=catalog.GetMethod("LoadCurrent",F)!.Invoke(null,null)!;
-            Check(((string[])Get(initial,"Enabled")!).Length==5,"five default relays on clean install");
+            Check((bool)Get(initial,"AutoManage")! && ((string[])Get(initial,"Enabled")!).Distinct().Count()==15,
+                "clean install starts with automatic management and fifteen distinct sources");
             catalog.GetMethod("SaveCurrent",F)!.Invoke(null,[initial]);
             var workshop=ModStorage.For("sts2_lan_connect");
             const string settingsPath="workshop-nodes.json";
@@ -1459,15 +1491,21 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 && (ulong)seats.GetMethod("Find",F)!.Invoke(Local(),["fixture",42UL])! == 23UL,
                 "seat survives fresh store through ModStorage");
             workshop.WriteText(settingsPath,System.Text.Json.JsonSerializer.Serialize(new {
-                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,DirectEnabled=Env("FIX_BOND")!="steam-backup" && Env("FIX_ADDRESS")!="1" && Env("FIX_TRI_POLICY")!="1",
+                Enabled=Env("FIX_RELAYS").Split(' '),Custom=Array.Empty<string>(),RecoveryGrace=true,
+                // A direct connection would mask the loss of the tested relay.
+                DirectEnabled=Env("FIX_BOND") is not ("auto" or "steam-backup" or "both" or "all" or "last-only" or "four")
+                    && Env("FIX_ADDRESS")!="1" && Env("FIX_TRI_POLICY")!="1" && Env("FIX_FAULT") is null,
                 Mode=Env("FIX_BOND")=="managed-direct" && Env("FIX_ONE_NODE")!="1" && Env("FIX_MAPPING")!="slow-direct" ? "PreferDirect" : (string?)null,
                 LatencyFirst=Env("FIX_BOND")=="latency",RedundantGamePackets=Env("FIX_DUP")=="1",Packets=Env("FIX_TRI_POLICY") == "1" ? (Env("FIX_ROLE") == "host" ? "Economy120" : Env("FIX_LADDER") ?? "Stable225") :
                     string.IsNullOrEmpty(Env("FIX_PACKETS")) ? null : Env("FIX_PACKETS")
             }));
-            if (Env("FIX_CONSENT")=="guest" && Env("FIX_ROLE")=="host")
+            bool disableHostDirect=Env("FIX_CONSENT")=="guest" && Env("FIX_ROLE")=="host";
+            // Leave AutoManage absent in legacy scenarios to exercise migration.
+            if (disableHostDirect || Env("FIX_BOND")=="auto")
             {
                 var cfg=System.Text.Json.Nodes.JsonNode.Parse(workshop.ReadText(settingsPath)!)!.AsObject();
-                cfg["DirectEnabled"]=false;
+                if(disableHostDirect) cfg["DirectEnabled"]=false;
+                if(Env("FIX_BOND")=="auto") cfg["AutoManage"]=true;
                 workshop.WriteText(settingsPath,cfg.ToJsonString());
             }
             _room=T("EasyTierRoom").GetMethod("Decode",F)!.Invoke(null,[Env("FIX_ROOM")])!;

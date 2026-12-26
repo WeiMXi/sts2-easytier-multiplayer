@@ -18,8 +18,8 @@ if bond:
   s.bind(("127.0.0.1",0)); backup_port=s.getsockname()[1]
  backup=f"tcp://127.0.0.1:{backup_port}"
 extras=[]
-wide_count=12 if bond in ("all", "last-only") else 4 if bond=="four" else 2
-if bond in ("four", "all", "last-only"):
+wide_count=8 if bond=="auto" else 12 if bond in ("all", "last-only") else 4 if bond=="four" else 2
+if bond in ("four", "all", "last-only", "auto"):
  for i in range(wide_count-2):
   with socket.socket() as s:
    s.bind(("127.0.0.1",0)); port_extra=s.getsockname()[1]

@@ -32,7 +32,7 @@
 
 查看 relay.pool.dynamic 的 base 和 standby。route.dynamic 记录 scan、measured、verify、sample、activate、settled、abandon、recovery_plan、resume、network_changed 和 reset_empty_room 等事件。用 lane、session 和 UTC 时间对齐两端，查看 matched、confirmed、rollback 和 sole。短测失败、临时验证失败和已投入游戏的线路中断应分别统计。原有诊断文件和容量限制保持不变。
 
-实机发布前需覆盖不同运营商的两端、同房多成员、旧成员混联、某成员只有一条线路、切换时 SL、离开再入、网络切换、全线短时断开以及长局日志容量。自动化测试中使用了合成的主线路和探测样本，回环监听器验证拨号、关闭和重开，不能等同于公网游戏流量测试。
+实机发布前需覆盖不同运营商的两端、同房多成员、旧成员混联、某成员只有一条线路、切换时 SL、离开再入、网络切换、全线短时断开以及长局日志容量。生命周期测试使用合成的主线路和探测样本，回环监听器验证拨号、关闭和重开。另可运行 scripts/test-loopback.sh，使用两个 Godot 进程和 8 个本地 EasyTier 中继，验证房间码发布 6 条线路及双方协商 2 条恢复候选。这些测试不能替代公网游戏流量测试。
 
 ## 房间内如何选路
 
