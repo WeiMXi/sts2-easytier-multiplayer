@@ -348,15 +348,7 @@ for (int n = 0; n < 21600; n++)
 }
 Check(unaffected.History.Read(10800000) is { Switches:0, Interruptions:0, Delay.Length:60 } &&
     unaffected.Current == 1 && weak.Current == 0, "three simulated hours isolate one weak peer from a healthy peer");
-int polls = 0;
-for (int i = 0; i < 12; i++)
-{
-    int count = Enumerable.Range(0, 20).Count(t => BondTransport.ShouldProbe(12, i, t, true, 0, 1));
-    Check(count == (i < 2 ? 20 : 10), $"relay {i} cadence");
-    polls += count;
-}
-Check(polls == 140 && BondTransport.ShouldProbe(12, 11, 0, false, 0, 1) &&
-    BondTransport.ShouldProbe(12, 11, 0, true, 0, -1), "12 verified relays use 140 instead of 240 probe slots, full rate on failure");
+RelayLearningChecks.Run(Check);
 
 PathQuality?[] remaining = [slow, null, fast];
 Check(PathSelection.TakeBest(remaining, auto) == 2 && PathSelection.TakeBest(remaining, auto) == 0 &&

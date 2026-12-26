@@ -70,7 +70,7 @@ internal sealed class PathSelection
     }
     internal int Current => Routes.Primary;
 
-    internal int Update(ReadOnlySpan<PathQuality?> paths, RoutingMode mode, long now, ReadOnlySpan<int> bias = default)
+    internal int Update(ReadOnlySpan<PathQuality?> paths, RoutingMode mode, long now, ReadOnlySpan<int> bias = default, int shared = -1)
     {
         lock (this)
         {
@@ -155,6 +155,13 @@ internal sealed class PathSelection
                 backupScore = score;
                 backup = i;
             }
+            // A room recommendation only breaks close relay backup choices. Never
+            // promote a stale path, displace direct, or change primary selection.
+            if (shared >= 0 && shared < paths.Length-1 && shared != current &&
+                backup >= 0 && backup != paths.Length-1 &&
+                paths[shared] is { Samples: >=3, Degraded:false } common &&
+                common.Score(mode,false)+(bias.IsEmpty ? 0 : bias[shared]) <= backupScore+20)
+                backup=shared;
             History.Record(now, current, backup, paths, mode);
             int reserve=-1;
             double reserveScore=double.PositiveInfinity;

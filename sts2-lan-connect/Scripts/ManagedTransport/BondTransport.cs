@@ -389,10 +389,14 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         var hints=guest?.Routing ?? hostHints;
         if(paths.Length>RoomRouting.MaxRows)return choice.Update(candidates,mode,now);
         Span<int> bias=stackalloc int[paths.Length+1];
+        int shared=Shared(now),commonIndex=-1;
         foreach(var path in paths)
-            bias[path.Index]=path.Peer.Health.Penalty(now)+(hints.Find(path.Lane,now)?.Bias ?? 0);
+        {
+            bias[path.Index]=path.Peer.RoutingPenalty(now)+(hints.Find(path.Lane,now)?.Bias ?? 0);
+            if(path.Lane==shared)commonIndex=path.Index;
+        }
         bias[^1]=0;
-        return choice.Update(candidates, mode, now, bias);
+        return choice.Update(candidates, mode, now, bias, commonIndex);
     }
 
     private void RefreshChoice(uint target, Guest? guest)
@@ -460,6 +464,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
     private sealed class Path(int index,int lane,RelayDiscovery.Endpoint ep,Peer peer)
     {
         internal readonly int Index=index, Lane=lane;
+        internal readonly ProbeSchedule Schedule=new();
         internal readonly RelayDiscovery.Endpoint Endpoint=ep;
         internal readonly Peer Peer=peer;
         internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes,uint Owner,long? Expiry,PacketPacing? Feedback)> Queue=
@@ -635,13 +640,9 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         return true;
     }
 
-    // Keep every relay discoverable. Sample verified reserve links at 1 Hz,
-    // staggered across ticks. New, stale and selected links stay at 2 Hz.
-    internal static bool ShouldProbe(int count, int index, int tick, bool valid, int primary, int backup, int reserve=-1) =>
-        count <= 2 || !valid || primary < 0 || backup < 0 || index == primary || index == backup ||
-        // The third path stays hot at the existing 1 Hz. With a healthy
-        // trio, other verified paths also stay at 1 Hz, never broadcast game data.
-        (index==reserve ? (tick & 1)==0 : ((tick + index) & 1)==0);
+    private bool Protected(int index) => index>=0 && (index==paths.Length ?
+        _direct.TryGetValue(HostIp,out var direct) && direct.Ready && !direct.Suspect :
+        Viable(paths[index],HostIp,null));
 
     private void Retire(uint address)
     {
@@ -656,14 +657,17 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
 
     private async Task Watch(Peer.PeerIdentity identity, CancellationToken ct)
     {
-        long nextSweep = 0, nextStrategy = 0;
+        long nextSweep = 0, nextStrategy = 0, nextCommon=0, startupEnd=0;
         int tick = 0;
         while(!ct.IsCancellationRequested)
         {
             var (primary, backup, reserve) = _guestChoice.Plan;
             tick++;
+            long stamp=Environment.TickCount64;
+            bool protectedPair=!host && Protected(primary) && Protected(backup);
             foreach (var p in paths)
             {
+                p.Peer.ObserveRelay(stamp);
                 if (!p.Peer.LinkReady) continue;
                 if(host)
                 {
@@ -671,7 +675,11 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 }
                 else if (p.Peer.VirtualIp != 0 && p.Peer.Route(HostIp, out _))
                 {
-                    if (!ShouldProbe(paths.Length, p.Index, tick, p.Valid, primary, backup, reserve)) continue;
+                    if(startupEnd==0)startupEnd=stamp+4000;
+                    bool hot=p.Index==primary || p.Index==backup || p.Lane==Shared(stamp) ||
+                        hostHints.HostHot(p.Lane,stamp);
+                    bool warm=!hostHints.HasPlan(stamp) || p.Index==reserve || p.Probes.Quality(stamp) is { Rtt:>150 } or { Jitter:>40 };
+                    if(!p.Schedule.Due(stamp,tick,p.Index,p.Valid,protectedPair,hot,warm,Busy(p.Index,HostIp)))continue;
                     byte[] probe=new byte[17];
                     int fixedQuarters = AdaptiveAvailability.FixedQuarters(localPolicy);
                     probe[0]=(byte)(fixedQuarters > 0 ? PacketPolicy.Stable : localPolicy switch
@@ -707,6 +715,11 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                         identity.Sweep(now, address => _direct.ContainsKey(address) || SteamReady(address), Retire);
                     nextSweep = now + 5000;
                 }
+                if(now>=nextCommon)
+                {
+                    nextCommon=now+2000;
+                    Volatile.Write(ref sharedLane,ChooseShared(now));
+                }
                 foreach (var pair in guests)
                 {
                     var guest=pair.Value;
@@ -736,7 +749,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 }
                 RefreshChoice(HostIp,null);
             }
-            await Task.Delay(500,ct);
+            await Task.Delay(stamp<startupEnd?250:500,ct);
         }
     }
 
@@ -1010,6 +1023,11 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         if(!host)
         {
             if(source!=HostIp || dp!=GuestPort)return;
+            if(sp==ProbePort && data is [RoomRouting.BackupTag,..] && path.Valid)
+            {
+                hostHints.AcceptBackup(data,Environment.TickCount64);
+                return;
+            }
             if(sp==ProbePort && data is [RoomRouting.Tag,..] && path.Valid)
             {
                 hostHints.Receive(data,true,Environment.TickCount64);

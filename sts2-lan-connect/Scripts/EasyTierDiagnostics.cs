@@ -38,6 +38,7 @@ internal static class EasyTierDiagnostics
     {
         if (Clock.ElapsedMilliseconds < _nextFlush) return;
         _nextFlush = Clock.ElapsedMilliseconds + 2000;
+        ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Clock.ElapsedMilliseconds);
         FlushBatch();
     }
 
@@ -66,6 +67,8 @@ internal static class EasyTierDiagnostics
             var saved=retry;
             retry=null;
             Archive(saved);
+            if (saved.Contains("easy.stop"))
+                ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Clock.ElapsedMilliseconds,true);
         }
         catch (Exception) { /* Retry this batch before consuming any more events. */ }
     }

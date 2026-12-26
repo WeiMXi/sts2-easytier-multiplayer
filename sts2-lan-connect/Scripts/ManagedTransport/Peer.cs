@@ -234,6 +234,20 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     }
 
     internal RelayHealth Health {get;}=new();
+    private string? memoryKey;
+    private int prior;
+    private long started, nextSample, nextFault;
+    internal int HistoryPenalty(long now) =>
+        (int)(Volatile.Read(ref prior)*Math.Clamp(60000-(now-started),0,60000)/60000);
+    internal int RoutingPenalty(long now) => Math.Min(120,Health.Penalty(now)+HistoryPenalty(now));
+
+    internal void ObserveRelay(long now)
+    {
+        if (memoryKey is not {} key || !LinkReady || now<nextSample ||
+            now-Interlocked.Read(ref connectedAt)<30000 || LastRttMs<0) return;
+        nextSample=now+30000;
+        RelayLearning.Local.Record(key,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),false,(int)LastRttMs);
+    }
     internal int DiagnosticLane {get;init;}
     private string phase="";
     private int connections;
@@ -258,7 +272,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         try
         {
             await OpenLink(url,ct,discovered);
-            connectedAt=Environment.TickCount64;
+            Interlocked.Exchange(ref connectedAt,Environment.TickCount64);
             Health.Connected(connectedAt);
             Trace($"relay.connect.ok {label} ms={connectedAt-start} phase={phase} keepalive_s={web?.Options.KeepAliveInterval.TotalSeconds}");
         }
@@ -340,6 +354,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     internal void NetworkChanged(long changed)
     {
         Health.Reset();
+        Volatile.Write(ref prior,0);
         Trace($"relay.network_changed link={GetHashCode():X8}");
         Interlocked.Exchange(ref networkChangedAt, changed);
         Interlocked.Exchange(ref retryWakeAt, Environment.TickCount64);
@@ -353,6 +368,12 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
 
     private async Task WaitForRetry(int failures, Func<bool>? hasBackup, CancellationToken ct)
     {
+        long stamp=Environment.TickCount64;
+        if (!ct.IsCancellationRequested && memoryKey is {} key && stamp>=nextFault)
+        {
+            nextFault=stamp+10000;
+            RelayLearning.Local.Record(key,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),true,0);
+        }
         long start = Environment.TickCount64;
         // Re-check the alternate while waiting. A second failure must not leave us
         // on the old eight-second backoff. Only disconnected links run this loop.
@@ -406,6 +427,10 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
 
     internal async Task RunBondLink(Uri endpoint,bool discovered,CancellationToken ct,Func<bool> hasBackup)
     {
+        started=Environment.TickCount64;
+        memoryKey=RelayLearning.Key(endpoint);
+        prior=RelayLearning.Local.Prior(memoryKey,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        Trace($"relay.history lane={DiagnosticLane} initial_penalty={prior}");
         int failures = 0;
         while(!ct.IsCancellationRequested)
         {

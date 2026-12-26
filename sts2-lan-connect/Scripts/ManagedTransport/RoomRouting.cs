@@ -38,7 +38,43 @@ internal sealed class RoomRouting
         internal int Bias => Ready ? Math.Clamp((Rtt + 2*Jitter)/8 + LossBp/25 +
             Penalty/2 - (Preferred?12:0), 0, 95) : 95;
     }
-    private sealed record Report(uint Number, long At, Row[] Rows);
+    // Optional sequenced companion to a v1 host report. Legacy readers skip its tag.
+    internal const byte BackupTag=0xe2;
+    private sealed record Report(uint Number, long At, Row[] Rows, int Common=-1,
+        int Primary=-1, int Backup=-1, bool HasPlan=false);
+    internal bool HasPlan(long now) => Volatile.Read(ref current) is {HasPlan:true} r && now-r.At<FreshMs;
+    internal bool HostHot(int lane,long now) => Volatile.Read(ref current) is {HasPlan:true} r &&
+        now-r.At<FreshMs && (lane==r.Primary || lane==r.Backup);
+    internal int Common(long now) => Volatile.Read(ref current) is {} r && now-r.At<FreshMs ? r.Common : -1;
+    internal byte[] BackupFrame(int lane,int primary=-1,int backup=-1)
+    {
+        byte[] frame=[BackupTag,1,0,0,0,0,0,0,0,0,0,0];
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(2),sequence);
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(6),unchecked((ushort)lane));
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(8),unchecked((ushort)primary));
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(10),unchecked((ushort)backup));
+        return frame;
+    }
+    internal bool AcceptBackup(ReadOnlySpan<byte> data,long now)
+    {
+        if(data.Length!=12 || data[0]!=BackupTag || data[1]!=1)return false;
+        lock(this)
+        {
+            if(current is not {} r || r.HasPlan || now-r.At>=FreshMs ||
+                BinaryPrimitives.ReadUInt32LittleEndian(data[2..])!=r.Number)return false;
+            static int ReadLane(ReadOnlySpan<byte> bytes,Row[] rows)
+            {
+                int id=BinaryPrimitives.ReadUInt16LittleEndian(bytes);
+                if(id==ushort.MaxValue)return -1;
+                foreach(var row in rows) if(row.Lane==id && row.Ready)return id;
+                return -2;
+            }
+            int lane=ReadLane(data[6..],r.Rows),primary=ReadLane(data[8..],r.Rows),backup=ReadLane(data[10..],r.Rows);
+            if(lane< -1 || primary< -1 || backup< -1 || (primary>=0 && primary==backup))return false;
+            Volatile.Write(ref current,r with {Common=lane,Primary=primary,Backup=backup,HasPlan=true});
+            return true;
+        }
+    }
     private Report? current;
     private uint sequence;
     internal long NextSend, NextLog;
@@ -51,7 +87,8 @@ internal sealed class RoomRouting
         NextSend = Math.Min(NextSend, earliestSend);
         NextLog = Math.Min(NextLog, earliestLog);
     }
-    internal int Previous = -2;
+    internal bool Measured;
+    internal int Previous = -2, LastCommon = -1, LastBackup = -1;
     internal bool Fresh(long now) => Volatile.Read(ref current) is {} r && now-r.At < FreshMs;
     internal Row? Find(int lane,long now)
     {
