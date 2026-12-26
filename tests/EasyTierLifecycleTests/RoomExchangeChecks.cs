@@ -33,6 +33,10 @@ internal sealed partial class BondTransport
         check(serverLane.Queue.Reader.TryRead(out var reply) && reply.Owner==clientPeer.Id &&
             reply.From==ProbePort && reply.To==GuestPort,"host replies on the verified route");
         await guestBond.Receive(clientLane,HostIp,reply.From,reply.To,reply.Bytes,null,default);
+        check(serverLane.Queue.Reader.TryRead(out var hot) && hot.Bytes[0]==RoomRouting.BackupTag,"host sends hot lane even without a common backup");
+        await guestBond.Receive(clientLane,HostIp,hot.From,hot.To,hot.Bytes,null,default);
+        check(guestBond.hostHints.HostHot(7,Environment.TickCount64) && !guestBond.hostHints.HostHot(7,Environment.TickCount64+35000),
+            "asymmetric host selection is kept hot only while fresh");
         check(guestBond.hostHints.Find(7,Environment.TickCount64) is {Seen:1} &&
               guestBond.RoomHint(7,Environment.TickCount64).Contains("/1"),"room aggregate reaches guest HUD");
         check(!IsGameExtra(frame.From,frame.To,frame.Expiry) && !IsGameExtra(reply.From,reply.To,reply.Expiry)
@@ -57,6 +61,47 @@ internal sealed partial class BondTransport
         check(!server.OtherRelayAvailable(clientLane) && !server.Viable(serverLane,address,other),
             "stale seat route cannot delay recovery of the last usable link");
         check(!other.Routing.Fresh(Environment.TickCount64),"re-leased guest rejects previous owner report");
+
+        // Asymmetric pair of local routes. The second guest has no E1 support.
+        using var peer2=new Peer("test","secret",HostIp,"test",null);
+        var room=Create(true,serverPeer,address,clientPeer.Id);
+        Create(true,peer2,address,clientPeer.Id);
+        room.paths=[room.paths[0],new Path(1,27,endpoint,peer2)];
+        using var firstMember=new Guest(new UdpClient(new IPEndPoint(IPAddress.Loopback,0)),PacketPolicy.Single,2,clientPeer.Id);
+        using var legacy=new Guest(new UdpClient(new IPEndPoint(IPAddress.Loopback,0)),PacketPolicy.Single,2,clientPeer.Id+2);
+        long at=Environment.TickCount64;
+        room.guests[address]=firstMember;
+        room.guests[address+1]=legacy;
+        foreach(var p in room.paths)
+        {
+            var map=(ConcurrentDictionary<uint,(uint,long)>)typeof(Peer).GetField("routes",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(p.Peer)!;
+            map[address+1]=(legacy.Owner,at);
+        }
+        void Measure(Guest g,int index,int latency)
+        {
+            g.Confirm[index]=at;
+            var window=g.Probes[index]=new ProbeWindow<long>(FreshMs,static (a,b)=>a==b);
+            for(int i=0;i<4;i++){window.Issue(i,at-latency);window.Consume(i,at,out _);}
+        }
+        Measure(firstMember,0,10); Measure(legacy,0,180);
+        Measure(firstMember,1,70); Measure(legacy,1,70);
+        check(room.ChooseShared(at)==27,"worst member matters even on a legacy peer with no route reports");
+        legacy.Confirm[1]=at-FreshMs-1;
+        check(room.ChooseShared(at)==7,"public backup must reach every guest");
+        firstMember.Confirm[0]=at-FreshMs-1;
+        check(room.ChooseShared(at)==-1,"disjoint routes leave individual decisions untouched");
+        firstMember.Confirm[0]=legacy.Confirm[1]=at;
+        var upstream=new RoomRouting().Encode([new(7,true,true,10,1,0,0,0,0),new(27,false,false,0,0,0,0,0,0)],false);
+        check(firstMember.Routing.Receive(upstream,false,at) && room.ChooseShared(at)==7,
+            "fresh remote denial excludes a locally reachable public candidate");
+        room.sharedLane=7;
+        room.RefreshChoice(address,firstMember);
+        var queue=room.paths[firstMember.Choice.Current].Queue.Reader;
+        check(queue.TryRead(out var quality) && quality.Bytes[0]==RoomRouting.Tag &&
+            queue.TryRead(out var extra) && extra.Bytes[0]==RoomRouting.BackupTag &&
+            extra.Owner==firstMember.Owner && extra.To==GuestPort,"host queues a separate optional hint on a verified path");
+        room.guests.TryRemove(address+1,out _);
+        check(room.ChooseShared(at)==-1,"single guest returns to pair-only selection");
 
         BondTransport Create(bool hostSide,Peer peer,uint target,uint owner)
         {

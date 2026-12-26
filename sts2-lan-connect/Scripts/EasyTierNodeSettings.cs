@@ -91,7 +91,7 @@ internal static partial class EasyTierNodeSettings
         var guide = new Label
         {
             Name = "LanQuickGuide",
-            Text = "第一次联机？全队使用同版游戏和模组，保留默认节点即可。\n房主创建远程房间，队友从好友列表、Steam 邀请或房间码加入。连接不畅时先做联机体检，游戏中按 F9 看线路。",
+            Text = "第一次联机？全队使用同版游戏和模组，保留初始节点池即可。\n房主创建远程房间，队友从好友列表、Steam 邀请或房间码加入。连接不畅时先做联机体检，游戏中按 F9 看线路。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
         guide.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
@@ -107,7 +107,7 @@ internal static partial class EasyTierNodeSettings
         };
         var strategy = new OptionButton
         {
-            TooltipText = "自动优化综合往返延迟、抖动和探测超时。优先稳定会加重抖动和超时的影响。\n"
+            TooltipText = "入房后自动测速，局内定期复测。历史故障仅短时影响选路。\n自动优化综合往返延迟、抖动和探测超时。优先稳定会加重抖动和超时的影响。\n"
                 + "优先直连会在直连质量严重下降时比较中继，稳定后再切回。关闭 P2P 后只比较中继。下次新建或加入房间生效。"
         };
         strategy.AddItem("选路策略 · 自动优化（推荐）", (int)RoutingMode.Automatic);
@@ -219,7 +219,7 @@ internal static partial class EasyTierNodeSettings
             TooltipText = "仅测试已勾选节点：通过 EasyTier 协议握手测真实往返延迟（支持 tcp/udp/wss；txt/srv/https 先展开再测）"
         };
         var reset = new Button { Name = "RestoreDefaults", Text = "恢复推荐设置",
-            TooltipText = "恢复默认节点、自动选路和断流等待，恢复单发。保留 P2P 选择、自定义节点和房间码设置。保存后生效。" };
+            TooltipText = "恢复初始节点池、自动选路和断流等待，恢复智能加速。保留 P2P 选择、自定义节点和房间码设置。保存后生效。" };
         var clear = new Button { Text = "取消全部勾选" };
         var exportBtn = new Button { Text = "复制已选", TooltipText = "把当前勾选的节点地址复制到剪贴板，方便发给队友保持一致" };
         var importBtn = new Button { Text = "粘贴导入", TooltipText = "从剪贴板批量导入并勾选节点地址（每行一个）" };
@@ -339,10 +339,10 @@ internal static partial class EasyTierNodeSettings
                 row.AddChild(toggle);
                 row.AddChild(new Label
                 {
-                    Text = (isDefault ? "默认 · " : "") + label,
+                    Text = (isDefault ? "初始启用 · " : "") + label,
                     SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                     TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-                    TooltipText = label,
+                    TooltipText = label + "\n启用后加入候选池，入房自动测速，局内持续复测。",
                     HorizontalAlignment = HorizontalAlignment.Right
                 });
                 var probeLabel = new Label
