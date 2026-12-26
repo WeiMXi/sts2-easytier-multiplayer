@@ -21,12 +21,14 @@ internal static class HostSubmenuPatches
     private const string MissingKey = "sts2_lan_template_missing";
     private static NSubmenuButton? Template(NMultiplayerHostSubmenu menu)
     {
-        if (menu.GetNodeOrNull<NSubmenuButton>("StandardButton") is {} direct) return direct;
-        if (menu.FindChild("StandardButton",true,false) is NSubmenuButton nested) return nested;
+        static bool Compatible(NSubmenuButton button) =>
+            button.Name != LanConnectConstants.HostButtonName &&
+            button.GetNodeOrNull<MegaLabel>("%Title") != null &&
+            button.GetNodeOrNull<MegaRichTextLabel>("%Description") != null;
+        if (menu.GetNodeOrNull<NSubmenuButton>("StandardButton") is {} direct && Compatible(direct)) return direct;
+        if (menu.FindChild("StandardButton",true,false) is NSubmenuButton nested && Compatible(nested)) return nested;
         foreach (var item in menu.FindChildren("*","",true,false))
-            if (item is NSubmenuButton button && button.Name != LanConnectConstants.HostButtonName &&
-                button.GetNodeOrNull<MegaLabel>("%Title") != null &&
-                button.GetNodeOrNull<MegaRichTextLabel>("%Description") != null) return button;
+            if (item is NSubmenuButton button && Compatible(button)) return button;
         return null;
     }
 

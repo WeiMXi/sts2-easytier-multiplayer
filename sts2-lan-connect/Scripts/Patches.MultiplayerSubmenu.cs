@@ -171,16 +171,19 @@ internal static class MultiplayerSubmenuPatches
         {
             NSubmenuButton? hostButton = ResolveButton(submenu, HostButtonField, "ButtonContainer/HostButton");
             NSubmenuButton? loadButton = ResolveButton(submenu, LoadButtonField, "ButtonContainer/LoadButton");
-            if (hostButton == null || loadButton == null)
+            bool steamReady = SteamInitializer.Initialized;
+            if (!steamReady && ResolveButton(submenu, JoinButtonField, "ButtonContainer/JoinButton") is { } joinButton)
             {
-                Log.Error($"sts2_lan_connect failed to resolve multiplayer submenu buttons. hostNull={hostButton == null} loadNull={loadButton == null}");
-                return;
+                joinButton.Visible = true;
+                joinButton.SetEnabled(true);
             }
+            // Mobile menus may not have constructed the native Load slot yet.
+            if (hostButton?.GetParent() is not { } hostParent) return;
 
             NSubmenuButton? lanButton = FindLanCreateButton(submenu);
             if (lanButton == null)
             {
-                Node parent = hostButton.GetParent();
+                Node parent = hostParent;
                 lanButton = hostButton.Duplicate(DuplicateWithoutSignals) as NSubmenuButton;
                 if (lanButton == null)
                 {
@@ -189,28 +192,23 @@ internal static class MultiplayerSubmenuPatches
                 }
 
                 lanButton.Name = LanConnectConstants.MultiplayerLanCreateButtonName;
-                ConfigureLanCreateButton(lanButton);
+                if (!ConfigureLanCreateButton(lanButton)) { lanButton.QueueFree(); return; }
                 lanButton.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => OnLanCreatePressed(submenu)));
                 parent.AddChild(lanButton);
                 parent.MoveChild(lanButton, hostButton.GetIndex() + 1);
             }
 
-            bool steamReady = SteamInitializer.Initialized;
             bool hasSave = SaveManager.Instance.HasMultiplayerRunSave;
             lanButton.Visible = ResolveLanCreateVisible(steamReady, hasSave, hostButton.Visible);
             lanButton.SetEnabled(ResolveLanCreateEnabled(steamReady, hasSave, hostButton.IsEnabled));
             EnsureRemoteButtons(submenu, hostButton);
 
-            if (!steamReady && ResolveButton(submenu, JoinButtonField, "ButtonContainer/JoinButton") is { } joinButton)
-            {
-                joinButton.Visible = true;
-                joinButton.SetEnabled(true);
-            }
+            if (loadButton?.GetParent() is not { } loadParent) return;
 
             NSubmenuButton? lanContinueButton = FindLanContinueButton(submenu);
             if (lanContinueButton == null)
             {
-                Node parent = loadButton.GetParent();
+                Node parent = loadParent;
                 lanContinueButton = loadButton.Duplicate(DuplicateWithoutSignals) as NSubmenuButton;
                 if (lanContinueButton == null)
                 {
@@ -219,7 +217,7 @@ internal static class MultiplayerSubmenuPatches
                 }
 
                 lanContinueButton.Name = LanConnectConstants.MultiplayerLanContinueButtonName;
-                ConfigureLanContinueButton(lanContinueButton);
+                if (!ConfigureLanContinueButton(lanContinueButton)) { lanContinueButton.QueueFree(); return; }
                 lanContinueButton.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => OnLanContinuePressed(submenu)));
                 parent.AddChild(lanContinueButton);
                 parent.MoveChild(lanContinueButton, loadButton.GetIndex() + 1);
@@ -236,7 +234,7 @@ internal static class MultiplayerSubmenuPatches
 
     private static void EnsureRemoteButtons(NMultiplayerSubmenu submenu, NSubmenuButton hostButton)
     {
-        Node parent = hostButton.GetParent();
+        if (hostButton.GetParent() is not { } parent) return;
         NSubmenuButton? remote = parent.GetNodeOrNull<NSubmenuButton>("EasyTierHostButton");
         if (remote is null && hostButton.Duplicate(DuplicateWithoutSignals) is NSubmenuButton button)
         {
@@ -272,12 +270,18 @@ internal static class MultiplayerSubmenuPatches
         int state = active ? 2 : continuing ? 1 : 0;
         if (!remote.HasMeta(runningMetaKey) || remote.GetMeta(runningMetaKey).AsInt32() != state)
         {
-            remote.SetMeta(runningMetaKey, state);
-            remote.GetNode<MegaLabel>("%Title").SetTextAutoSize(active ? "断开远程联机" : continuing ? "继续远程联机" : "创建远程房间");
-            remote.GetNode<MegaRichTextLabel>("%Description").Text = active
+            if (remote.GetNodeOrNull<MegaLabel>("%Title") is not { } title ||
+                remote.GetNodeOrNull<MegaRichTextLabel>("%Description") is not { } description)
+            {
+                remote.Visible = false;
+                return;
+            }
+            title.SetTextAutoSize(active ? "断开远程联机" : continuing ? "继续远程联机" : "创建远程房间");
+            description.Text = active
                 ? "关闭本 MOD 启动的 EasyTier 网络。若仍在远程房间内，也会退出房间。"
                 : continuing ? "通过 EasyTier 继续已有的多人存档，仅原队友可加入（支持跨端续局）。"
                     : "用 EasyTier 创建标准或恐惧房间，支持房间码跨端异地联机或 Steam 好友加入。";
+            remote.SetMeta(runningMetaKey, state);
         }
         remote.Visible = active || ResolveLanCreateVisible(steamReady, continuing, hostButton.Visible) || continuing;
         remote.SetEnabled(CanUseRemoteSlot(active, continuing, hostSlotReady));
@@ -388,20 +392,22 @@ internal static class MultiplayerSubmenuPatches
         return LanConnectHostFlow.StartLanContinueAsync(loadingOverlay, stack, remote, previousRoom, checkpoint, autoReady, renewRoom);
     }
 
-    private static void ConfigureLanCreateButton(NSubmenuButton button)
+    private static bool ConfigureLanCreateButton(NSubmenuButton button)
     {
-        MegaLabel title = button.GetNode<MegaLabel>("%Title");
-        MegaRichTextLabel description = button.GetNode<MegaRichTextLabel>("%Description");
+        if (button.GetNodeOrNull<MegaLabel>("%Title") is not { } title ||
+            button.GetNodeOrNull<MegaRichTextLabel>("%Description") is not { } description) return false;
         title.SetTextAutoSize("局域网创建");
         description.Text = "创建一个局域网房间，安装本 MOD 的电脑或移动端玩家可通过内网 IP 直连。";
+        return true;
     }
 
-    private static void ConfigureLanContinueButton(NSubmenuButton button)
+    private static bool ConfigureLanContinueButton(NSubmenuButton button)
     {
-        MegaLabel title = button.GetNode<MegaLabel>("%Title");
-        MegaRichTextLabel description = button.GetNode<MegaRichTextLabel>("%Description");
+        if (button.GetNodeOrNull<MegaLabel>("%Title") is not { } title ||
+            button.GetNodeOrNull<MegaRichTextLabel>("%Description") is not { } description) return false;
         title.SetTextAutoSize("局域网继续");
         description.Text = "继续已保存的局域网多人存档。仅原房间成员可重新加入。";
+        return true;
     }
 
     private static void EnsurePlayerNameControls(NMultiplayerSubmenu submenu)

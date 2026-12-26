@@ -203,6 +203,10 @@ internal static class SteamBackupSession
         return FormatPeerStatus(steamInitialized, hasBond, knownPeer, ready);
     }
 
+    // A delayed HUD snapshot may still report SteamId=0 after the backup handshake.
+    internal static bool SkipSteamProbe(bool observedNoSteam, ulong helloSteamId) =>
+        observedNoSteam && helloSteamId == 0;
+
     private static int CountLiveNonSteamPeers(INetGameService? active)
     {
         if (active is not { IsConnected: true } s || EasyTierSession.GetHudEndpointForService(s) is not { } hud)
@@ -296,16 +300,17 @@ internal static class SteamBackupSession
                 nextRoster=now+250;
                 foreach (ulong id in Peers.Keys.Where(id=>!IsLive(s,id)).ToArray())
                 { Remove(Peers[id]); Peers.Remove(id); }
-                var ids=s is NetHostGameService host ? host.ConnectedPeers.Where(p=>p.readyForBroadcasting)
+                var ids=s is NetHostGameService host ? host.ConnectedPeers.Where(p=>p.readyForBroadcasting && !SpectatorSession.IsHostSpectator(p.peerId))
                     .Select(p=>p.peerId).Distinct().Take(MaxPeers).ToArray()
                     : s is NetClientGameService { HostNetId:not 0 } guest ? [guest.HostNetId] : [];
                 var hud=EasyTierSession.GetHudEndpointForService(s);
                 Span<byte> random=stackalloc byte[16];
                 foreach (ulong id in ids)
                 {
-                    if (hud is not null && EasyTierHudRoster.HasObservedNoSteam(hud, id))
+                    Peers.TryGetValue(id, out var existing);
+                    if (SkipSteamProbe(EasyTierHudRoster.HasObservedNoSteam(hud, id), existing?.Steam ?? 0))
                     {
-                        if (Peers.TryGetValue(id, out var nonSteam) && nonSteam.Steam == 0)
+                        if (existing is { } nonSteam)
                         {
                             Remove(nonSteam);
                             Peers.Remove(id);

@@ -17,6 +17,13 @@ internal static class SmartRoutingChecks
         check(health.Delay(true)==1000 && health.Penalty(225000)==0,"stable and idle links recover");
         var guest=new RoomRouting();
         var host=new RoomRouting();
+        var timing=new RoomRouting();
+        timing.Sent(1000);
+        timing.Logged(1000);
+        timing.RouteChanged();
+        timing.RouteChanged();
+        check(timing.NextSend==3000 && timing.NextLog==3000,
+            "early route change stays scheduled at the coalescing deadline");
         RoomRouting.Row[] rows=[new(4,true,true,40,2,0,0,0,0), new(1,true,false,290,28,1800,60,0,0)];
         var payload=guest.Encode(rows,false);
         check(payload.Length!=17 && payload[0]!=10 && !Enum.IsDefined((PacketPolicy)payload[0]),
@@ -27,6 +34,12 @@ internal static class SmartRoutingChecks
             !host.Receive(payload.AsSpan(0,payload.Length-1),false,4000),"duplicate, wrong direction and truncated reports rejected");
         var duplicate=guest.Encode([rows[0],rows[0]],false);
         check(!host.Receive(duplicate,false,5000),"duplicate lane and preferred flags rejected");
+        var unavailable=rows[0] with {Ready=false,Preferred=false};
+        check(unavailable.Bias>=rows[1].Bias,"unavailable remote lane cannot outrank a degraded one at equal local cost");
+        var maliciousVote=guest.Encode([rows[0]],false);
+        maliciousVote[^1]=1;
+        check(!host.Receive(maliciousVote,false,6000) && host.Find(1,6000)==rows[1],
+            "guest cannot inject a room tally or displace the previous report");
         var reply=host.Encode([rows[0] with {Votes=4,Seen=7}],true);
         check(guest.Receive(reply,true,2000) && guest.Find(4,2001)?.Votes==4,"host aggregates reach guest");
         PathQuality?[] local=[new(60,1,0,10),new(70,1,0,10),null];

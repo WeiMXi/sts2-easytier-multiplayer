@@ -36,12 +36,21 @@ internal sealed class RoomRouting
         int Jitter, int LossBp, int Penalty, int Votes, int Seen)
     {
         internal int Bias => Ready ? Math.Clamp((Rtt + 2*Jitter)/8 + LossBp/25 +
-            Penalty/2 - (Preferred?12:0), 0, 95) : 60;
+            Penalty/2 - (Preferred?12:0), 0, 95) : 95;
     }
     private sealed record Report(uint Number, long At, Row[] Rows);
     private Report? current;
     private uint sequence;
     internal long NextSend, NextLog;
+    private long earliestSend, earliestLog;
+    internal void Sent(long now) { NextSend=now+10000; earliestSend=now+2000; }
+    internal void Logged(long now) { NextLog=now+30000; earliestLog=now+2000; }
+    internal void RouteChanged()
+    {
+        // Coalesce repeated changes without losing the final update or bypassing the rate limit.
+        NextSend = Math.Min(NextSend, earliestSend);
+        NextLog = Math.Min(NextLog, earliestLog);
+    }
     internal int Previous = -2;
     internal bool Fresh(long now) => Volatile.Read(ref current) is {} r && now-r.At < FreshMs;
     internal Row? Find(int lane,long now)
