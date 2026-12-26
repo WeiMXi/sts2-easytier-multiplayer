@@ -12,6 +12,7 @@ internal static class RunNetworkAwardCatalog
         RunNetworkAward.LeastLoss => "顺丰快递",
         RunNetworkAward.MostSwitches => "左右横跳",
         RunNetworkAward.MostDisconnects => "飞行模式",
+        RunNetworkAward.DisconnectRecord => "掉线记录",
         RunNetworkAward.PerfectAttendance => "全勤",
         RunNetworkAward.MostTraffic => "极奢",
         RunNetworkAward.LeastTraffic => "尚俭",
@@ -28,7 +29,8 @@ internal static class RunNetworkAwardCatalog
         RunNetworkAward.MostLoss => "在多人游戏中，本局累计丢包率最高。",
         RunNetworkAward.LeastLoss => "在多人游戏中，本局累计丢包率最低。",
         RunNetworkAward.MostSwitches => "在多人游戏中，本局线路切换次数最多。",
-        RunNetworkAward.MostDisconnects => "在多人游戏中，本局意外掉线次数最多。",
+        RunNetworkAward.MostDisconnects => "本局意外掉线次数最多（含并列）。",
+        RunNetworkAward.DisconnectRecord => "本局意外掉线的累计次数。",
         RunNetworkAward.PerfectAttendance => "在多人游戏中，全程在线没有意外掉线。",
         RunNetworkAward.MostTraffic => "在多人游戏中，本局联机流量消耗最多。",
         RunNetworkAward.LeastTraffic => "在多人游戏中，本局联机流量消耗最少。",
@@ -60,7 +62,7 @@ internal static class RunNetworkAwardIcons
         {
             RunNetworkAward.Fastest => 0, RunNetworkAward.Slowest => 1,
             RunNetworkAward.MostLoss => 2, RunNetworkAward.LeastLoss => 3,
-            RunNetworkAward.MostSwitches => 4, RunNetworkAward.MostDisconnects => 5,
+            RunNetworkAward.MostSwitches => 4, RunNetworkAward.MostDisconnects or RunNetworkAward.DisconnectRecord => 5,
             RunNetworkAward.PerfectAttendance => 6, RunNetworkAward.MostTraffic => 7,
             RunNetworkAward.LeastTraffic => 8, RunNetworkAward.FewestHops => 9,
             RunNetworkAward.MostHops => 10, RunNetworkAward.NoSwitches => 11, _ => -1

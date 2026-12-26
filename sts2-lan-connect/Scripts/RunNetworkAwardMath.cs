@@ -5,7 +5,7 @@ namespace Sts2LanConnect.Scripts;
 internal enum RunNetworkAward : byte
 {
     Fastest, Slowest, MostLoss, LeastLoss, MostSwitches, MostDisconnects,
-    PerfectAttendance, MostTraffic, LeastTraffic, FewestHops, MostHops, NoSwitches
+    PerfectAttendance, MostTraffic, LeastTraffic, FewestHops, MostHops, NoSwitches, DisconnectRecord
 }
 internal readonly record struct RunNetworkAwardResult(RunNetworkAward Award, ulong PlayerId, string Value, string Name);
 internal readonly record struct RunNetworkAwardRow(ulong Id, uint Delay, uint Loss, uint Switches, uint Disconnects, ulong Bytes, uint Hops)
@@ -144,15 +144,15 @@ internal static class RunNetworkAwardRanking
         Range(null,RunNetworkAward.MostSwitches,r=>r.Switches,n=>$"{n} 次",requirePositive:true);
         foreach (var r in rows.Where(r => r.Switches == 0))
             Add(RunNetworkAward.NoSwitches, r.Id, "0 次");
-        // An absent or voluntary departure row does not get mistaken for full attendance.
-        if (rows.Length >= 2)
+        // The host is not a row. Even a single returning guest has a meaningful
+        // count. Keep the title for the joint leaders and show everyone else their own total.
+        var disconnected = rows.Where(r=>r.Disconnects is >0 and <RunNetworkAwardRow.Missing).ToArray();
+        if (disconnected.Length > 0)
         {
-            var disconnected = rows.Where(r=>r.Disconnects is >0 and <uint.MaxValue).ToArray();
-            if (disconnected.Length != 0)
-            {
-                uint max = disconnected.Max(r=>r.Disconnects);
-                foreach (var r in disconnected.Where(r=>r.Disconnects == max)) Add(RunNetworkAward.MostDisconnects,r.Id,$"{max} 次");
-            }
+            uint max = disconnected.Max(r=>r.Disconnects);
+            foreach (var r in disconnected)
+                Add(r.Disconnects == max ? RunNetworkAward.MostDisconnects : RunNetworkAward.DisconnectRecord,
+                    r.Id,$"{r.Disconnects} 次");
         }
         foreach (var r in rows.Where(r=>r.Disconnects == 0)) Add(RunNetworkAward.PerfectAttendance,r.Id,"0 次");
         Range(RunNetworkAward.LeastTraffic,RunNetworkAward.MostTraffic,r=>r.Bytes,n=>EasyTierHudPeer.FormatBytes(n),ulong.MaxValue);

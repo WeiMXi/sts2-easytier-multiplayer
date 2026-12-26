@@ -58,6 +58,30 @@ Check(!Valid(RoundTrip(Input(16)).Packet),"oversize rejected");
 Check(!Valid(RoundTrip(Input(2,true)).Packet),"duplicate participant rejected");
 Check(!Valid(RoundTrip(Input(1,false,10001)).Packet),"out-of-range loss rejected");
 
+// Exercise the guest's real ranking and local filter after native serialization.
+void CheckLocalDisconnects(uint[] counts, ulong localId, string title, string value)
+{
+    var packet = Input(counts.Length);
+    var entries = (Array)message.GetField("Rows",flags)!.GetValue(packet)!;
+    for (int i=0; i<counts.Length; i++)
+        entries.SetValue(Activator.CreateInstance(row,[(ulong)(i+2),2500u,0u,uint.MaxValue,counts[i],2440ul,150u]),i);
+    var result = RoundTrip(packet).Packet;
+    Check(Valid(result),"disconnect totals round trip");
+    const BindingFlags methods = BindingFlags.NonPublic | BindingFlags.Static;
+    Type ModType(string name) => mod.GetType("Sts2LanConnect.Scripts."+name,true)!;
+    var ranked = ModType("RunNetworkAwardRanking").GetMethod("Rank",methods)!.Invoke(null,
+        [message.GetField("Rows",flags)!.GetValue(result),(Func<ulong,string>)(id=>id.ToString())]);
+    var local = (Array)ModType("RunNetworkAwards").GetMethod("SelectForPlayer",methods)!.Invoke(null,[ranked,localId])!;
+    var badge = local.Cast<object>().Single();
+    var kind = badge.GetType().GetProperty("Award")!.GetValue(badge);
+    Check((string)ModType("RunNetworkAwardCatalog").GetMethod("Title",methods)!.Invoke(null,[kind])! == title &&
+        (string)badge.GetType().GetProperty("Value")!.GetValue(badge)! == value,
+        $"local summary shows {title} {value} for returning member {localId}");
+}
+CheckLocalDisconnects([1],2,"飞行模式","1 次");
+CheckLocalDisconnects([1,2],2,"掉线记录","1 次");
+CheckLocalDisconnects([1,2],3,"飞行模式","2 次");
+
 void CheckPrefixes(object packet)
 {
     var type = packet.GetType();
