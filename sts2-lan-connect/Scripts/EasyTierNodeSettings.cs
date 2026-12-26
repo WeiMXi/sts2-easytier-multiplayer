@@ -36,6 +36,7 @@ internal static partial class EasyTierNodeSettings
 
         var enabled = selection.Enabled.Select(EasyTierPeerCatalog.Key).ToHashSet(StringComparer.Ordinal);
         var custom = selection.Custom.ToList();
+        bool automatic=selection.AutoManage;
         var probeResults = new Dictionary<string, (string Text, Color Color)>(StringComparer.Ordinal);
         var probeLabels = new Dictionary<string, Label>(StringComparer.Ordinal);
         object probeGate = new();
@@ -82,8 +83,8 @@ internal static partial class EasyTierNodeSettings
         root.AddChild(new Label
         {
             Text = (forRemotePlay ? "远程联机尚未启用节点。请选择并保存后，再重试创建或加入。\n" : "")
-                + $"EasyTier 节点设置\n跨网联机默认启用 {EasyTierPeerCatalog.Defaults.Length} 个社区节点。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
-                + "新房会尝试连接启用项解析出的各个中继，已连数量以网络面板为准。\n"
+                + $"EasyTier 节点设置\n自动管理初始包含 {EasyTierPeerCatalog.Defaults.Length} 个社区来源。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
+                + $"自动管理从勾选项中测速，选出最多 {EasyTierPeerCatalog.AutoLimit} 条中继。手动管理尝试所有已勾选来源解析出的中继。\n"
                 + "可手动勾选或添加信任的节点。自建时请确保全队至少启用一个共同可达的节点。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
@@ -97,6 +98,15 @@ internal static partial class EasyTierNodeSettings
         guide.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
         root.AddChild(guide);
         root.MoveChild(guide, 0);
+        var management = new OptionButton
+        {
+            Name="NodeManagement",
+            TooltipText="切换模式保留勾选，取消勾选可禁用节点。自动管理排除标注不提供中转的来源。保存后下次建房或加入生效。"
+        };
+        management.AddItem("自动管理 · 测速择优（推荐）",0);
+        management.AddItem("手动管理 · 使用所选中继",1);
+        management.Select(automatic ? 0 : 1);
+        root.AddChild(management);
         var advancedToggle = new Button { Name = "ToggleAdvanced", Text = "展开高级网络设置", ToggleMode = true };
         var advanced = new VBoxContainer { Name = "AdvancedOptions", Visible = false };
         advanced.AddThemeConstantOverride("separation", 6);
@@ -233,6 +243,9 @@ internal static partial class EasyTierNodeSettings
         var health = new Button { Name = "HealthCheck", Text = "联机体检" };
         presets.AddChild(health);
         presets.AddChild(reset);
+        var fill = new Button { Name="EnableRelayPool", Text="补全中继候选", Visible=automatic,
+            TooltipText="重新勾选所有适合中继的内置来源，也会重新启用之前取消的内置项。保留自定义节点和其他网络设置。" };
+        presets.AddChild(fill);
         var tools = new HFlowContainer();
         advanced.AddChild(tools);
         tools.AddChild(clear);
@@ -290,7 +303,7 @@ internal static partial class EasyTierNodeSettings
 
         void Status(string? detail = null)
         {
-            status.Text = $"已勾选 {enabled.Count} / {EasyTierPeerCatalog.MaxEnabled}"
+            status.Text = (automatic ? $"自动 · 最多 {EasyTierPeerCatalog.AutoLimit} 条中继" : "手动") + $" · 已勾选 {enabled.Count} / {EasyTierPeerCatalog.MaxEnabled}"
                 + (detail is null ? "" : $"  ·  {detail}");
             status.TooltipText = detail ?? "";
         }
@@ -314,6 +327,7 @@ internal static partial class EasyTierNodeSettings
                     Text = endpoint,
                     TooltipText = $"{endpoint}\n{label}",
                     ButtonPressed = enabled.Contains(key),
+                    Disabled = automatic && !EasyTierPeerCatalog.AutoEligible(endpoint),
                     SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                     TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
                 };
@@ -339,7 +353,7 @@ internal static partial class EasyTierNodeSettings
                 row.AddChild(toggle);
                 row.AddChild(new Label
                 {
-                    Text = (isDefault ? "初始启用 · " : "") + label,
+                    Text = (isDefault ? "兼容旧版 · " : "") + label,
                     SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                     TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
                     TooltipText = label + "\n启用后加入候选池，入房自动测速，局内持续复测。",
@@ -401,6 +415,11 @@ internal static partial class EasyTierNodeSettings
             string key = EasyTierPeerCatalog.Key(endpoint);
             bool known = EasyTierPeerCatalog.Public.Any(p => EasyTierPeerCatalog.Key(p.Endpoint) == key)
                 || custom.Any(p => EasyTierPeerCatalog.Key(p) == key);
+            if(automatic && !EasyTierPeerCatalog.AutoEligible(endpoint))
+            {
+                Status("该来源不提供中转，自动管理已排除。");
+                return;
+            }
             if (!known && custom.Count >= EasyTierPeerCatalog.MaxCustom)
             {
                 Status($"最多可保存 {EasyTierPeerCatalog.MaxCustom} 个自定义节点。");
@@ -455,6 +474,7 @@ internal static partial class EasyTierNodeSettings
 
         void StartProbe()
         {
+            var allowed=EasyTierPeerCatalog.DiscoveryFilter(SelectedEndpoints(),custom);
             var targets = SelectedEndpoints()
                 .Select(ep => (Endpoint: ep, Key: EasyTierPeerCatalog.Key(ep)))
                 .ToArray();
@@ -500,13 +520,14 @@ internal static partial class EasyTierNodeSettings
                 int ok = 0, fail = 0;
                 try
                 {
-                    using var limiter = new SemaphoreSlim(6);
+                    using var limiter = new SemaphoreSlim(EasyTierPeerCatalog.AutoLimit);
+                    using var sockets = new SemaphoreSlim(EasyTierPeerCatalog.AutoLimit);
                     var tasks = targets.Select(async item =>
                     {
                         await limiter.WaitAsync(token).ConfigureAwait(false);
                         try
                         {
-                            var (text, color, kind) = await ProbeEndpointAsync(item.Endpoint, token).ConfigureAwait(false);
+                            var (text, color, kind) = await ProbeEndpointAsync(item.Endpoint, token, allowed:allowed, sockets:sockets).ConfigureAwait(false);
                             switch (kind)
                             {
                                 case ProbeKind.Ok: Interlocked.Increment(ref ok); break;
@@ -566,11 +587,35 @@ internal static partial class EasyTierNodeSettings
         health.Pressed += () =>
         {
             InvalidateProbeResults(); Status();
-            ShowHealth(panel, shell, SelectedEndpoints(), strategy.GetItemText(strategy.Selected) + " · " + packets.GetItemText(packets.Selected),
-                direct.ButtonPressed);
+            var selected=SelectedEndpoints();
+            ShowFilteredHealth(panel,shell,selected,strategy.GetItemText(strategy.Selected) + " · " + packets.GetItemText(packets.Selected),
+                direct.ButtonPressed,EasyTierPeerCatalog.DiscoveryFilter(selected,custom));
+        };
+        fill.Pressed += () =>
+        {
+            foreach(var endpoint in EasyTierPeerCatalog.Defaults)
+                if(enabled.Count<EasyTierPeerCatalog.MaxEnabled) enabled.Add(EasyTierPeerCatalog.Key(endpoint));
+            InvalidateProbeResults();
+            RefreshRows();
+            Status(EasyTierPeerCatalog.Defaults.All(e=>enabled.Contains(EasyTierPeerCatalog.Key(e)))
+                ? "已补全内置中继候选，保存后生效。" : "已达到来源上限，保留已勾选的自定义节点。");
+        };
+        management.ItemSelected += index =>
+        {
+            automatic=index==0;
+            fill.Visible=automatic;
+            if(automatic)
+                foreach(var peer in EasyTierPeerCatalog.Public.Where(p=>!p.RelayEligible))
+                    enabled.Remove(EasyTierPeerCatalog.Key(peer.Endpoint));
+            InvalidateProbeResults();
+            RefreshRows();
+            Status(automatic ? "保留已勾选的中继。可点击“补全中继候选”扩大范围。" : "手动管理将尝试所有已勾选来源。");
         };
         reset.Pressed += () =>
         {
+            automatic=true;
+            fill.Visible=true;
+            management.Select(0);
             strategy.Select(strategy.GetItemIndex((int)RoutingMode.Automatic));
             packets.Select(packets.GetItemIndex((int)PacketPolicy.Smart));
             recoveryGrace.ButtonPressed = true;
@@ -606,6 +651,7 @@ internal static partial class EasyTierNodeSettings
             {
                 if (line.StartsWith('#')) continue;
                 if (!EasyTierPeerCatalog.TryEndpoint(line, out string endpoint)) { invalid++; continue; }
+                if(automatic && !EasyTierPeerCatalog.AutoEligible(endpoint)){invalid++;continue;}
                 string key = EasyTierPeerCatalog.Key(endpoint);
                 bool known = EasyTierPeerCatalog.Public.Any(p => EasyTierPeerCatalog.Key(p.Endpoint) == key)
                     || custom.Any(p => EasyTierPeerCatalog.Key(p) == key);
@@ -641,7 +687,7 @@ internal static partial class EasyTierNodeSettings
                     .Where(endpoint => enabled.Contains(EasyTierPeerCatalog.Key(endpoint))).ToArray();
                 var mode = (RoutingMode)strategy.GetSelectedId();
                 EasyTierPeerCatalog.SaveCurrent(new(selected, custom.ToArray(), mode == RoutingMode.LowLatency,
-                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy()));
+                    recoveryGrace.ButtonPressed, Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy(),AutoManage:automatic));
                 LanConnectConfig.ExperimentalSpectator = spectator.ButtonPressed;
                 LanConnectConfig.ExperimentalTeammateLoan = teammateLoan.ButtonPressed;
                 LanConnectConfig.ExperimentalLoanTaxCurse = teammateLoan.ButtonPressed && loanTaxCurse.ButtonPressed;
@@ -672,17 +718,18 @@ internal static partial class EasyTierNodeSettings
 
     private static Color LatencyColor(long ms) => ms <= 90 ? GoodInk : ms <= 180 ? WarnInk : BadInk;
 
-    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeEndpointAsync(string endpoint, CancellationToken ct, bool discovered = false)
+    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeEndpointAsync(string endpoint, CancellationToken ct, bool discovered = false, Func<Uri,bool>? allowed=null, SemaphoreSlim? sockets=null)
     {
         if (!EasyTierPeerCatalog.TryEndpoint(endpoint, out var valid) || !Uri.TryCreate(valid, UriKind.Absolute, out Uri? uri))
             return ("无效", BadInk, ProbeKind.Failed);
 
         if (uri.Scheme is "txt" or "srv" or "https")
-            return await ProbeDiscoverySourceAsync(valid, ct).ConfigureAwait(false);
+            return await ProbeDiscoverySourceAsync(valid, ct, allowed,sockets).ConfigureAwait(false);
 
         if (!RelayDiscovery.Direct(uri, configured: !discovered))
             return ("不支持", MutedInk, ProbeKind.Skipped);
 
+        if(sockets!=null)await sockets.WaitAsync(ct).ConfigureAwait(false);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(3000);
         try
@@ -710,16 +757,17 @@ internal static partial class EasyTierNodeSettings
         {
             return ("不可达", BadInk, ProbeKind.Failed);
         }
+        finally { sockets?.Release(); }
     }
 
-    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeDiscoverySourceAsync(string source, CancellationToken ct)
+    private static async Task<(string Text, Color Color, ProbeKind Kind)> ProbeDiscoverySourceAsync(string source, CancellationToken ct, Func<Uri,bool>? allowed, SemaphoreSlim? sockets)
     {
         using var discoverBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         discoverBudget.CancelAfter(4500);
         RelayDiscovery.Endpoint[] resolved;
         try
         {
-            resolved = await RelayDiscovery.Resolve([source], discoverBudget.Token).ConfigureAwait(false);
+            resolved = await RelayDiscovery.ResolveFiltered([source], discoverBudget.Token,allowed).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -740,6 +788,7 @@ internal static partial class EasyTierNodeSettings
         var sample = resolved.Take(6).ToArray();
         var results = await Task.WhenAll(sample.Select(async ep =>
         {
+            if(sockets!=null)await sockets.WaitAsync(ct).ConfigureAwait(false);
             using var oneBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             oneBudget.CancelAfter(2500);
             try
@@ -754,6 +803,7 @@ internal static partial class EasyTierNodeSettings
             {
                 return null;
             }
+            finally { sockets?.Release(); }
         })).ConfigureAwait(false);
 
         int okCount = 0;

@@ -16,22 +16,26 @@ internal static class RelayDiscovery
     private static readonly HttpClient DiscoveryHttp = new(NewPublicHandler()) { Timeout = Timeout.InfiniteTimeSpan };
     internal static HttpMessageInvoker PublicWeb => Http;
 
-    internal static async Task<Endpoint[]> Resolve(IEnumerable<string> configured, CancellationToken ct)
+    internal static Task<Endpoint[]> Resolve(IEnumerable<string> configured, CancellationToken ct) =>
+        ResolveFiltered(configured,ct,null);
+
+    internal static async Task<Endpoint[]> ResolveFiltered(IEnumerable<string> configured, CancellationToken ct, Func<Uri,bool>? allowed)
     {
         var roots=configured.Select(Parse).OfType<Uri>().Take(MaxSources).ToArray();
-        return (await Task.WhenAll(roots.Select(root=>ResolveRoot(root,ct))))
+        return (await Task.WhenAll(roots.Select(root=>ResolveRoot(root,ct,allowed))))
             .SelectMany(x=>x).GroupBy(x=>x.Uri.AbsoluteUri,StringComparer.Ordinal)
             .Select(x=>x.FirstOrDefault(e=>!e.Discovered)??x.First()).ToArray();
     }
 
-    private static async Task<Endpoint[]> ResolveRoot(Uri root,CancellationToken ct)
+    private static async Task<Endpoint[]> ResolveRoot(Uri root,CancellationToken ct,Func<Uri,bool>? allowed)
     {
+        if(allowed?.Invoke(root)==false)return [];
         if (Direct(root,true)) return [new(root,false)];
         using var timer=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timer.CancelAfter(TimeSpan.FromSeconds(4));
         var results=new List<Endpoint>();
         var seen=new HashSet<string>(StringComparer.Ordinal);
-        try { await Visit(root,timer.Token,seen,results,0); }
+        try { await Visit(root,timer.Token,seen,results,0,allowed); }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested) {}
         return results.Select(e=>e with { Source=root }).ToArray();
     }
@@ -49,7 +53,7 @@ internal static class RelayDiscovery
     internal static bool Direct(Uri u,bool configured) => u.Query.Length==0 && u.Port>0 &&
         (u.Scheme is "tcp" or "udp" && u.AbsolutePath is "/" or "" || u.Scheme=="wss" || (configured && u.Scheme=="ws" && u.IsLoopback));
 
-    private static async Task Visit(Uri u, CancellationToken ct,HashSet<string> seen,List<Endpoint> results,int depth)
+    private static async Task Visit(Uri u, CancellationToken ct,HashSet<string> seen,List<Endpoint> results,int depth,Func<Uri,bool>? allowed)
     {
         if (depth>=MaxHops || results.Count>=MaxResults || seen.Count>=32 || !seen.Add(u.AbsoluteUri)) return;
         ct.ThrowIfCancellationRequested();
@@ -76,7 +80,7 @@ internal static class RelayDiscovery
             NetworkInformationException or FormatException or ArgumentException)
         { return; }
         foreach(var candidate in candidates.Order(StringComparer.Ordinal).Take(24))
-            if(Parse(candidate) is { } next) await Visit(next,ct,seen,results,depth+1);
+            if(Parse(candidate) is { } next && allowed?.Invoke(next)!=false) await Visit(next,ct,seen,results,depth+1,allowed);
     }
 
     private static string[] Tokens(string value) =>

@@ -4,10 +4,10 @@ using System.Text.Json;
 
 namespace Sts2LanConnect.Scripts;
 
-internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false);
+internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false, bool RelayEligible = true);
 
 // The optional constructor default also applies when older JSON lacks RecoveryGrace.
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null)
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null, bool AutoManage = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal PacketPolicy EffectivePackets => Packets == PacketPolicy.Extreme ? PacketPolicy.Smart :
@@ -21,6 +21,7 @@ internal sealed class EasyTierNodesNotConfiguredException() : InvalidOperationEx
 internal static class EasyTierPeerCatalog
 {
     internal const int MaxEnabled = 16;
+    internal const int AutoLimit = 6;
     internal const int MaxCustom = 64;
     internal const int MaxEndpointLength = 320;
     internal const string SourceUrl = "https://ruixuan.online/uptime/easytier";
@@ -40,9 +41,9 @@ internal static class EasyTierPeerCatalog
         new("https://et-public.lctn.top/", "云南 · 联通 · HTTPS 发现 · 限速中转"),
         new("wss://et.chinokou.cn", "国内组 · EdgeOne 全球可用区 · WSS 443 · 限速中转"),
         new("tcp://et-cn-02.kivotos.online:11010", "浙江杭州 · 阿里云 · 限速中转"),
-        new("tcp://net.vpspersonxu.xyz:11010", "浙江杭州 · 阿里云 · 不提供中转"),
-        new("wss://et.w0m.top", "浙江杭州 · 阿里云 ESA · 不提供中转"),
-        new("wss://bja-etpbc.teleseon.cn", "北京 · 火山云 / 阿里云 ESA · 不提供中转"),
+        new("tcp://net.vpspersonxu.xyz:11010", "浙江杭州 · 阿里云 · 不提供中转", RelayEligible: false),
+        new("wss://et.w0m.top", "浙江杭州 · 阿里云 ESA · 不提供中转", RelayEligible: false),
+        new("wss://bja-etpbc.teleseon.cn", "北京 · 火山云 / 阿里云 ESA · 不提供中转", RelayEligible: false),
         new("tcp://et.sumnight.top:11010", "上海 · BGP · 限速中转"),
         new("txt://net.qicwken.top", "江西南昌 · 电信 · 支持中转"),
         new("udp://us01.225284.xyz:11010", "海外组 · 页面同时标注云南电信 · 支持中转"),
@@ -50,7 +51,19 @@ internal static class EasyTierPeerCatalog
     ]);
 
     internal static IReadOnlyList<EasyTierPublicPeer> Public => Catalog;
-    internal static string[] Defaults => Catalog.Where(p => p.Default).Select(p => p.Endpoint).ToArray();
+    internal static string[] Defaults => Catalog.Where(p => p.RelayEligible).Select(p => p.Endpoint).ToArray();
+    internal static readonly HashSet<string> Bootstrap = Catalog.Where(p => p.Default).Select(p => Key(p.Endpoint)).ToHashSet();
+    private static readonly HashSet<string> ManualOnly = Catalog.Where(p => !p.RelayEligible).Select(p => Key(p.Endpoint)).ToHashSet();
+    internal static bool AutoEligible(string endpoint) => !ManualOnly.Contains(Key(endpoint));
+
+    // The persisted allowlist is authoritative, including an intentionally empty pool.
+    // Even nested discovery must not reintroduce an unchecked known endpoint.
+    internal static Func<Uri,bool> DiscoveryFilter(IEnumerable<string> enabled, IEnumerable<string> custom)
+    {
+        var blocked=Catalog.Select(p=>p.Endpoint).Concat(custom).Select(Key).ToHashSet(StringComparer.Ordinal);
+        blocked.ExceptWith(enabled.Select(Key));
+        return uri => !blocked.Contains(Key(uri.AbsoluteUri));
+    }
 
     private static readonly string[] LegacyDefaults =
     [
@@ -115,7 +128,7 @@ internal static class EasyTierPeerCatalog
     internal static EasyTierPeerSelection LoadCurrent()
     {
         var json = WorkshopStorage.Read(Settings, Limit);
-        return json is null ? new(Defaults, [], Packets: PacketPolicy.Smart) : Validate(
+        return json is null ? new(Defaults, [], Packets: PacketPolicy.Smart, AutoManage:true) : Validate(
             JsonSerializer.Deserialize<EasyTierPeerSelection>(json) ?? throw new JsonException());
     }
 
@@ -127,6 +140,7 @@ internal static class EasyTierPeerCatalog
         if (selection.Enabled is null || selection.Custom is null)
             throw new InvalidOperationException("节点设置文件不完整。");
         string[] enabled = ValidEndpoints(selection.Enabled);
+        if (selection.AutoManage) enabled=enabled.Where(AutoEligible).ToArray();
         if (enabled.Length > MaxEnabled)
             throw new InvalidOperationException($"最多可启用 {MaxEnabled} 个节点。");
         string[] custom = UnknownNodes(ValidEndpoints(selection.Custom).Concat(enabled));

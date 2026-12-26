@@ -18,6 +18,7 @@ if (args is ["--stress", var seedText, var secondsText])
     return;
 }
 await SmartRoutingChecks.Run(Check);
+await RelayPoolChecks.Run(Check);
 await BondTransport.CheckRoomExchange(Check);
 SessionChecks.Run(Check);
 DiscoveryChecks.Run(Check);

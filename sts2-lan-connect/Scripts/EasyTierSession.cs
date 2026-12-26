@@ -459,7 +459,8 @@ internal static class EasyTierSession
     {
         if (!host && relayKey is null)
             throw new InvalidOperationException("此房间码未包含中继标识。请向房主索取新版房间码。");
-        var relays=await ManagedProof.RelayDiscovery.Resolve(enabled,ct);
+        var entries=enabled.ToArray();
+        var relays=await ManagedProof.RelayDiscovery.ResolveFiltered(entries,ct,EasyTierPeerCatalog.DiscoveryFilter(entries,[]));
         ct.ThrowIfCancellationRequested();
         if (!host)
         {
@@ -494,16 +495,19 @@ internal static class EasyTierSession
         try
         {
             if (!host) progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRelays);
-            var resolved = (await ManagedProof.RelayDiscovery.Resolve(selection.Enabled,token))
+            var filter=EasyTierPeerCatalog.DiscoveryFilter(selection.Enabled,selection.Custom);
+            var sources=ManagedProof.RelayPool.Sources(selection,room.RelayKeys,RelayKey);
+            var resolved = (await ManagedProof.RelayDiscovery.ResolveFiltered(sources,token,filter))
                 .DistinctBy(e => RelayKey(e.Uri)).ToArray();
             token.ThrowIfCancellationRequested();
             bool reuse = room.RelayKey is not null;
             ManagedProof.RelayDiscovery.Endpoint[] candidates;
             string[] keys;
+            void PoolLog(string line)=>EasyTierDiagnostics.Note(lease.Diagnostic,line);
             if (host && !reuse)
             {
                 if (resolved.Length == 0) throw new EasyTierNodesNotConfiguredException();
-                candidates = resolved;
+                candidates = await ManagedProof.RelayPool.Pick(resolved,selection,false,token,PoolLog);
                 keys = candidates.Select(r => RelayKey(r.Uri)).ToArray();
                 // Retain bounded input framing, not a truncated per-room relay list.
                 if (86 + 17 * keys.Length > EasyTierRoom.MaxPastedCodeLength)
@@ -520,6 +524,9 @@ internal static class EasyTierSession
                     ? "旧房间码的中继不在本机当前节点列表。请恢复原节点，或选择更新房间码后重开续局；游戏存档不受影响。"
                     : "当前节点列表没有匹配这个房间码的中继。请核对双方节点设置，或向房主索取新房间码。");
             }
+            if(reuse)
+                candidates=await ManagedProof.RelayPool.Pick(candidates,selection,true,token,PoolLog);
+            PoolLog($"relay.pool.mode automatic={selection.AutoManage} sources={selection.Enabled.Length} queried={sources.Length} resolved={resolved.Length} active_slots={candidates.Length} room_keys={keys.Length} reuse={reuse}");
             token.ThrowIfCancellationRequested();
             bool useNewSingle = keys.Length == 1 && (room.BondSingle || host && !reuse);
             bool bond = keys.Length > 1 || useNewSingle;

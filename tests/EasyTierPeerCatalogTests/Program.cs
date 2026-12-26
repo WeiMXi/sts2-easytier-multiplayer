@@ -13,13 +13,30 @@ string[] wanted = [.. stock013To016.Take(3), newWss, beijing];
         "all 18 bundled addresses are distinct supported public inputs");
     Check(EasyTierPeerCatalog.Public.DistinctBy(p => EasyTierPeerCatalog.Key(p.Endpoint)).Count() == 18,
         "no duplicated bundled endpoints");
-    Check(EasyTierPeerCatalog.LoadCurrent().Enabled.SequenceEqual(wanted), "fresh install enables the three retained TCP nodes, a 443 WSS relay, and a Beijing TCP relay");
+    var fresh=EasyTierPeerCatalog.LoadCurrent();
+    Check(fresh.AutoManage && fresh.Enabled.Length==15 &&
+        fresh.Enabled.SequenceEqual(EasyTierPeerCatalog.Public.Where(p=>!p.Label.Contains("不提供中转")).Select(p=>p.Endpoint)),
+        "fresh auto pool includes all eligible sources and excludes the three non-relays");
     Check(EasyTierPeerCatalog.LoadCurrent().RecoveryGrace, "fresh settings enable the in-run guest recovery window by default");
-    Check(EasyTierPeerCatalog.Defaults.SequenceEqual(wanted), "exactly five approved bootstrap nodes are default");
+    Check(EasyTierPeerCatalog.Bootstrap.SetEquals(wanted.Select(EasyTierPeerCatalog.Key)),
+        "legacy bootstrap group retained for mixed rooms");
+    var nonRelay=EasyTierPeerCatalog.Public.First(p=>!p.RelayEligible).Endpoint;
+    var optedOut=fresh with {Enabled=[..fresh.Enabled.Skip(1),nonRelay]};
+    EasyTierPeerCatalog.SaveCurrent(optedOut);
+    var roundTrip=EasyTierPeerCatalog.LoadCurrent();
+    Check(roundTrip.AutoManage && roundTrip.Enabled.SequenceEqual(fresh.Enabled.Skip(1)),
+        "auto save preserves manual exclusions and rejects ineligible sources");
+    EasyTierPeerCatalog.SaveCurrent(fresh with {Enabled=[]});
+    Check(EasyTierPeerCatalog.LoadCurrent() is {AutoManage:true,Enabled.Length:0},"empty auto pool stays empty");
+    var allow=EasyTierPeerCatalog.DiscoveryFilter(roundTrip.Enabled,["tcp://LOCALHOST:9999"]);
+    Check(!allow(new Uri(fresh.Enabled[0])) && !allow(new Uri("tcp://localhost:9999/")) &&
+        !allow(new Uri(nonRelay)) && allow(new Uri("tcp://example.invalid:1234")),"filter respects disabled aliases and allows new discovery results");
+    var filtered=await ManagedProof.RelayDiscovery.ResolveFiltered([fresh.Enabled[0],fresh.Enabled[1]],default,allow);
+    Check(filtered.Length==1 && filtered[0].Uri==new Uri(fresh.Enabled[1]),"disabled direct root never enters a filtered pool");
     string custom = "tcp://127.0.0.1:29001";
     EasyTierPeerCatalog.SaveCurrent(new([wanted[0], "wss://" + new Uri(edgeOne).IdnHost.ToUpperInvariant() + ":443"], [custom, "ws://localhost:1234/easytier"]));
     var chosen = EasyTierPeerCatalog.LoadCurrent();
-    Check(chosen.Enabled.Length == 2 && chosen.Custom.Contains(custom)
+    Check(!chosen.AutoManage && chosen.Enabled.Length == 2 && chosen.Custom.Contains(custom)
         && chosen.Custom.Contains("ws://localhost:1234/easytier"),
         "saved choices persist, unchecked custom rows remain");
     Check(EasyTierPeerCatalog.Key(stock013To016[3]) == EasyTierPeerCatalog.Key("wss://" + new Uri(stock013To016[3]).IdnHost + ":443/"),
@@ -38,7 +55,7 @@ string[] wanted = [.. stock013To016.Take(3), newWss, beijing];
         "limits active choices to 16");
     // Old JSON has no optional routing setting; migration must not affect enabled nodes.
     WorkshopStorage.Data.WriteText("workshop-nodes.json", """{"Enabled":["tcp://127.0.0.1:29001"],"Custom":["tcp://127.0.0.1:29001"]}""");
-    Check(EasyTierPeerCatalog.LoadCurrent() is { LatencyFirst: false, RecoveryGrace: true, Enabled.Length: 1, Custom.Length: 1 },
+    Check(EasyTierPeerCatalog.LoadCurrent() is { AutoManage:false, LatencyFirst: false, RecoveryGrace: true, Enabled.Length: 1, Custom.Length: 1 },
         "legacy JSON with no recovery preference enables it without altering nodes or route policy");
     EasyTierPeerCatalog.SaveCurrent(new([custom], [custom], LatencyFirst: true));
     Check(EasyTierPeerCatalog.LoadCurrent() is { LatencyFirst: true, Enabled.Length: 1, Custom.Length: 1 },
