@@ -75,13 +75,14 @@ internal sealed partial class BondTransport
             if(log)
             {
                 remote.Logged(now);
-                report($"route.sample session={remote.GetHashCode():X8} host={host} primary={selected} common_lane={shared} has_host_plan={hostHints.HasPlan(now)} backup={plan.Backup} reserve={plan.Reserve} direct_index={paths.Length} changed={changed} p2p_ready={IsDirectReady(target)} p2p_selected={DirectSelected(target)} p2p_backup={DirectBackup(target)} drops={Drops} duplicate={DuplicatesBeforeEnet} extra={RelayExtras} expired={Expired} limited={Limited} suppressed={Suppressed} recovered={Recovered} policy={guest?.Policy??localPolicy} mode={mode} synced={remote.Fresh(now)}");
+                report($"route.sample session={remote.GetHashCode():X8} host={host} primary={selected} common_lane={shared} dynamic_trial={trial?.Lane} active_slots={paths.Count(p=>p.Enabled)} has_host_plan={hostHints.HasPlan(now)} backup={plan.Backup} reserve={plan.Reserve} direct_index={paths.Length} changed={changed} p2p_ready={IsDirectReady(target)} p2p_selected={DirectSelected(target)} p2p_backup={DirectBackup(target)} drops={Drops} duplicate={DuplicatesBeforeEnet} extra={RelayExtras} expired={Expired} limited={Limited} suppressed={Suppressed} recovered={Recovered} policy={guest?.Policy??localPolicy} mode={mode} synced={remote.Fresh(now)}");
             }
             Span<RoomRouting.Row> rows=stackalloc RoomRouting.Row[Math.Min(paths.Length,RoomRouting.MaxRows)];
-            int best=-1,via=-1;
+            int best=-1,via=-1,count=0;
             double min=double.PositiveInfinity;
             foreach(var p in paths)
             {
+                if(!p.Enabled && p!=draining)continue;
                 var peer=p.Peer;
                 var q=Quality(p,guest,now);
                 bool ready=candidates[p.Index].HasValue;
@@ -93,19 +94,20 @@ internal sealed partial class BondTransport
                 {
                     if((via<0 || p.Index==selected) && !Busy(p.Index,target))via=p.Index;
                     double score=q.Score(mode,false)+penalty;
-                    if(q.Samples>=3 && score<min){best=p.Index;min=score;}
+                    if(q.Samples>=3 && score<min){best=count;min=score;}
                 }
                 int votes=0,seen=0;
                 if(host)
                     foreach(var member in guests)
                         if(member.Value.Routing.Find(p.Lane,now) is {} row)
                         {seen++;if(row.Preferred)votes++;}
-                rows[p.Index]=new((ushort)p.Lane,ready,false,(int)q.Rtt,(int)q.Jitter,
+                rows[count++]=new((ushort)p.Lane,ready,false,(int)q.Rtt,(int)q.Jitter,
                     (int)(10000*q.Loss),penalty,votes,seen);
             }
             if(!send)return;
             remote.NextSend=now+1000;
             if(via<0)return;
+            rows=rows[..count];
             if(best>=0)rows[best]=rows[best] with {Preferred=true};
             if(Enqueue(via,target,host?ProbePort:GuestPort,host?GuestPort:ProbePort,
                 remote.Encode(rows,host),guest,now+500))
