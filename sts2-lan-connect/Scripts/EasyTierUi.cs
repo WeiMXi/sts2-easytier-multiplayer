@@ -1,21 +1,52 @@
 using System;
 using Godot;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Platform.Steam;
 using Steamworks;
 
 namespace Sts2LanConnect.Scripts;
 
 internal static class EasyTierUi
 {
-    internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false, bool dread = false, bool renewed = false)
+    internal static bool TryCopyToClipboard(string text)
+    {
+        try
+        {
+            DisplayServer.ClipboardSet(text);
+            return DisplayServer.ClipboardGet() == text;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    internal static string TryReadClipboard()
+    {
+        try { return DisplayServer.ClipboardGet() ?? string.Empty; }
+        catch (Exception) { return string.Empty; }
+    }
+
+    internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false,
+        bool dread = false, bool renewed = false, bool revealCode = false)
     {
         if (Engine.GetMainLoop() is not SceneTree tree) return;
+        bool steamReady = SteamInitializer.Initialized;
         string title = continuing ? "远程续局大厅已启动" : dread ? "远程恐惧房间已启动" : "远程房间已启动";
         string description = continuing
-            ? (sameCode ? "原队友可在「多人 → 加入」选择标记为「续局」的好友房间，或点「重进上次远程房间」。" : "请把本次房间码私下发给原队友一次。")
+            ? (sameCode
+                ? (steamReady
+                    ? "原队友可在「多人 → 加入」选择标记为「续局」的好友房间，或点「重进上次远程房间」（跨端队友可继续用原码或点重进）。"
+                    : "原队友可在「多人 → 加入」点「重进上次远程房间」，或重新粘贴原房间码加入。")
+                : "请把本次房间码私下发给原队友一次。")
               + (renewed ? "\n已更换远程网络，继续的仍是同一份存档。旧码不能加入这次大厅。" : "")
               + $"\n房间核对号：{room.CheckTag()}（仅用于诊断，不要复制这个号码来加入）。"
-              + "\n请保持续局大厅打开，等待所有原队友加入并就绪。可见的 Steam 好友能从加入页请求续局；首次可由房主绑定原席位，之后同一 Steam 账号可直接续局。"
-            : "Steam 好友可接受邀请自动加入，也可以私下分享房间码。\n远程房间开放期间请保持游戏运行。";
+              + (steamReady
+                  ? "\n请保持续局大厅打开，等待所有原队友加入并就绪。可见的 Steam 好友能从加入页请求续局；跨端队友可直接用房间码归队。"
+                  : "\n请保持续局大厅打开，等待所有原队友通过房间码加入并就绪。")
+            : (steamReady
+                ? "Steam 好友可接受邀请自动加入；电脑或移动端跨端队友可私下复制房间码加入。\n远程房间开放期间请保持游戏运行。"
+                : "请复制完整房间码私下发给队友（支持电脑端与移动端跨端异地联机）。\n远程房间开放期间请保持游戏运行。");
         var dialog = new Window
         {
             Title = title, Borderless = true, TransparentBg = true, Unresizable = true,
@@ -37,8 +68,8 @@ internal static class EasyTierUi
         body.AddChild(new Label { Text = description, AutowrapMode = TextServer.AutowrapMode.WordSmart,
             HorizontalAlignment = HorizontalAlignment.Center });
         string fullCode = room.Encode();
-        var fallback = new LineEdit { Editable = false, Visible = false, Text = fullCode,
-            ExpandToTextLength = false, CustomMinimumSize = new Vector2(0, 30) };
+        var fallback = new NMegaLineEdit { Editable = false, Visible = false, Text = fullCode,
+            ExpandToTextLength = false, CustomMinimumSize = new Vector2(0, 32) };
         body.AddChild(fallback);
         var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
         buttons.AddThemeConstantOverride("separation", 8);
@@ -63,8 +94,7 @@ internal static class EasyTierUi
         Button? copy = null;
         copy = Add("复制房间码", () =>
         {
-            DisplayServer.ClipboardSet(fullCode);
-            if (DisplayServer.ClipboardGet() == fullCode)
+            if (TryCopyToClipboard(fullCode))
                 copy!.Text = "已复制";
             else
                 ShowFullCode();
@@ -81,8 +111,13 @@ internal static class EasyTierUi
         dialog.Hide();
         tree.Root.AddChild(dialog);
         EasyTierOverlayFont.Apply(stone);
-        dialog.PopupCentered(new Vector2I(550, continuing ? 355 : 245));
-        close.GrabFocus();
+        Vector2 viewSize = tree.Root.GetVisibleRect().Size;
+        int popupWidth = viewSize.X > 60 ? Math.Clamp((int)viewSize.X - 24, 280, 550) : 550;
+        int targetHeight = continuing ? 355 : (revealCode ? 285 : 245);
+        int popupHeight = viewSize.Y > 60 ? Math.Clamp(targetHeight, 200, Math.Max(200, (int)viewSize.Y - 24)) : targetHeight;
+        dialog.PopupCentered(new Vector2I(popupWidth, popupHeight));
+        if (revealCode) ShowFullCode();
+        else close.GrabFocus();
     }
 
     internal static void ShowSteamFriends()

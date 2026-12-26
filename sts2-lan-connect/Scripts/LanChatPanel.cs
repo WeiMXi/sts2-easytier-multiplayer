@@ -111,6 +111,8 @@ internal sealed partial class LanChatPanel : PanelContainer
     private int _lastUnreadSeenVersion = -1;
     private int _lastProfileVersion = -1;
     private bool _isDragging;
+    private bool _isTouchDragging;
+    private Control? _titleBar;
     private Vector2 _dragPointerOffset;
     private const int MaxInputHistory = 50;
     private readonly List<string> _inputHistory = new();
@@ -161,6 +163,9 @@ internal sealed partial class LanChatPanel : PanelContainer
     public override void _Process(double delta)
     {
         if (!_isDragging)
+            return;
+
+        if (_isTouchDragging)
             return;
 
         if (Input.IsMouseButtonPressed(MouseButton.Left))
@@ -264,6 +269,7 @@ internal sealed partial class LanChatPanel : PanelContainer
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             MouseDefaultCursorShape = CursorShape.Move
         };
+        _titleBar = titleBar;
         titleBar.AddThemeConstantOverride("separation", 6);
 
         titleBar.Connect(Control.SignalName.GuiInput, Callable.From<InputEvent>(OnTitleBarGuiInput));
@@ -511,21 +517,59 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     private void OnTitleBarGuiInput(InputEvent inputEvent)
     {
-        if (inputEvent is not InputEventMouseButton mouseButton || mouseButton.ButtonIndex != MouseButton.Left)
+        if (inputEvent is InputEventMouseButton { ButtonIndex: MouseButton.Left } mouseButton)
         {
+            if (_isTouchDragging)
+            {
+                AcceptEvent();
+                return;
+            }
+            if (mouseButton.Pressed)
+            {
+                _isDragging = true;
+                _isTouchDragging = false;
+                SetProcess(true);
+                _dragPointerOffset = GetLocalMousePosition();
+                AcceptEvent();
+            }
+            else if (_isDragging)
+            {
+                FinishDrag();
+                AcceptEvent();
+            }
             return;
         }
 
-        if (mouseButton.Pressed)
+        if (inputEvent is InputEventScreenTouch { Index: 0 } touch)
         {
-            _isDragging = true;
-            SetProcess(true);
-            _dragPointerOffset = GetLocalMousePosition();
-            AcceptEvent();
+            if (touch.Pressed)
+            {
+                _isDragging = true;
+                _isTouchDragging = true;
+                SetProcess(false);
+                Vector2 localInPanel = _titleBar != null
+                    ? GetGlobalTransformWithCanvas().AffineInverse() * (_titleBar.GetGlobalTransformWithCanvas() * touch.Position)
+                    : touch.Position;
+                _dragPointerOffset = localInPanel;
+                AcceptEvent();
+            }
+            else if (_isDragging)
+            {
+                FinishDrag();
+                AcceptEvent();
+            }
+            return;
         }
-        else if (_isDragging)
+
+        if (inputEvent is InputEventScreenDrag { Index: 0 } drag && _isDragging)
         {
-            FinishDrag();
+            Vector2 pointerInViewport = _titleBar != null
+                ? _titleBar.GetGlobalTransformWithCanvas() * drag.Position
+                : Position + drag.Position;
+            Vector2 parentOrigin = GetParent() is CanvasItem parentCanvas
+                ? parentCanvas.GetGlobalTransformWithCanvas().AffineInverse() * pointerInViewport
+                : pointerInViewport;
+            Position = ConstrainPosition(parentOrigin - _dragPointerOffset, GetViewportRect().Size);
             AcceptEvent();
         }
     }
@@ -533,6 +577,7 @@ internal sealed partial class LanChatPanel : PanelContainer
     private void FinishDrag()
     {
         _isDragging = false;
+        _isTouchDragging = false;
         SetProcess(false);
         _savedPosition = Position;
         LanConnectConfig.SetChatPanelPosition(Position);
@@ -567,6 +612,8 @@ internal sealed partial class LanChatPanel : PanelContainer
     private void UpdateTranscriptActivity()
     {
         bool visible = IsVisibleInTree();
+        if (!visible && _isDragging)
+            FinishDrag();
         SetTranscriptActivity(!_collapsed && visible);
         if (_transcriptTimer == null)
             return;

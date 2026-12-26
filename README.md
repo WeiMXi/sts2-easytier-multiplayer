@@ -43,7 +43,7 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 | 安装方式 | 安装方法 |
 | --- | --- |
 | Steam 创意工坊版 | 点击上方订阅链接，下载完成后在游戏中启用 |
-| GitHub 手动安装版 | 在 Releases 下载对应版本的手动安装 ZIP（0.2.52 起以 `-github.zip` 结尾），将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录 |
+| GitHub 手动安装版（含移动端 / 无 Steam 跨端） | 在 Releases 下载对应版本的手动安装 ZIP（0.2.52 起以 `-github.zip` 结尾），将整个 `sts2_lan_connect` 文件夹解压到游戏的 `mods/` 目录；支持通过房间码或局域网 IP 与 PC 跨端联机 |
 
 **旧版保险箱用户请留意**　升级前请先用旧版取出需要的房间码。新版只在本次游戏运行期间记住房间码，不会读取或删除原有的加密文件。
 
@@ -86,7 +86,7 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 
 💬 Chat bubbles · 📜 Combat log · 🔄 Quick Reload · 👻 Seat takeover · 👁 Experimental spectate · 💰 Experimental loans
 
-SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
+SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code—including cross-platform play between PC and non-Steam / community mobile runtimes using the same ModStorage-enabled game build. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
 **v0.2.59** fixes Steam exit detection hangs caused by SteamNetworkingMessages IPC assertions on shutdown, offloads F9 HUD snapshots off the main thread to eliminate periodic stutters, and fixes `PeerInputMessage` null-reference spam after in-place Quick SL, while preserving opt-in experimental non-combat teammate gold loans and the optional `[Tax]` curse card. Steam and GitHub players use identical game files.
 

@@ -40,8 +40,8 @@ internal static class LanConnectPopupUtil
 
         if (Engine.GetMainLoop() is not SceneTree tree || tree.Root == null)
         {
-            DisplayServer.ClipboardSet(endpointToCopy);
-            ShowInfo($"{body}\n\n地址已自动复制到剪贴板。");
+            bool copied = EasyTierUi.TryCopyToClipboard(endpointToCopy);
+            ShowInfo(copied ? $"{body}\n\n地址已自动复制到剪贴板。" : body);
             return;
         }
 
@@ -61,8 +61,10 @@ internal static class LanConnectPopupUtil
             Button copyButton = dialog.AddButton(copyText, false, string.Empty);
             copyButton.Connect(Button.SignalName.Pressed, Callable.From(() =>
             {
-                DisplayServer.ClipboardSet(candidate.Endpoint);
-                dialog.DialogText = $"{body}\n\n已复制到剪贴板：{candidate.Endpoint}";
+                bool copied = EasyTierUi.TryCopyToClipboard(candidate.Endpoint);
+                dialog.DialogText = copied
+                    ? $"{body}\n\n已复制到剪贴板：{candidate.Endpoint}"
+                    : $"{body}\n\n当前系统剪贴板不可用，请手动输入：{candidate.Endpoint}";
             }));
         }
 

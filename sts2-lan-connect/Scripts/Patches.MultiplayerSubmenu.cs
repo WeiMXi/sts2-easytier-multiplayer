@@ -26,6 +26,7 @@ internal static class MultiplayerSubmenuPatches
     private static readonly FieldInfo? LoadingOverlayField = typeof(NMultiplayerSubmenu).GetField("_loadingOverlay", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? HostButtonField = typeof(NMultiplayerSubmenu).GetField("_hostButton", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? LoadButtonField = typeof(NMultiplayerSubmenu).GetField("_loadButton", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? JoinButtonField = typeof(NMultiplayerSubmenu).GetField("_joinButton", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? StackField = typeof(NSubmenu).GetField("_stack", BindingFlags.Instance | BindingFlags.NonPublic);
 
     private static readonly FieldInfo? RunSaveManagerField = typeof(SaveManager).GetField(
@@ -36,18 +37,39 @@ internal static class MultiplayerSubmenuPatches
     internal static void InstallNativeLoadGuard()
     {
         if (_nativeLoadGuardInstalled) return;
+        var harmony = new Harmony("sts2_lan_connect.native_load_guard");
         try
         {
             var startLoad = AccessTools.Method(typeof(NMultiplayerSubmenu), "StartLoad", new[] { typeof(NButton) });
             if (RunSaveManagerField is null || startLoad is null) return;
-            new Harmony("sts2_lan_connect.native_load_guard").Patch(startLoad,
+            harmony.Patch(startLoad,
                 prefix: new HarmonyMethod(typeof(MultiplayerSubmenuPatches), nameof(GuideWrongSteamLoad)));
+            var onHost = AccessTools.Method(typeof(NMultiplayerSubmenu), "OnHostPressed", new[] { typeof(NButton) });
+            if (onHost is not null)
+                harmony.Patch(onHost,
+                    prefix: new HarmonyMethod(typeof(MultiplayerSubmenuPatches), nameof(GuideNonSteamHost)));
             _nativeLoadGuardInstalled = true;
         }
         catch (Exception ex)
         {
+            harmony.UnpatchAll("sts2_lan_connect.native_load_guard");
             Log.Warn($"sts2_lan_connect native load hint unavailable: {ex.GetType().Name}");
         }
+    }
+
+    internal static bool ShouldGuideNonSteamNativeAction(bool steamInitialized) => !steamInitialized;
+
+    internal static bool ResolveLanCreateVisible(bool steamInitialized, bool hasSave, bool nativeHostVisible) =>
+        steamInitialized ? nativeHostVisible : !hasSave;
+
+    internal static bool ResolveLanCreateEnabled(bool steamInitialized, bool hasSave, bool nativeHostEnabled) =>
+        steamInitialized ? nativeHostEnabled : !hasSave;
+
+    private static bool GuideNonSteamHost()
+    {
+        if (!ShouldGuideNonSteamNativeAction(SteamInitializer.Initialized)) return true;
+        LanConnectPopupUtil.ShowInfo("当前处于无 Steam / 移动端环境，原版 Steam 建房不可用。\n请选择「创建远程房间」（支持房间码跨端异地联机）或「局域网创建」（同 Wi-Fi 直连）。");
+        return false;
     }
 
     // Native Steam load validates a Steam ID. LAN/ENet saves instead use the
@@ -61,16 +83,30 @@ internal static class MultiplayerSubmenuPatches
             && roster.Distinct().Count() == roster.Length;
     }
 
+    private static ulong TryGetLocalSteamId()
+    {
+        if (!SteamInitializer.Initialized) return 0UL;
+        try { return SteamUser.GetSteamID().m_SteamID; }
+        catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException
+            or EntryPointNotFoundException or TypeInitializationException) { return 0UL; }
+    }
+
     private static bool GuideWrongSteamLoad()
     {
         try
         {
-            if (!SteamInitializer.Initialized || !SaveManager.Instance.HasMultiplayerRunSave
+            if (ShouldGuideNonSteamNativeAction(SteamInitializer.Initialized))
+            {
+                if (!SaveManager.Instance.HasMultiplayerRunSave) return true;
+                LanConnectPopupUtil.ShowInfo("当前处于无 Steam / 移动端环境，请原房主选择「继续远程联机」或「局域网继续」。");
+                return false;
+            }
+            if (!SaveManager.Instance.HasMultiplayerRunSave
                 || RunSaveManagerField?.GetValue(SaveManager.Instance) is not RunSaveManager saves)
                 return true;
             var result = saves.LoadMultiplayerRunSave();
             if (!result.Success || result.SaveData?.Players is not { } players
-                || !IsLanRosterForSteamLoad(players.Select(p => p.NetId), SteamUser.GetSteamID().m_SteamID))
+                || !IsLanRosterForSteamLoad(players.Select(p => p.NetId), TryGetLocalSteamId()))
                 return true;
             LanConnectPopupUtil.ShowInfo("这是 LAN / EasyTier 多人存档，不适用原版 Steam 读档。请原房主选择「继续远程联机」或「局域网继续」。");
             return false;
@@ -159,9 +195,17 @@ internal static class MultiplayerSubmenuPatches
                 parent.MoveChild(lanButton, hostButton.GetIndex() + 1);
             }
 
-            lanButton.Visible = hostButton.Visible;
-            lanButton.SetEnabled(hostButton.IsEnabled);
+            bool steamReady = SteamInitializer.Initialized;
+            bool hasSave = SaveManager.Instance.HasMultiplayerRunSave;
+            lanButton.Visible = ResolveLanCreateVisible(steamReady, hasSave, hostButton.Visible);
+            lanButton.SetEnabled(ResolveLanCreateEnabled(steamReady, hasSave, hostButton.IsEnabled));
             EnsureRemoteButtons(submenu, hostButton);
+
+            if (!steamReady && ResolveButton(submenu, JoinButtonField, "ButtonContainer/JoinButton") is { } joinButton)
+            {
+                joinButton.Visible = true;
+                joinButton.SetEnabled(true);
+            }
 
             NSubmenuButton? lanContinueButton = FindLanContinueButton(submenu);
             if (lanContinueButton == null)
@@ -181,7 +225,6 @@ internal static class MultiplayerSubmenuPatches
                 parent.MoveChild(lanContinueButton, loadButton.GetIndex() + 1);
             }
 
-            bool hasSave = SaveManager.Instance.HasMultiplayerRunSave;
             lanContinueButton.Visible = hasSave;
             lanContinueButton.SetEnabled(hasSave);
         }
@@ -224,6 +267,8 @@ internal static class MultiplayerSubmenuPatches
         const string runningMetaKey = "sts2_easytier_remote_active";
         bool active = EasyTierSession.IsRunning;
         bool continuing = SaveManager.Instance.HasMultiplayerRunSave;
+        bool steamReady = SteamInitializer.Initialized;
+        bool hostSlotReady = ResolveLanCreateEnabled(steamReady, continuing, hostButton.IsEnabled);
         int state = active ? 2 : continuing ? 1 : 0;
         if (!remote.HasMeta(runningMetaKey) || remote.GetMeta(runningMetaKey).AsInt32() != state)
         {
@@ -231,11 +276,11 @@ internal static class MultiplayerSubmenuPatches
             remote.GetNode<MegaLabel>("%Title").SetTextAutoSize(active ? "断开远程联机" : continuing ? "继续远程联机" : "创建远程房间");
             remote.GetNode<MegaRichTextLabel>("%Description").Text = active
                 ? "关闭本 MOD 启动的 EasyTier 网络。若仍在远程房间内，也会退出房间。"
-                : continuing ? "通过 EasyTier 继续已有的多人存档，仅原队友可加入。"
-                    : "用 EasyTier 创建标准或恐惧房间，通过 Steam 好友列表或房间码加入。";
+                : continuing ? "通过 EasyTier 继续已有的多人存档，仅原队友可加入（支持跨端续局）。"
+                    : "用 EasyTier 创建标准或恐惧房间，支持房间码跨端异地联机或 Steam 好友加入。";
         }
-        remote.Visible = active || hostButton.Visible || continuing;
-        remote.SetEnabled(CanUseRemoteSlot(active, continuing, hostButton.IsEnabled));
+        remote.Visible = active || ResolveLanCreateVisible(steamReady, continuing, hostButton.Visible) || continuing;
+        remote.SetEnabled(CanUseRemoteSlot(active, continuing, hostSlotReady));
         ApplyRemoteArtwork(remote);
     }
 
@@ -348,7 +393,7 @@ internal static class MultiplayerSubmenuPatches
         MegaLabel title = button.GetNode<MegaLabel>("%Title");
         MegaRichTextLabel description = button.GetNode<MegaRichTextLabel>("%Description");
         title.SetTextAutoSize("局域网创建");
-        description.Text = "创建一个局域网房间，安装本 MOD 的玩家可通过内网 IP 直连。";
+        description.Text = "创建一个局域网房间，安装本 MOD 的电脑或移动端玩家可通过内网 IP 直连。";
     }
 
     private static void ConfigureLanContinueButton(NSubmenuButton button)

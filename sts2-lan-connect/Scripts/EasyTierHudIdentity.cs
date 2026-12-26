@@ -111,6 +111,21 @@ internal static class EasyTierHudRoster
         return null;
     }
 
+    internal static bool HasObservedNoSteam(EasyTierHudEndpoint? endpoint, ulong sender, long? at = null)
+    {
+        if (endpoint is null || sender == 0) return false;
+        ResetIfNeeded(endpoint);
+        long now = at ?? Environment.TickCount64;
+        if (!TokenBySender.TryGetValue(sender, out string? token) || !Members.TryGetValue(token, out var entry))
+            return false;
+        if (entry.Until <= now)
+        {
+            Remove(token, entry.Member.GameId);
+            return false;
+        }
+        return entry.Member.GameId == sender && entry.Member.SteamId == 0;
+    }
+
     private static void Remove(string token, ulong sender)
     {
         Members.Remove(token);
