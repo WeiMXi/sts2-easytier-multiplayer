@@ -75,7 +75,10 @@ internal sealed class Expansion
         if(!fromHost && rescue!=0)return false;
         lock(this)
         {
-            if(current is {} previous && (now-previous.At<500 || unchecked((int)(number-previous.Seq))<=0))return false;
+            // A restarted sender begins at one. Keep the sequence fence for
+            // the whole recovery window, including the offline fallback period.
+            if(current is {} previous && now-previous.At<RescueLifetime &&
+                (now-previous.At<500 || unchecked((int)(number-previous.Seq))<=0))return false;
             var rows=new Dictionary<ulong,Row>();
             bool hasSecond=false;
             for(int i=Header;i<data.Length;i+=RowSize)

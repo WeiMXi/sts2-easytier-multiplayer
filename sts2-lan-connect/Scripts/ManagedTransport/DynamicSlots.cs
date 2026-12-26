@@ -326,15 +326,16 @@ internal sealed partial class BondTransport
             }
             if(host && guests.IsEmpty)
             {
-                if(trial!=null || paths.Any(p=>p.Enabled && p.Index>=InitialLinks))
+                if(trial!=null || rescue!=0 || nextSwap!=0 || paths.Any(p=>p.Enabled!=(p.Index<InitialLinks)))
                 {
                     foreach(var p in paths)
                     {
                         if(p.Index<InitialLinks){p.Enabled=true;p.RetryAfter=0;}
-                        else if(p.Worker!=null)CloseSlot(p,now);
+                        else if(p.Enabled || p==trial || p==draining)CloseSlot(p,now);
                     }
                     trial=draining=null;
-                    settleUntil=0;rescue=second=0;nextPlan=0;
+                    settleUntil=nextSwap=nextScan=nextPlan=0;
+                    rescue=second=0;
                     Event("reset_empty_room");
                 }
                 return;
@@ -352,16 +353,22 @@ internal sealed partial class BondTransport
             bool Common(Path p)=>!p.Enabled && p.Worker==null && now>=p.RetryAfter &&
                 (host ? guests.Values.Any(g=>g.Dynamic.Read(now,RescueLifetime)?.Rows.ContainsKey(p.Key)==true)
                       : owner?.Rows.ContainsKey(p.Key)==true);
-            if(host && trial==null && (rescue==0 || !paths.Any(p=>p.Key==rescue && Common(p))))
+            bool StillAvailable(ulong key)=>key!=0 && paths.Any(p=>p.Key==key && Common(p));
+            if(host && trial==null && (!StillAvailable(rescue) ||
+                (second!=0 ? !StillAvailable(second) : paths.Any(p=>p.Key!=rescue && Common(p)))))
             {
-                var order=paths.Where(Common).OrderByDescending(x=>urgent && x.Key==second)
+                // Keep the advertised rendezvous stable, but refresh its alternate
+                // when membership changes or a probe enters/leaves cooldown.
+                var order=paths.Where(Common).OrderByDescending(x=>x.Key==rescue)
+                    .ThenByDescending(x=>urgent && x.Key==second)
                     .ThenByDescending(x=>guests.Values.Count(g=>
                         g.Dynamic.Read(now,RescueLifetime)?.Rows.ContainsKey(x.Key)==true))
                     .ThenBy(x=>x.Estimate).Select(x=>x.Key).Take(2).ToArray();
-                ulong next=order.FirstOrDefault();
-                if(next!=rescue)
+                ulong next=order.FirstOrDefault(),alternate=order.ElementAtOrDefault(1);
+                if(next!=rescue || alternate!=second)
                 {
-                    rescue=next;second=order.ElementAtOrDefault(1);rescueAt=now;nextPlan=0;
+                    if(next!=rescue)rescueAt=now;
+                    rescue=next;second=alternate;nextPlan=0;
                     Event($"recovery_plan first={paths.FirstOrDefault(x=>x.Key==rescue)?.Lane} second={paths.FirstOrDefault(x=>x.Key==second)?.Lane}");
                 }
             }

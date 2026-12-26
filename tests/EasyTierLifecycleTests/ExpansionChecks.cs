@@ -23,6 +23,10 @@ internal sealed partial class BondTransport
             b.Read(19000,RescueLifetime)?.Rescue==65 && b.Read(91000,RescueLifetime)==null,
             "dynamic reports throttle, reject replay and retain a bounded emergency plan");
         check(!b.Accept(a.Encode(false,0,65,rows),false,2000),"guest cannot assign rescue key");
+        var restarted=new Expansion().Encode(true,0,0,rows);
+        check(!b.Accept(restarted,true,90999) && b.Accept(restarted,true,91000) &&
+            b.Read(91000)?.Rescue==0 && !b.Accept(restarted,true,92000),
+            "sender restart accepts a fresh sequence only after recovery history expires");
         check(Interval(0,false)==5000 && Interval(2,false)==10000 && Interval(3,true)==20000 &&
             Interval(3,false)==60000 && Interval(4,false)==120000,"adaptive scanning intervals");
         Endpoint Ep(int i)=>new(new Uri($"tcp://127.0.0.1:{13000+i}"),false);
@@ -111,6 +115,11 @@ internal sealed partial class BondTransport
             room.guests.Clear();
             room.TickExpansion(clock+65000,default);
             check(room.paths.Take(6).All(p=>p.Enabled) && !t.Enabled,"empty room restores original join slots");
+            room.rescue=room.paths[7].Key;
+            room.nextSwap=clock+180000;
+            room.TickExpansion(clock+66000,default);
+            check(room.rescue==0 && room.nextSwap==0,
+                "empty room clears recovery and cooldown even with only original slots active");
         }
         finally {foreach(var p in room.paths)p.Peer.Dispose();}
         await EmergencyPair(check);
@@ -183,6 +192,12 @@ internal sealed partial class BondTransport
             check(h.paths[0].Queue.Reader.TryRead(out var answer) && h.rescue==106,"host prearranges shared rescue lane");
             await c.Receive(c.paths[0],HostIp,answer.From,answer.To,answer.Bytes,null,stop.Token);
             check(c.ownerPlan.Read(now) is { Rescue:106, Second:107 },"guest receives the same ordered recovery pair");
+            h.paths[7].RetryAfter=now+1200;
+            h.TickExpansion(now+500,stop.Token);
+            check(h.rescue==106 && h.second==0,"unavailable alternate is withdrawn without changing the first rescue");
+            h.TickExpansion(now+1500,stop.Token);
+            check(h.rescue==106 && h.second==107 && h.rescueAt==now,
+                "recovered alternate is republished without postponing emergency rendezvous");
             for(int i=0;i<6;i++){g.Confirm[i]=-100000;c.paths[i].LastConfirm=-100000;}
             h.TickExpansion(now+3000,stop.Token);
             c.TickExpansion(now+3000,stop.Token);
