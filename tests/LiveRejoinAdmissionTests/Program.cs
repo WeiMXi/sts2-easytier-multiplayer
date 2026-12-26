@@ -9,6 +9,26 @@ void Check(bool value, string name)
 }
 
 const ulong alice = 76561197960265755, bob = 76561197960265766, oldSeat = 492, otherSeat = 493;
+var recovery = new AutoRejoinPlan(oldSeat, "run", 100);
+Check(!recovery.Due(3099) && recovery.Due(3100), "initial menu transition delay");
+Check(!recovery.Start(3100, alice, oldSeat) && !recovery.BindHost(0), "no implicit host");
+Check(recovery.BindHost(alice) && recovery.BindHost(alice) && !recovery.BindHost(bob), "pin one host");
+Check(!recovery.Start(3100, bob, oldSeat) && !recovery.Start(3100, alice, otherSeat), "reject wrong host or seat");
+recovery.Retry(3100, mapPending: true);
+Check(!recovery.Due(5599) && recovery.Due(5600) && recovery.Attempts == 0, "map wait spends no join attempts");
+Check(recovery.Start(5600, alice, oldSeat) && !recovery.Start(5601, alice, oldSeat), "one join at a time");
+recovery.Retry(6000);
+Check(!recovery.Start(13999, alice, oldSeat) && recovery.Start(14000, alice, oldSeat), "back off after failure");
+recovery.Retry(15000);
+Check(recovery.Start(31000, alice, oldSeat) && !recovery.Expired(31001), "let final join finish");
+recovery.Retry(32000);
+Check(recovery.Expired(32000) && !recovery.Due(70000), "no fourth join");
+var timeout = new AutoRejoinPlan(oldSeat, "run", 500);
+timeout.BindHost(alice);
+timeout.Retry(150000, true);
+Check(timeout.Due(240499) && !timeout.Start(240500, alice, oldSeat), "waiting never extends recovery lifetime");
+var invalid = new AutoRejoinPlan(1, "run", 0);
+Check(invalid.BindHost(alice) && !invalid.Start(3000, alice, 1), "cannot take the host seat");
 var run = new LiveRejoinAdmission();
 var otherRun = new LiveRejoinAdmission();
 Check(!run.TryIssue(0, oldSeat, 0, out _), "missing authenticated account rejected");

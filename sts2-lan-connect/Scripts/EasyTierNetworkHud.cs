@@ -110,7 +110,11 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         _recovery.MouseFilter = Control.MouseFilterEnum.Ignore;
         _recovery.Visible = false;
         _dock.AddChild(_recovery);
-        _cancelRecovery = Action("取消重连并离开对局", () => EasyTierRunRecovery.CancelGuestRecovery(_source));
+        _cancelRecovery = Action("取消重连并离开对局", () =>
+        {
+            if (_source is null) EasyTierSteamInvites.CancelAuto();
+            else EasyTierRunRecovery.CancelGuestRecovery(_source);
+        });
         _cancelRecovery.FocusMode = Control.FocusModeEnum.None;
         _cancelRecovery.TooltipText = "结束这次等待，以原版退出流程离开当前对局。";
         _cancelRecovery.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
@@ -223,16 +227,26 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         {
             _untilState = 0.25;
             endpoint = EasyTierSession.GetHudEndpoint();
-            var notice = endpoint is null ? EasyTierRunRecovery.TerminalNotice : EasyTierRunRecovery.Notice;
+            var notice = endpoint is null ? EasyTierSteamInvites.AutoNotice ?? EasyTierRunRecovery.TerminalNotice
+                : EasyTierRunRecovery.Notice;
             if (_dockButtons.Visible != (endpoint is not null)) _dockButtons.Visible = endpoint is not null;
             bool invite = endpoint is not null && EasyTierSteamInvites.CanInvite;
             if (_invite.Visible != invite) _invite.Visible = invite;
             if (_recovery.Visible != (notice is not null)) _recovery.Visible = notice is not null;
             if (notice is not null && _recovery.Text != notice) _recovery.Text = notice;
             long? cancelIn = endpoint is not null ? EasyTierRunRecovery.SecondsUntilCancel : null;
-            if (_cancelRecovery.Visible != cancelIn.HasValue) _cancelRecovery.Visible = cancelIn.HasValue;
+            bool auto = endpoint is null && EasyTierSteamInvites.CanCancelAuto;
+            bool canCancel = cancelIn.HasValue || auto;
+            if (_cancelRecovery.Visible != canCancel) _cancelRecovery.Visible = canCancel;
+            if (auto)
+            {
+                _cancelRecovery.Text = "取消自动归队";
+                _cancelRecovery.Disabled = false;
+                _cancelRecovery.TooltipText = "停止查找原房间，留在菜单。";
+            }
             if (cancelIn is long seconds)
             {
+                _cancelRecovery.TooltipText = "结束这次等待，以原版退出流程离开当前对局。";
                 string title = seconds > 0 ? $"取消重连（{seconds} 秒后可用）" : "取消重连并离开对局";
                 if (_cancelRecovery.Text != title) _cancelRecovery.Text = title;
                 if (_cancelRecovery.Disabled != (seconds > 0)) _cancelRecovery.Disabled = seconds > 0;

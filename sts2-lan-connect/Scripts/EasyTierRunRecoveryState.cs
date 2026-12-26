@@ -6,9 +6,14 @@ internal sealed class EasyTierRunRecoveryState(long since)
     internal const int HeartbeatSilenceMs = 2500;
     internal const int RecoveredNoticeMs = 2500;
     internal const int GuestTimeoutLimit = 32;
-    internal const int GuestTimeoutMinMs = 15000;
+    // ENet backs reliable packets off exponentially. In a 32 s outage a retry
+    // just before the route recovers can delay the next attempt past 65 s.
+    internal const int GuestTimeoutMinMs = 80_000;
     internal const int NativeGuestTimeoutMinMs = 5000;
-    internal const int GuestTimeoutMaxMs = 30000;
+    internal const int GuestTimeoutMaxMs = 95_000;
+    internal const int NativeHostTimeoutLimit = 24;
+    internal const int NativeHostTimeoutMs = 20_000;
+    internal const int NativeGuestTimeoutMaxMs = 30_000;
 
     internal enum Change { None, Waiting, Recovered }
     private long _lastHeartbeat = since;
@@ -46,7 +51,7 @@ internal sealed class EasyTierRunRecoveryState(long since)
     internal long GamePacketAge(long now) => _lastGamePacket < 0 ? -1 : now - _lastGamePacket;
 }
 
-// This is a UI/check cadence only. It never creates another ENet peer or sends an extra probe.
+// This is a UI/check cadence only. The monitor handles the once-per-recovery ping.
 internal sealed class EasyTierGuestRecoveryWait
 {
     internal const long CheckIntervalMs = 1_000;

@@ -17,7 +17,7 @@ if [[ -n "${1:-}" ]]; then
     if [[ -n "${2:-}" ]]; then
         mod="$(realpath "$2")"
         dotnet run --project tests/EasyTierRecoveryNativeTests -c Release -- "$data" "$mod"
-        for project in LanExpandedLobbyTests LanQuickReloadTests LanCombatLogTests EasyTierPlayerNameBridgeTests CombatJoinReplayWireTests RunNetworkAwardsWireTests LanLoanWireTests LanProxyWireTests; do
+        for project in LanExpandedLobbyTests LanQuickReloadTests LanCombatLogTests TeamInspectTests EasyTierPlayerNameBridgeTests CombatJoinReplayWireTests RunNetworkAwardsWireTests LanLoanWireTests LanProxyWireTests; do
             dotnet build "tests/$project" -c Release "-p:Sts2DataDir=$data"
             assembly="$project"; if [[ -f "tests/$project/Test.csproj" ]]; then assembly=Test; fi
             dotnet "tests/$project/bin/Release/net9.0/$assembly.dll" "$data" "$mod"

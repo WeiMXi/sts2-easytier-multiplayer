@@ -11,6 +11,7 @@ public static class Entry
         EasyTierNativeDiagnostics.Install();
         RunNetworkAwardsPanel.Install();
         EasyTierRunRecovery.Install();
+        CombatSyncRecovery.Install();
         LanHostSendGuard.Install();
         LanQuickReloadRejoin.Install();
         InPlaceNativeReload.Install();

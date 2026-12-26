@@ -21,8 +21,10 @@ internal static partial class EasyTierSteamInvites
     // Exact grammar: response prefix, nonce, decimal seat, Base64 grant, room.
     private const int LiveMaxPacket = EasyTierInviteWire.MaxRoomCodeChars + 128;
     private static readonly FieldInfo? LiveStartTime = typeof(RunManager).GetField("_startTime", BindingFlags.Instance | BindingFlags.NonPublic);
-    private sealed class LiveAskState(ulong host, string marker, NJoinFriendScreen screen, long now, EasyTierRoom? expectedRoom = null)
+    private sealed class LiveAskState(ulong host, string marker, NJoinFriendScreen screen, long now,
+        EasyTierRoom? expectedRoom = null, Recovery? automatic = null)
     {
+        internal readonly Recovery? Automatic = automatic;
         internal readonly ulong Host = host;
         internal readonly string Marker = marker;
         internal readonly string Nonce = EasyTierInviteWire.CreateTicket();
@@ -54,9 +56,21 @@ internal static partial class EasyTierSteamInvites
     // Match one Steam friend by an exact one-way room index. A room code
     // identifies where to ask; only the Steam/seat check can issue a grant.
     internal static bool TryJoinLiveByKnownRoom(NJoinFriendScreen screen, EasyTierRoom room)
+        => TryJoinLiveByKnownRoom(screen, room, null);
+
+    private static bool TryJoinLiveByKnownRoom(NJoinFriendScreen screen, EasyTierRoom room, Recovery? automatic)
     {
         if (IsBusy || !SteamAvailable || EasyTierSession.IsRunning || !DiscoveryScreenCurrent(screen)) return false;
         string marker = LiveRoomMarker(room);
+        if (automatic is { VerifiedHost: > 0 } verified)
+        {
+            // A verified friend may have disabled game presence. The host still
+            // checks the exact room, run and seat, and its reply must match.
+            if (!IsDiscoveryRequester(verified.VerifiedHost) || !verified.Plan.BindHost(verified.VerifiedHost))
+                return false;
+            _liveAsk = new LiveAskState(verified.VerifiedHost, marker, screen, System.Environment.TickCount64, room, verified);
+            return true;
+        }
         ulong owner = 0;
         int count = SteamFriends.GetFriendCount(FriendFlag);
         for (int i = 0; i < count; i++)
@@ -66,8 +80,8 @@ internal static partial class EasyTierSteamInvites
             if (owner != 0) return false;
             owner = friend.m_SteamID;
         }
-        if (owner == 0) return false;
-        _liveAsk = new LiveAskState(owner, marker, screen, System.Environment.TickCount64, room);
+        if (owner == 0 || automatic is not null && !automatic.Plan.BindHost(owner)) return false;
+        _liveAsk = new LiveAskState(owner, marker, screen, System.Environment.TickCount64, room, automatic);
         return true;
     }
 
@@ -101,6 +115,7 @@ internal static partial class EasyTierSteamInvites
     {
         if (_liveMarker is not null && SteamAvailable) SteamFriends.SetRichPresence(LivePresenceKey, "");
         _liveMarker = _liveScope = null;
+        _mapRequestedHost = null;
         _liveHost = null;
         _liveRoom = null;
         _nextLivePresence = 0;
@@ -116,7 +131,7 @@ internal static partial class EasyTierSteamInvites
 
     private static void TickLiveSteam(long now)
     {
-        if (!SteamAvailable || _verifiedHost is { } previous &&
+        if (_verifiedHost is { } previous &&
             (!previous.IsConnected || !ReferenceEquals(EasyTierSession.GetRoomForService(previous, true), _verifiedRoom)))
             ClearVerifiedLiveSeats();
         // Capture successful round trips in the lobby before a player can
@@ -182,12 +197,15 @@ internal static partial class EasyTierSteamInvites
         if (now >= ask.Expires)
         {
             _liveAsk = null;
-            LanConnectPopupUtil.ShowInfo("未收到房主的对局重连确认。请刷新列表后重试。");
+            if (ask.Automatic is { } auto) RetryAuto(auto, now);
+            else LanConnectPopupUtil.ShowInfo("未收到房主的对局重连确认。请刷新列表后重试。");
         }
         else if (now >= ask.RetryAt)
         {
             ask.RetryAt = now + 1_250;
-            Send(ask.Host, LiveAsk + ask.Marker + " " + ask.Nonce);
+            Send(ask.Host, ask.Automatic is { } auto
+                ? AutoAsk + ask.Marker + " " + ask.Nonce + " " + auto.Plan.Run
+                : LiveAsk + ask.Marker + " " + ask.Nonce);
         }
     }
 
@@ -195,7 +213,7 @@ internal static partial class EasyTierSteamInvites
         _liveAsk is { } ask && sender == ask.Host && now < ask.Expires && DiscoveryScreenCurrent(ask.Screen) ||
         _liveHost is { } host && ReferenceEquals(host, LiveRejoinSession.ActiveHost) && IsDiscoveryRequester(sender);
 
-    private static void ReplyLiveAsk(ulong sender, string marker, string nonce, long now)
+    private static void ReplyLiveAsk(ulong sender, string marker, string nonce, long now, string? runKey = null)
     {
         if (!EasyTierInviteWire.ValidTicket(marker) || !EasyTierInviteWire.ValidTicket(nonce) ||
             _liveMarker != marker || _liveHost is not { } host || _liveRoom is not { } room ||
@@ -222,6 +240,26 @@ internal static partial class EasyTierSteamInvites
             Send(sender, LiveDeny + nonce + " store");
             return;
         }
+        if (runKey is not null)
+        {
+            if (RunManager.Instance.DebugOnlyGetState() is not { } actual || RunKey(actual) != runKey)
+            {
+                Send(sender, LiveDeny + nonce + " run");
+                return;
+            }
+            if (!LiveRejoinSession.ReadyForAuto(originalSeat, out bool mapPending))
+            {
+                if (mapPending)
+                {
+                    _mapRequestedHost = host;
+                    _mapRequestedUntil = now + 5_000;
+                }
+                Send(sender, LiveDeny + nonce + (mapPending ? " map" : " seat"));
+                return;
+            }
+            _mapRequestedHost = host;
+            _mapRequestedUntil = now + 25_000;
+        }
         if (!LiveRejoinSession.TryIssue(sender, originalSeat, now, out string grant))
         {
             Send(sender, LiveDeny + nonce + " seat");
@@ -236,6 +274,13 @@ internal static partial class EasyTierSteamInvites
     // callback. No account or seat claimed by the guest is used to authorize.
     private static bool HandleLiveSteam(ulong sender, string message, long now)
     {
+        if (message.StartsWith(AutoAsk, StringComparison.Ordinal))
+        {
+            string[] p = message[AutoAsk.Length..].Split(' ', 3, StringSplitOptions.None);
+            if (p.Length == 3 && p[2].Length == 64 && p[2].All(Uri.IsHexDigit))
+                ReplyLiveAsk(sender, p[0], p[1], now, p[2]);
+            return true;
+        }
         if (message.StartsWith(LiveAsk, StringComparison.Ordinal))
         {
             string[] p = message[LiveAsk.Length..].Split(' ', 2, StringSplitOptions.None);
@@ -247,7 +292,9 @@ internal static partial class EasyTierSteamInvites
         if (!denied && !message.StartsWith(LiveReply, StringComparison.Ordinal)) return false;
         if (_liveAsk is not { } ask || sender != ask.Host || now >= ask.Expires || EasyTierSession.IsRunning ||
             !DiscoveryScreenCurrent(ask.Screen) ||
-            LiveFriendMarker(new CSteamID(sender)) != ask.Marker)
+            (ask.Automatic is { VerifiedHost: > 0 } pinned
+                ? pinned.VerifiedHost != sender || !IsDiscoveryRequester(sender)
+                : LiveFriendMarker(new CSteamID(sender)) != ask.Marker))
             return true;
 
         string prefix = (denied ? LiveDeny : LiveReply) + ask.Nonce + " ";
@@ -256,12 +303,19 @@ internal static partial class EasyTierSteamInvites
         if (denied)
         {
             _liveAsk = null;
-            LanConnectPopupUtil.ShowInfo(remainder switch
+            string help = remainder switch
             {
+                "run" => "房主对局已变化，已停止自动归队。",
                 "binding" => "房主没有记录这个 Steam 账号对应的原角色。请在下次续局大厅请房主核对并绑定席位。",
                 "store" => "房主无法读取已绑定的续局席位。本次重连没有影响当前对局。",
                 _ => "原席位仍在线或当前无法重连。若刚掉线，请等旧连接释放后重试。"
-            });
+            };
+            if (ask.Automatic is { } retry)
+            {
+                if (remainder is "seat" or "map") RetryAuto(retry, now, remainder == "map");
+                else FinishRecovery(help);
+            }
+            else LanConnectPopupUtil.ShowInfo(help);
             return true;
         }
         var parts = remainder.Split(' ', 3, StringSplitOptions.None);
@@ -275,6 +329,15 @@ internal static partial class EasyTierSteamInvites
             ask.ExpectedRoom is { } expected && !StringComparer.Ordinal.Equals(expected.Encode(), decoded.Encode()))
             return true;
         _liveAsk = null;
+        if (ask.Automatic is { } auto)
+        {
+            if (ReferenceEquals(auto, _recovery))
+            {
+                if (seat != auto.Plan.Seat) FinishRecovery("席位与掉线前不一致，已停止自动归队。");
+                else TaskHelper.RunSafely(ConnectAuto(auto, ask, decoded, seat, parts[1]));
+            }
+            return true;
+        }
         TaskHelper.RunSafely(LiveRejoinSession.BeginAuthorizedJoin(ask.Screen, decoded, seat, parts[1]));
         return true;
     }
