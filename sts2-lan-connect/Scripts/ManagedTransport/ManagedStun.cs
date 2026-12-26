@@ -239,7 +239,8 @@ internal static class ManagedStun
                     third=await Discover(udp,thirdFixture,budget.Token);
                 if(FixtureV6 is {} v6Fixture && udp.Client.AddressFamily==AddressFamily.InterNetworkV6)
                     v6=await Discover(udp,v6Fixture,budget.Token);
-                return Merge(first,second,third,v6,lan,null);
+                // Both fixture peers share a host. A real LAN candidate would bypass simulated outages.
+                return Merge(first,second,third,v6,null,null);
             }
 #endif
             if (tryUpnp && udp.Client.LocalEndPoint is IPEndPoint localEp && localEp.Port is >= 1024 and <= 65535)

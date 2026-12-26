@@ -22,9 +22,10 @@ run_fixture() {
     LD_PRELOAD=libgcc_s.so.1 python3 run_fixture.py "$godot" "$core" "$data" "$data/../SlayTheSpire2.pck" "$release/sts2_lan_connect.pck" >"$1.log" 2>&1 ||
         { echo "Fixture failed, see $lab/$1.log"; return 1; }
     grep -E '^(EXIT|host PASS |guest PASS |STUN_ROLE_COUNT|FAULT|host ERROR|guest ERROR)' "$1.log"
-    grep -qx 'EXIT 0 0' "$1.log"
+    grep -Exq 'EXIT( 0){2,}' "$1.log"
 }
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_HEALTH=1 FIX_DUP=1 FIX_BOND=both run_fixture ui
+FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_BOND=auto run_fixture auto
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_MONITOR_EXIT=1 run_fixture monitor-exit
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_CHARACTER_ASSIGNMENT=1 run_fixture assignment
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_ADDRESS=1 run_fixture address
