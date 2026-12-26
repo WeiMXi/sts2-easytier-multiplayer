@@ -33,7 +33,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
     // or append any endpoint authority here.
     internal static string RelayDisplayTitle(RelayDiscovery.Endpoint endpoint, int lane)
     {
-        string actual = RelayTitle(endpoint.Uri, lane);
+        string actual = RelayTitle(endpoint.Uri, lane>=32768?0:lane);
         if (endpoint.Source is null || CatalogTitles.ContainsKey(EasyTierPeerCatalog.Key(endpoint.Uri.AbsoluteUri)))
             return actual;
         var source = endpoint.Source;
@@ -48,15 +48,16 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
 
     private string[] BuildRelayDisplayLabels()
     {
-        string[] names = links.Select(link => RelayDisplayTitle(link.Endpoint,link.Lane)).ToArray();
+        string[] names = links.Select((link,i) => (link.Lane>=32768?"动态 · ":"")+RelayDisplayTitle(link.Endpoint,link.Lane>=32768?i:link.Lane)).ToArray();
         var duplicateTitles = names.GroupBy(name => name,StringComparer.Ordinal)
                                    .Where(group => group.Count() > 1).Select(group => group.Key)
                                    .ToHashSet(StringComparer.Ordinal);
         for (int i = 0; i < names.Length; ++i)
-            if (duplicateTitles.Contains(names[i])) names[i] += $" · 线路 {links[i].Lane+1}";
+            if (duplicateTitles.Contains(names[i])) names[i] += $" · 线路 {(links[i].Lane>=32768?i:links[i].Lane)+1}";
         return names;
     }
 
+    internal int InitialLinks {get;init;}
     internal Uri Relay => links[0].Endpoint.Uri;
     internal string Token { get; } = EasyTierHudIdentity.NewToken();
     private readonly object _lifeGate = new();
@@ -102,6 +103,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
             if(bond)
             {
                 Bond=new BondTransport(host,port,room.Name,room.Secret,Token,links,()=>Volatile.Read(ref _allowed),linkEvent,mode,guestAvailability);
+                Bond.InitialLinks=InitialLinks;
                 Bond.SetRelayLabels(RelayDisplayLabels);
                 var work=Bond.Run(redundant,_lifetime.Token,packets);
                 if(await Task.WhenAny(Bond.Ready,work)==work) {await work;return;}

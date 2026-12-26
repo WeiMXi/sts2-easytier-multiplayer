@@ -474,6 +474,13 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         }
     }
 
+    internal async Task Park()
+    {
+        await CloseLink(CancellationToken.None);
+        routes.Clear();
+        records.Clear();
+    }
+
     private async Task CloseLink(CancellationToken ct)
     {
         Volatile.Write(ref linkReady,0);

@@ -64,7 +64,10 @@ internal static class EasyTierSession
             {
                 _lastNetworkChange = now;
                 if (transport.Bond is { } active)
+                {
+                    active.RecheckCandidates();
                     foreach (var link in active.Links) link.Peer.NetworkChanged(changed);
+                }
                 else transport.Peer?.NetworkChanged(changed);
                 foreach (var retry in Retries.Values) retry.NetworkChanged(now);
             }
@@ -330,6 +333,7 @@ internal static class EasyTierSession
             _quickHold = null;
             if (!Lifecycle.Adopt(previous, fresh)) throw new InvalidOperationException("快速重载会话已失效。");
             // A fresh lease fences any asynchronous Stop(oldLease) from killing the surviving core.
+            _process?.Bond?.ResumeExpansion();
             EasyTierDiagnostics.Note(fresh.Diagnostic, "easy.quick_reload.reused");
             if (!host) LanQuickReloadProgress.NoteGuestRoute(room, localReady: true, enteringHandshake: true);
             return fresh;
@@ -532,6 +536,17 @@ internal static class EasyTierSession
             bool bond = keys.Length > 1 || useNewSingle;
             var links = candidates.Select(r => (Lane: Array.IndexOf(keys, RelayKey(r.Uri)),
                 Key: RelayKey(r.Uri), Endpoint: r)).ToArray();
+            int initialCount=links.Length;
+            if(selection.AutoManage && bond)
+            {
+                // Direct entries skipped during fast join remain available locally.
+                // Never fetch discovery URLs supplied by another member.
+                var local=resolved.Concat(selection.Enabled.Select(s=>new Uri(s))
+                    .Where(u=>ManagedProof.RelayDiscovery.Direct(u,true))
+                    .Select(u=>new ManagedProof.RelayDiscovery.Endpoint(u,false)));
+                links=ManagedProof.Expansion.Extend(links,room.Name,keys,local,RelayKey);
+                PoolLog($"relay.pool.dynamic base={initialCount} standby={links.Length-initialCount}");
+            }
             var managed = new TransportSession(room,host,host?ManagedProof.LoopbackTransport.HostIp:0,port,
                 links,bond,selection.RedundantGamePackets,selection.EffectiveMode,message =>
             {
@@ -550,7 +565,8 @@ internal static class EasyTierSession
                 ManagedProof.PacketPolicy.DualPath => ManagedProof.PacketPolicy.Dual120,
                 _ => selection.EffectivePackets,
             },
-                !host && selection.EffectivePackets == ManagedProof.PacketPolicy.Smart ? GuestAvailability(room) : null);
+                !host && selection.EffectivePackets == ManagedProof.PacketPolicy.Smart ? GuestAvailability(room) : null)
+                { InitialLinks = selection.AutoManage && bond ? initialCount : 0 };
             Task starting;
             bool assigned = false;
             try

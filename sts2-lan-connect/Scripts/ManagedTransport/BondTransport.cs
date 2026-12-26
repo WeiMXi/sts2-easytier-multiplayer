@@ -109,7 +109,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
     internal (Uri Uri,Peer Peer)[] Links=>paths.Select(p=>(p.Endpoint.Uri,p.Peer)).ToArray();
     internal long RedundantPackets=>Interlocked.Read(ref redundant);
     internal long DuplicatesBeforeEnet=>Interlocked.Read(ref duplicates);
-    internal int ReadyPaths=>paths.Count(p=>p.Peer.LinkReady && (host ?
+    internal int ReadyPaths=>paths.Count(p=>p.Enabled && p.Peer.LinkReady && (host ?
         guests.Values.Any(g=>g.Valid(p.Index)) : p.Valid));
     internal sealed record SteamBinding(uint Target, object Endpoint, SteamBackupPipe Pipe);
     private readonly ConcurrentDictionary<uint, SteamBinding> steamBackup = new();
@@ -365,7 +365,10 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 paths.FirstOrDefault(p => p.Peer.LinkReady)?.Peer ?? paths.FirstOrDefault()?.Peer;
         }
     }
-    private bool Viable(Path p,uint target,Guest? g) => p.Peer.LinkReady &&
+    private bool Viable(Path p,uint target,Guest? g) =>
+        (p.Enabled || p==draining && !paths.Any(other=>other.Enabled && Reachable(other,target,g))) &&
+        Reachable(p,target,g);
+    private static bool Reachable(Path p,uint target,Guest? g) => p.Peer.LinkReady &&
         (g?.Valid(p.Index)??p.Valid) && p.Peer.Route(target,out var owner) && (g is null || owner == g.Owner);
 
     private static PathQuality Quality(Path path, Guest? guest, long now) =>
@@ -442,7 +445,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         int selected = plan.Primary;
         int backup = plan.Backup;
         long now = Environment.TickCount64;
-        var lanes = paths.Select(p => new Observation(p.Peer.RelayId, p.Lane, Viable(p, target, guest),
+        var lanes = paths.Where(p=>p.Enabled || p==draining).Select(p => new Observation(p.Peer.RelayId, p.Lane, Viable(p, target, guest),
             p.Index == selected, Quality(p, guest, now), p.Index == backup)).ToArray();
         // Expiry can precede the next send/watch tick. Preview the same fallback without
         // changing the hold timer just because the user opened the HUD.
@@ -464,14 +467,20 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
     private sealed class Path(int index,int lane,RelayDiscovery.Endpoint ep,Peer peer)
     {
         internal readonly int Index=index, Lane=lane;
-        internal readonly ProbeSchedule Schedule=new();
+        internal volatile bool Enabled=true;
+        internal ulong Key;
+        internal CancellationTokenSource? RunStop;
+        internal Task? Worker;
+        internal long RetryAfter;
+        internal int Estimate=ushort.MaxValue;
+        internal ProbeSchedule Schedule=new();
         internal readonly RelayDiscovery.Endpoint Endpoint=ep;
         internal readonly Peer Peer=peer;
         internal readonly Channel<(uint Destination,ushort From,ushort To,byte[] Bytes,uint Owner,long? Expiry,PacketPacing? Feedback)> Queue=
             Channel.CreateBounded<(uint,ushort,ushort,byte[],uint,long?,PacketPacing?)>(new BoundedChannelOptions(64)
                { SingleReader=true, FullMode=BoundedChannelFullMode.Wait });
         internal long Echo, Drops;
-        internal readonly ProbeWindow<long> Probes = new(FreshMs, static (a, b) => a == b);
+        internal ProbeWindow<long> Probes = new(FreshMs, static (a, b) => a == b);
         internal long LastConfirm=-100000;
         internal bool Valid=>Environment.TickCount64-Interlocked.Read(ref LastConfirm)<=FreshMs;
     }
@@ -500,6 +509,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         internal long TxSequence;
         internal readonly PathSelection Choice=new();
         internal readonly RoomRouting Routing=new();
+        internal readonly Expansion Dynamic=new();
         internal bool Valid(int index)=>Environment.TickCount64-Interlocked.Read(ref Confirm[index])<=FreshMs;
         public void Dispose()=>Socket.Dispose();
     }
@@ -591,7 +601,13 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         foreach(var path in paths)
         {
             path.Peer.Datagram+=(from,sp,dp,bytes)=>Receive(path,from,sp,dp,bytes,udp,stop);
-            Start(path.Peer.RunBondLink(path.Endpoint.Uri, path.Endpoint.Discovered, stop,
+            if(InitialLinks>0)
+            {
+                path.Key=Expansion.Id(name,endpoints[path.Index].Key);
+                path.Enabled=path.Index<InitialLinks;
+                if(path.Enabled)OpenSlot(path,stop);
+            }
+            else Start(path.Peer.RunBondLink(path.Endpoint.Uri, path.Endpoint.Discovered, stop,
                 () => OtherRelayAvailable(path)));
             Start(Writer(path,stop));
         }
@@ -623,6 +639,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             if(lane is not null) await lane.DisposeAsync();
 #endif
             try{await Task.WhenAll(loops);}catch when(stop.IsCancellationRequested){}
+            await StopSlots();
             foreach(var g in guests.Values) g.Dispose();
             try { await Task.WhenAll(guests.Values.Select(g => g.Pump)); } catch when (stop.IsCancellationRequested) { }
             foreach(var p in paths)p.Peer.Dispose();
@@ -633,7 +650,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
     {
         if (!host) return paths.Any(p => p != failed && Viable(p,HostIp,null));
         if (guests.IsEmpty)
-            return paths.Any(p => p != failed && p.Peer.LinkReady && p.Peer.Advertised.Task.IsCompletedSuccessfully);
+            return paths.Any(p => p != failed && p.Enabled && p.Peer.LinkReady && p.Peer.Advertised.Task.IsCompletedSuccessfully);
         // An advertised relay alone cannot prove that a particular guest can use it.
         foreach (var pair in guests)
             if (!paths.Any(p => p != failed && Viable(p,pair.Key,pair.Value))) return false;
@@ -667,6 +684,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             bool protectedPair=!host && Protected(primary) && Protected(backup);
             foreach (var p in paths)
             {
+                if (!p.Enabled && p!=trial && p!=draining) continue;
                 p.Peer.ObserveRelay(stamp);
                 if (!p.Peer.LinkReady) continue;
                 if(host)
@@ -676,7 +694,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 else if (p.Peer.VirtualIp != 0 && p.Peer.Route(HostIp, out _))
                 {
                     if(startupEnd==0)startupEnd=stamp+4000;
-                    bool hot=p.Index==primary || p.Index==backup || p.Lane==Shared(stamp) ||
+                    bool hot=p==trial || p==draining || p.Index==primary || p.Index==backup || p.Lane==Shared(stamp) ||
                         hostHints.HostHot(p.Lane,stamp);
                     bool warm=!hostHints.HasPlan(stamp) || p.Index==reserve || p.Probes.Quality(stamp) is { Rtt:>150 } or { Jitter:>40 };
                     if(!p.Schedule.Due(stamp,tick,p.Index,p.Valid,protectedPair,hot,warm,Busy(p.Index,HostIp)))continue;
@@ -703,7 +721,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(1),challenge);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(9),Interlocked.Read(ref p.Echo));
                     p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe,0,null,null));
-                    if(p.Valid) ready.TrySetResult();
+                    if(p.Enabled && p.Valid) ready.TrySetResult();
                 }
             }
             if (host)
@@ -749,6 +767,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 }
                 RefreshChoice(HostIp,null);
             }
+            if(InitialLinks>0 && !ct.IsCancellationRequested) TickExpansion(Environment.TickCount64,ct);
             await Task.Delay(stamp<startupEnd?250:500,ct);
         }
     }
@@ -1023,6 +1042,12 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         if(!host)
         {
             if(source!=HostIp || dp!=GuestPort)return;
+            if(sp==ProbePort && data is [Expansion.Tag,..])
+            {
+                if(InitialLinks>0 && Reachable(path,HostIp,null))
+                    ownerPlan.Accept(data,true,Environment.TickCount64);
+                return;
+            }
             if(sp==ProbePort && data is [RoomRouting.BackupTag,..] && path.Valid)
             {
                 hostHints.AcceptBackup(data,Environment.TickCount64);
@@ -1052,6 +1077,12 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             return;
         }
         if(sp!=GuestPort || source<0x0a000040 || source>0x0a0000f7) return;
+        if(dp==ProbePort && data is [Expansion.Tag,..])
+        {
+            if(InitialLinks>0 && guests.TryGetValue(source,out var member) && Reachable(path,source,member))
+                member.Dynamic.Accept(data,false,Environment.TickCount64);
+            return;
+        }
         if(dp==ProbePort && data is [RoomRouting.Tag,..])
         {
             if(guests.TryGetValue(source,out var senderGuest) && senderGuest.Valid(path.Index) &&

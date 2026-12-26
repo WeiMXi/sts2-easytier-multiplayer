@@ -84,7 +84,7 @@ internal static partial class EasyTierNodeSettings
         {
             Text = (forRemotePlay ? "远程联机尚未启用节点。请选择并保存后，再重试创建或加入。\n" : "")
                 + $"EasyTier 节点设置\n自动管理初始包含 {EasyTierPeerCatalog.Defaults.Length} 个社区来源。节点运营方可能看到连接 IP，直连失败时也可能中继游戏流量。\n"
-                + $"自动管理从勾选项中测速，选出最多 {EasyTierPeerCatalog.AutoLimit} 条中继。手动管理尝试所有已勾选来源解析出的中继。\n"
+                + $"自动管理最多使用 {EasyTierPeerCatalog.AutoLimit} 条中继，局内可临时增加 1 条验证勾选范围内的新线路。手动管理尝试所有已勾选来源解析出的中继。\n"
                 + "可手动勾选或添加信任的节点。自建时请确保全队至少启用一个共同可达的节点。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         });
