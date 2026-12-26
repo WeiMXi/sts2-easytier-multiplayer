@@ -222,6 +222,7 @@ internal static class EasyTierSession
                 {
                     if (!ReferenceEquals(lease, _lease) || !ReferenceEquals(service, _hudService)) return;
                     string reasonName = reason.GetReason().ToString();
+                    if (EasyTierSteamInvites.Unexpected(reason)) ArmUnexpectedLoss(service);
                     EasyTierRunRecovery.ReportServiceDisconnected(service, reason);
                     EasyTierDiagnostics.Disconnected(lease.Diagnostic, reasonName, reason.SelfInitiated);
                     if (!lease.Host)
@@ -381,6 +382,13 @@ internal static class EasyTierSession
         }
     }
 
+    private static void ArmUnexpectedLoss(INetGameService service)
+    {
+        if (_lease is { Host: false } joined && !Lifecycle.Stopping && Lifecycle.Phase == SessionPhase.Active &&
+            _quickHold is null && _hudEndpoint?.RecoveryGrace == true)
+            EasyTierSteamInvites.ArmRecovery(service, joined.Room);
+    }
+
     internal static void TickLifecycle()
     {
         INetGameService? serviceToDisconnect = null;
@@ -395,6 +403,7 @@ internal static class EasyTierSession
             if ((_hudEndpoint is not null && _process.HasExited) || _lease?.EnetPath is { IsRunning: false })
             {
                 serviceToDisconnect = _hudService;
+                if (serviceToDisconnect is { IsConnected: true }) ArmUnexpectedLoss(serviceToDisconnect);
                 StopCore();
             }
             else if (Lifecycle.Stopping || (Lifecycle.Phase == SessionPhase.Draining &&

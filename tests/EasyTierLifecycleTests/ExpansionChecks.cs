@@ -59,8 +59,9 @@ internal sealed partial class BondTransport
             var routes=(ConcurrentDictionary<uint,(uint,long)>)typeof(Peer).GetField("routes",f)!.GetValue(p.Peer)!;
             routes[address]=(owner,at);
             guest.Confirm[p.Index]=Environment.TickCount64;
-            var q=guest.Probes[p.Index]=new ProbeWindow<long>(FreshMs,static(x,y)=>x==y);
-            for(int i=0;i<7;i++){q.Issue(i,at-latency);q.Consume(i,at,out _);}
+            var q=guest.Probes[p.Index]=new ProbeWindow<Peer.RelayProbe>(FreshMs,static(x,y)=>x==y);
+            var link=p.Peer.Activity;
+            for(int i=0;i<7;i++){q.Issue(new(i,link),at-latency);link.Confirm(q,i,at);}
         }
         void Sample(long at)
         {

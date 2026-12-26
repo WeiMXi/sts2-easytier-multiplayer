@@ -480,7 +480,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             Channel.CreateBounded<(uint,ushort,ushort,byte[],uint,long?,PacketPacing?)>(new BoundedChannelOptions(64)
                { SingleReader=true, FullMode=BoundedChannelFullMode.Wait });
         internal long Echo, Drops;
-        internal ProbeWindow<long> Probes = new(FreshMs, static (a, b) => a == b);
+        internal ProbeWindow<Peer.RelayProbe> Probes = new(FreshMs, static (a, b) => a == b);
         internal long LastConfirm=-100000;
         internal bool Valid=>Environment.TickCount64-Interlocked.Read(ref LastConfirm)<=FreshMs;
     }
@@ -496,7 +496,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         internal StrategyReport? ReportedStrategy => Volatile.Read(ref reportedStrategy);
         internal void NoteStrategy(StrategyReport report) => Volatile.Write(ref reportedStrategy, report);
         // Each path has a single relay reader. Only allocate windows for common paths.
-        internal readonly ProbeWindow<long>?[] Probes = new ProbeWindow<long>?[pathCount];
+        internal readonly ProbeWindow<Peer.RelayProbe>?[] Probes = new ProbeWindow<Peer.RelayProbe>?[pathCount];
         internal readonly long[] Confirm=Unconfirmed(pathCount);
         private static long[] Unconfirmed(int count)
         {
@@ -717,7 +717,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                     long challenge=Wire.Random64Signed();
                     // Initial route discovery is not a loss sample. The host may still
                     // be waiting for the guest advertisement on this particular relay.
-                    p.Probes.Issue(challenge, Environment.TickCount64, Interlocked.Read(ref p.LastConfirm) >= 0);
+                    p.Probes.Issue(new(challenge, p.Peer.Activity), Environment.TickCount64, Interlocked.Read(ref p.LastConfirm) >= 0);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(1),challenge);
                     BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(9),Interlocked.Read(ref p.Echo));
                     p.Queue.Writer.TryWrite((HostIp,GuestPort,ProbePort,probe,0,null,null));
@@ -1064,7 +1064,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             {
                 long now = Environment.TickCount64;
                 long response = BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(1));
-                if (!path.Probes.Consume(response, now, out _)) return;
+                if (!path.Peer.Activity.Confirm(path.Probes, response, now)) return;
                 long echo=BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(9));
                 Interlocked.Exchange(ref path.Echo,echo);
                 Interlocked.Exchange(ref path.LastConfirm,now);
@@ -1115,7 +1115,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             long echo=BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(9));
             int ix=path.Index;
             long now = Environment.TickCount64;
-            if (acked.Probes[ix]?.Consume(echo, now, out _) == true)
+            if (acked.Probes[ix] is { } pending && path.Peer.Activity.Confirm(pending, echo, now))
             {
                 Interlocked.Exchange(ref acked.Confirm[ix], now);
             }
@@ -1141,10 +1141,11 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             int i=path.Index;
             long now = Environment.TickCount64;
             // A piggybacked echo proves reachability but includes the guest's wait until its next probe.
-            var probes = g.Probes[i] ??= new ProbeWindow<long>(FreshMs, static (a, b) => a == b);
-            if (probes.Consume(echo, now, out _, measure: false))
+            var probes = g.Probes[i] ??= new ProbeWindow<Peer.RelayProbe>(FreshMs, static (a, b) => a == b);
+            var link = path.Peer.Activity;
+            if (link.Confirm(probes, echo, now, measure: false))
                 Interlocked.Exchange(ref g.Confirm[i], now);
-            probes.Issue(challenge, now);
+            probes.Issue(new(challenge, link), now);
             var response=(byte[])data.Clone();response[0]=3;
             BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(9),challenge);
             path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner,null,null));

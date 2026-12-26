@@ -26,6 +26,7 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     private RichTextLabel? _transcript;
     private RichTextLabel? _combatLog;
+    private TeamInspectPage? _teamPage;
     private Control? _chatPage;
     private VBoxContainer? _loanPage;
     private Label? _loanStatusLabel;
@@ -44,6 +45,7 @@ internal sealed partial class LanChatPanel : PanelContainer
     private Label? _titleLabel;
     private Button? _chatTab;
     private Button? _combatLogTab;
+    private Button? _teamTab;
     private Button? _loanTab;
     private Button? _proxyTab;
     private int _lastCombatLogVersion = -1;
@@ -53,6 +55,7 @@ internal sealed partial class LanChatPanel : PanelContainer
     private bool _lastLoanInCombat;
     private bool _lastLoanFeatureEnabled;
     private bool _lastProxyFeatureEnabled;
+    private bool _lastTeamEnabled;
     private string _lastProxySignature = string.Empty;
     private readonly List<ulong> _loanTargetIds = new();
     private readonly List<LanLoanPeerInfo> _renderedLoanPeers = new();
@@ -93,6 +96,15 @@ internal sealed partial class LanChatPanel : PanelContainer
             _chatTab.Visible = showTabs;
         if (_combatLogTab != null)
             _combatLogTab.Visible = showTabs;
+        if (_teamTab != null)
+        {
+            _lastTeamEnabled = _combatLogEnabled && TeamInspect.Available;
+            _teamTab.Visible = showTabs && _lastTeamEnabled;
+            _teamTab.Text = TeamInspect.Chinese ? "队友" : "Team";
+            _teamTab.TooltipText = TeamInspect.Chinese ? "查看队友手牌和药水 (F8)" : "View teammates' hands and potions (F8)";
+            if (!_teamTab.Visible && _teamPage?.Visible == true)
+                SelectTab(0);
+        }
         if (_loanTab != null)
             _loanTab.Visible = showLoan;
         if (_proxyTab != null)
@@ -174,6 +186,25 @@ internal sealed partial class LanChatPanel : PanelContainer
             FinishDrag();
     }
 
+    public override void _UnhandledKeyInput(InputEvent @event)
+    {
+        if (@event is not InputEventKey { Pressed: true, Echo: false, Keycode: Key.F8,
+                AltPressed: false, CtrlPressed: false, MetaPressed: false, ShiftPressed: false }
+            || !_combatLogEnabled || !IsVisibleInTree() || _teamPage == null || !TeamInspect.Available
+            || GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit)
+            return;
+
+        if (!_collapsed && _teamPage.Visible)
+            ApplyCollapsedState(true);
+        else
+        {
+            // Select before expanding so F8 doesn't mark unseen chat as read.
+            SelectTab(4);
+            if (_collapsed) ApplyCollapsedState(false);
+        }
+        GetViewport().SetInputAsHandled();
+    }
+
     private void RefreshVisibleTranscript()
     {
         if (!IsVisibleInTree())
@@ -181,7 +212,8 @@ internal sealed partial class LanChatPanel : PanelContainer
 
         bool loanEnabled = LanLoanSync.IsFeatureEnabled;
         bool proxyEnabled = LanProxySync.IsHostFeatureEnabled;
-        if (loanEnabled != _lastLoanFeatureEnabled || proxyEnabled != _lastProxyFeatureEnabled)
+        if (loanEnabled != _lastLoanFeatureEnabled || proxyEnabled != _lastProxyFeatureEnabled ||
+            _lastTeamEnabled != (_combatLogEnabled && TeamInspect.Available))
         {
             _lastLoanFeatureEnabled = loanEnabled;
             _lastProxyFeatureEnabled = proxyEnabled;
@@ -194,7 +226,12 @@ internal sealed partial class LanChatPanel : PanelContainer
             return;
         }
 
-        if (_proxyPage?.IsVisibleInTree() == true)
+        if (_teamPage?.IsVisibleInTree() == true)
+        {
+            _teamPage.Refresh();
+            UpdateUnreadTitle();
+        }
+        else if (_proxyPage?.IsVisibleInTree() == true)
         {
             RefreshProxyPage();
             UpdateUnreadTitle();
@@ -310,6 +347,13 @@ internal sealed partial class LanChatPanel : PanelContainer
             FocusMode = FocusModeEnum.None,
             Visible = false
         };
+        _teamTab = new Button
+        {
+            ToggleMode = true,
+            ButtonGroup = tabs,
+            FocusMode = FocusModeEnum.None,
+            Visible = false
+        };
         _proxyTab = new Button
         {
             Text = "代操",
@@ -322,6 +366,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         _combatLogTab.Pressed += () => SelectTab(1);
         _loanTab.Pressed += () => SelectTab(2);
         _proxyTab.Pressed += () => SelectTab(3);
+        _teamTab.Pressed += () => SelectTab(4);
 
         _transcript = new RichTextLabel
         {
@@ -405,6 +450,7 @@ internal sealed partial class LanChatPanel : PanelContainer
         titleBar.AddChild(_titleLabel);
         titleBar.AddChild(_chatTab);
         titleBar.AddChild(_combatLogTab);
+        titleBar.AddChild(_teamTab);
         titleBar.AddChild(_loanTab);
         titleBar.AddChild(_proxyTab);
         titleBar.AddChild(_toggleButton);
@@ -414,10 +460,12 @@ internal sealed partial class LanChatPanel : PanelContainer
         _chatPage.AddChild(inputRow);
         _loanPage = BuildLoanPage();
         _proxyPage = BuildProxyPage();
+        _teamPage = new TeamInspectPage { Visible = false };
         _content.AddChild(_chatPage);
         _content.AddChild(_combatLog);
         _content.AddChild(_loanPage);
         _content.AddChild(_proxyPage);
+        _content.AddChild(_teamPage);
         root.AddChild(titleBar);
         root.AddChild(_content);
         EasyTierOverlayFont.Apply(root);
@@ -599,7 +647,8 @@ internal sealed partial class LanChatPanel : PanelContainer
             _toggleButton.Text = collapsed ? "展开" : "收起";
 
         UpdateTabVisibility();
-        CustomMinimumSize = collapsed ? CollapsedPanelSize : (_proxyPage?.Visible == true ? ProxyExpandedPanelSize : ExpandedPanelSize);
+        CustomMinimumSize = collapsed ? CollapsedPanelSize :
+            (_proxyPage?.Visible == true || _teamPage?.Visible == true ? ProxyExpandedPanelSize : ExpandedPanelSize);
         Size = CustomMinimumSize;
         ApplyLayout();
         UpdateTranscriptActivity();
@@ -692,7 +741,7 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     private void SelectTab(int tabIndex)
     {
-        if (_chatPage == null || _combatLog == null || _loanPage == null || _proxyPage == null)
+        if (_chatPage == null || _combatLog == null || _loanPage == null || _proxyPage == null || _teamPage == null)
             return;
 
         if (tabIndex != 0)
@@ -704,13 +753,15 @@ internal sealed partial class LanChatPanel : PanelContainer
         _combatLog.Visible = tabIndex == 1;
         _loanPage.Visible = tabIndex == 2;
         _proxyPage.Visible = tabIndex == 3;
+        _teamPage.Visible = tabIndex == 4;
         if (_chatTab != null && tabIndex == 0) _chatTab.ButtonPressed = true;
         if (_combatLogTab != null && tabIndex == 1) _combatLogTab.ButtonPressed = true;
         if (_loanTab != null && tabIndex == 2) _loanTab.ButtonPressed = true;
         if (_proxyTab != null && tabIndex == 3) _proxyTab.ButtonPressed = true;
+        if (_teamTab != null && tabIndex == 4) _teamTab.ButtonPressed = true;
         if (!_collapsed)
         {
-            CustomMinimumSize = tabIndex == 3 ? ProxyExpandedPanelSize : ExpandedPanelSize;
+            CustomMinimumSize = tabIndex is 3 or 4 ? ProxyExpandedPanelSize : ExpandedPanelSize;
             Size = CustomMinimumSize;
             ApplyLayout();
         }

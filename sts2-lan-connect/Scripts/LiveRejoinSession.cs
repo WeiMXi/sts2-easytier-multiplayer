@@ -155,6 +155,16 @@ internal static class LiveRejoinSession
             admission.TryIssue(authenticatedSteam,originalSeat,now,out grant);
     }
 
+    internal static bool ReadyForAuto(ulong seat, out bool mapPending)
+    {
+        mapPending = false;
+        if (!RefreshHost() || pending is not null || !IsOnlyMissingSeat(seat)) return false;
+        // Wait outside the native join until we can take a consistent snapshot.
+        // The host rechecks the map and cursor again at capture and commit.
+        mapPending = !SafeMap() || !LiveRejoinNativeGuest.TryReadCursor(RunManager.Instance, out _);
+        return !mapPending;
+    }
+
     private static bool IsOnlyMissingSeat(ulong seat)
     {
         if(host is not { } h || state is not { } run || lobby is not { } l ||
@@ -247,7 +257,10 @@ internal static class LiveRejoinSession
             // has loaded the authoritative map and the original run still matches.
             nativeRejoin!.Invoke(lobby,[work.Original,sender]);
             if(h.ConnectedPeers.Any(p=>p.peerId==sender && p.readyForBroadcasting))
+            {
+                EasyTierSteamInvites.ClearMapRequest(h);
                 Send(h,sender,LiveRejoinStep.Accepted,work.Attempt);
+            }
             else Reject(work);
         }
         catch(Exception ex) { Log.Warn("Live rejoin commit failed: "+ex.GetType().Name); Reject(work); }
@@ -397,9 +410,9 @@ internal static class LiveRejoinSession
     internal static Task BeginAuthorizedJoin(NJoinFriendScreen screen,EasyTierRoom room,ulong seat,string grant)=>
         Join(screen,room,seat,grant);
 
-    private static async Task Join(NJoinFriendScreen screen,EasyTierRoom room,ulong seat,string grant)
+    internal static async Task<bool> Join(NJoinFriendScreen screen,EasyTierRoom room,ulong seat,string grant,bool automatic=false)
     {
-        if(!installed || joining || EasyTierSession.IsRunning || !LiveRejoinAdmission.IsToken(grant))return;
+        if(!installed || joining || EasyTierSession.IsRunning || !LiveRejoinAdmission.IsToken(grant))return false;
         joining=true;
         EasyTierSession.Lease? lease=null;
         GuestWork? guest=null;
@@ -407,12 +420,13 @@ internal static class LiveRejoinSession
         bool success=false;
         try
         {
-            if(!GodotObject.IsInstanceValid(screen) || !screen.IsVisibleInTree())return;
+            if(!GodotObject.IsInstanceValid(screen) || !screen.IsVisibleInTree())return false;
             var tree=screen.GetTree();
             var curtain=new InPlaceReloadCurtain { Name="SpireLinkLiveRejoin" };
             ulong attempt;
             do { attempt=BinaryPrimitives.ReadUInt64LittleEndian(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)); } while(attempt==0);
             var client=new NetClientGameService(PeerVersionInfo.LocalDefault());
+            if(automatic) EasyTierSteamInvites.TrackAutomaticJoin(client);
             guest=new(client,attempt,Convert.FromBase64String(grant)) { Curtain=curtain };
             tree.Root.AddChild(curtain);
             curtain.Status("正在重新连接房主…");
@@ -425,6 +439,8 @@ internal static class LiveRejoinSession
             using(var deadline=new CancellationTokenSource(WindowMs+3_000))
             using(var cancel=deadline.Token.Register(()=>flow.CancelToken.Cancel()))
                 result=await flow.Begin(tree);
+            // Begin can complete inline while NetMessageBus is iterating its handlers.
+            await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
             if(result.sessionState!=RunSessionState.Running || result.rejoinResponse is not { } reply ||
                 client.NetId!=seat || !client.IsConnected || guest.Rejected)
                 throw new InvalidOperationException("Invalid live reply.");
@@ -482,7 +498,7 @@ internal static class LiveRejoinSession
             Log.Warn("SpireLink live rejoin failed: "+ex.GetType().Name);
             if(guest is { } w && ReferenceEquals(RunManager.Instance.NetService,w.Client) && NGame.Instance is { } game)
                 try { await game.ReturnToMainMenu(); } catch(Exception recovery) { Log.Warn("Live rejoin menu recovery: "+recovery.GetType().Name); }
-            LanConnectPopupUtil.ShowInfo("未能归队。请等房主完成当前房间，再尝试重进；房主进度未回档。");
+            if(!automatic) LanConnectPopupUtil.ShowInfo("未能归队。请等房主完成当前房间，再尝试重进；房主进度未回档。");
         }
         finally
         {
@@ -499,6 +515,7 @@ internal static class LiveRejoinSession
             if(!success && lease is not null)EasyTierSession.DisconnectAndStop(lease);
             joining=false;
         }
+        return success;
     }
 
     private static byte[] Pack(LiveRejoinNativeGuest.Cursor c)

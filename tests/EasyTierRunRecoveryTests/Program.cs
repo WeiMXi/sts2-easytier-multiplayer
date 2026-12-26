@@ -1,5 +1,6 @@
 using State = Sts2LanConnect.Scripts.EasyTierRunRecoveryState;
 using Change = Sts2LanConnect.Scripts.EasyTierRunRecoveryState.Change;
+using Sts2LanConnect.Scripts;
 
 var guest = new State(10_000);
 Check(guest.Sample(10_000, 500) == (Change.None, 0), "lobby heartbeat time doesn't carry silence into a new run");
@@ -17,8 +18,9 @@ Check(guest.Sample(16_390, 13_890).Change == Change.Waiting, "renewed outage war
 
 var guest2 = new State(13_000);
 Check(guest2.Sample(13_100, 13_075) == (Change.None, 25), "each peer has isolated monotonic state");
-Check(State.GuestTimeoutMinMs > State.NativeGuestTimeoutMinMs && State.GuestTimeoutMaxMs >= State.GuestTimeoutMinMs,
-    "grace raises the minimum without reducing or exceeding the upper timeout");
+Check(State.GuestTimeoutMinMs > State.NativeGuestTimeoutMaxMs &&
+    State.GuestTimeoutMinMs > State.NativeHostTimeoutMs && State.GuestTimeoutMaxMs >= State.GuestTimeoutMinMs,
+    "the extended timeout outlasts both native deadlines");
 
 var wait = new Sts2LanConnect.Scripts.EasyTierGuestRecoveryWait();
 Check(wait.ShouldCheck(10_000) && !wait.ShouldCheck(10_999) && wait.ShouldCheck(11_000),
@@ -42,6 +44,39 @@ Check(!wait.CanCancel(34_999, null) && wait.CanCancel(35_000, null), "another ou
 wait.Clear();
 Check(wait.ShouldCheck(35_000) && wait.ElapsedSeconds(35_000) is null,
     "re-binding or Quick SL discards the old polling and cancellation eligibility");
+
+var barrier = new TaskCompletionSource();
+var combat = new CombatSyncWait(barrier.Task, 100_000);
+ulong[] seats = [1, 2, 3, 4, 5, 6];
+var received = seats[..5].ToHashSet();
+combat.Observe(100_000, seats, received.Contains);
+Check(!combat.Visible(102_499) && combat.Visible(102_500) && combat.Missing.SequenceEqual([6UL]),
+    "six seats including self: delayed peer is visible independently of network activity");
+Check(!combat.Observe(129_999, seats.Reverse(), received.Contains) && combat.Target(129_999, 1, true) is null,
+    "roster ordering does not restart or shorten the grace period");
+Check(combat.Target(130_000, 1, true) == 6 && combat.Target(130_000, 2, false) == 2 &&
+    combat.Target(130_000, 6, false) is null && combat.Target(130_000, 99, false) is null,
+    "host can only select the absent peer, client only itself, no spectator target");
+Check(!combat.Confirm(130_000, 1, true, 6) && !combat.Confirm(136_000, 1, true, 6) &&
+    !combat.Confirm(136_001, 1, true, 5) && combat.Confirm(136_002, 1, true, 6),
+    "explicit confirmation expires and is bound to the selected seat");
+combat.Confirm(137_000, 1, true, 6);
+received.Add(6);
+combat.Observe(137_001, seats, received.Contains);
+Check(!combat.Confirm(137_002, 1, true, 6) && combat.Missing.Length == 0 &&
+    combat.Target(180_000, 1, true) is null && !barrier.Task.IsCompleted,
+    "late data invalidates a pending disconnect and cannot bypass host RNG");
+Check(combat.Target(167_000, 2, false) is null && combat.Target(167_001, 2, false) == 2,
+    "real progress restarts the client grace period");
+barrier.SetResult();
+Check(!combat.Visible(180_000) && combat.Target(180_000, 2, false) is null,
+    "completed combat cannot be cancelled by a stale button");
+var next = new CombatSyncWait(new TaskCompletionSource().Task, 200_000);
+next.Observe(200_000, seats, id => id < 5);
+Check(next.Target(260_000, 1, true) is null, "no ambiguous disconnect when multiple players are pending");
+next.Observe(260_000, seats[..5], id => id < 5);
+Check(next.Target(260_001, 1, true) is null && next.Target(290_000, 1, true) == 5,
+    "departure changes the live roster and grants the remaining peer a fresh grace period");
 
 static void Check(bool pass, string text)
 {

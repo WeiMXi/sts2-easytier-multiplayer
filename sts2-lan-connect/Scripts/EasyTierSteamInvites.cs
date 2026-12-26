@@ -603,6 +603,7 @@ internal static partial class EasyTierSteamInvites
 
     internal static void CancelFriendRoom(NJoinFriendScreen screen)
     {
+        if (CanCancelAuto && ReferenceEquals(_recovery?.Screen, screen)) CancelAuto();
         if (_liveAsk is { } live && ReferenceEquals(live.Screen, screen)) _liveAsk = null;
         if (ReferenceEquals(_guest?.DiscoveryScreen, screen)) _guest = null;
         if (_connectingFriendRoom is { } connecting && ReferenceEquals(connecting.DiscoveryScreen, screen))
@@ -635,6 +636,7 @@ internal static partial class EasyTierSteamInvites
 
     internal static void Reset()
     {
+        CancelAuto();
         _liveAsk = null;
         ClearOriginalLobby();
         ClearVerifiedLiveSeats();
@@ -825,6 +827,7 @@ internal static partial class EasyTierSteamInvites
             UpdateMemberResumePresence(now);
             UpdateMemberPresence(now);
             TickOriginalLobby(now);
+            TickAuto(now);
             TickLiveSteam(now);
             SetLobbyService((INetGameService?)HostLobby() ?? ClientLobby());
             if (_pendingInvite is { } pending && pending.ExpiresAt <= now)
