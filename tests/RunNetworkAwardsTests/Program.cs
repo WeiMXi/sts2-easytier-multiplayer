@@ -29,7 +29,9 @@ RunNetworkAwardRow[] rows = [
     new(1,2000,100,2,0,100,100), new(2,4000,200,3,1,300,200),
     new(3,3000,50,1,2,200,150), new(4,none,none,none,none,noBytes,none)];
 var award = RunNetworkAwardRanking.Rank(rows,id=>id.ToString());
-Check(award.Length == 11, "all requested categories awarded with distinct fixture");
+Check(award.Length == 12, "ranked awards and one personal disconnect record");
+Check(award.Single(x=>x.Award == RunNetworkAward.DisconnectRecord) is { PlayerId:2, Value:"1 次" },
+    "a returning guest below the maximum still sees their own total");
 Check(award.All(x=>x.PlayerId < 4), "missing participant not ranked");
 Check(award.Single(x=>x.Award == RunNetworkAward.MostDisconnects).PlayerId == 3, "most disconnects measured not absent");
 Check(award.Single(x=>x.Award == RunNetworkAward.Fastest).Value == "20 ms", "latency formatted");
@@ -56,6 +58,24 @@ Check(restarted.Result(1,true).Switches == 1, "known positive switch count survi
 var dropout = new RunNetworkAwardCounter(true);
 dropout.Path(a,1,0,2); dropout.Path(a,2,0,2); dropout.Left(true);
 Check(dropout.Result(1,true).Switches == none, "a disconnected member is not assumed steady after rejoin");
+dropout.Path(b,1,0,1);
+for (int n=0; n<3; n++) dropout.Sample(30,0);
+var solo = RunNetworkAwardRanking.Rank([dropout.Result(7,true)],id=>id.ToString());
+Check(solo.Single() is { Award:RunNetworkAward.MostDisconnects, PlayerId:7, Value:"1 次" },
+    "host plus one returning guest displays one disconnect and no attendance award");
+dropout.Left(true);
+dropout.Path(new object(),0,0,2);
+var twice = dropout.Result(7,true);
+Check(RunNetworkAwardRanking.Rank([twice],id=>id.ToString()).Single().Value=="2 次",
+    "second rejoin keeps the cumulative disconnect count");
+var sharedLead = RunNetworkAwardRanking.Rank([twice,twice with { Id=8 }],id=>id.ToString());
+Check(sharedLead.Length==2 && sharedLead.All(x=>x.Award==RunNetworkAward.MostDisconnects && x.Value=="2 次"),
+    "tied leaders receive one disconnect badge each");
+var voluntary = new RunNetworkAwardCounter(true);
+for (int n=0; n<3; n++) voluntary.Sample(30,0);
+voluntary.Left(false);
+Check(RunNetworkAwardRanking.Rank([voluntary.Result(7,true)],id=>id.ToString()).Length==0,
+    "voluntary departure and return grants neither a disconnect nor attendance");
 var interrupted = new RunNetworkAwardCounter(true);
 interrupted.Path(a,1,0,2); interrupted.Path(a,2,0,2); interrupted.Path(a,3,0,2,1);
 Check(interrupted.Result(1,true).Switches == none, "brief route outage between samples forfeits zero-switch certainty");
