@@ -73,6 +73,11 @@ static void Run(Assembly mod)
         Check(PassThrough(PlatformType.None, host), "disconnected room does not supply names to other game modes");
 
         var steamBackup = Find("SteamBackupSession");
+        var skipProbe = steamBackup.GetMethod("SkipSteamProbe", flags)!;
+        Check((bool)skipProbe.Invoke(null, [true, 0UL])! &&
+              !(bool)skipProbe.Invoke(null, [false, 0UL])! &&
+              !(bool)skipProbe.Invoke(null, [true, 76561197960265729UL])!,
+            "only confirmed non-Steam peers without a newer Steam hello skip probing");
         var fmtHud = steamBackup.GetMethod("FormatHudStatus", flags)!;
         var fmtPeer = steamBackup.GetMethod("FormatPeerStatus", flags)!;
         Check(fmtHud.Invoke(null, [false, true, true, 0, 0]) is null, "disconnected session hides Steam backup HUD status");

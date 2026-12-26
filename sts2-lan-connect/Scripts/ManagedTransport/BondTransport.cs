@@ -366,7 +366,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         }
     }
     private bool Viable(Path p,uint target,Guest? g) => p.Peer.LinkReady &&
-        (g?.Valid(p.Index)??p.Valid) && p.Peer.Route(target,out _);
+        (g?.Valid(p.Index)??p.Valid) && p.Peer.Route(target,out var owner) && (g is null || owner == g.Owner);
 
     private static PathQuality Quality(Path path, Guest? guest, long now) =>
         guest is null ? path.Probes.Quality(now) : guest.Probes[path.Index]?.Quality(now) ?? default;
@@ -740,16 +740,21 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         }
     }
 
+    // Probe messages also have deadlines. Only redundant game frames count as extra game traffic.
+    private static bool IsGameExtra(ushort from, ushort to, long? expiry) =>
+        expiry.HasValue && (from == Game || to == Game);
+
     private async Task Writer(Path p,CancellationToken ct)
     {
         await foreach(var datagram in p.Queue.Reader.ReadAllAsync(ct))
         {
             bool sent = false;
+            bool extra = IsGameExtra(datagram.From, datagram.To, datagram.Expiry);
             try
             {
                 if (datagram.Expiry is long until && Environment.TickCount64 > until)
                 {
-                    Interlocked.Increment(ref expired);
+                    if (extra) Interlocked.Increment(ref expired);
                     continue;
                 }
                 sent = await p.Peer.SendUdp(datagram.Destination,datagram.From,datagram.To,datagram.Bytes,ct,datagram.Owner);
@@ -758,7 +763,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             {
                 datagram.Feedback?.FinishFeedback(sent, Environment.TickCount64);
             }
-            if (datagram.Expiry.HasValue && sent)
+            if (extra && sent)
             {
                 Interlocked.Increment(ref relayExtras);
                 Interlocked.Add(ref relayCost,datagram.Bytes.Length+ExtraLimiter.Envelope);

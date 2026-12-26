@@ -14,14 +14,18 @@ internal sealed partial class BondTransport
             var remote=guest?.Routing ?? hostHints;
             var plan=(guest?.Choice ?? _guestChoice).Plan;
             bool changed=selected!=remote.Previous;
-            if(changed)remote.Previous=selected;
-            bool log=now>=remote.NextLog || (changed && now>=remote.NextLog-28000);
+            if(changed)
+            {
+                remote.Previous=selected;
+                remote.RouteChanged();
+            }
+            bool log=now>=remote.NextLog;
             bool send=paths.Length is >0 and <=RoomRouting.MaxRows && (!host || remote.Fresh(now))
-                && (now>=remote.NextSend || (changed && now>=remote.NextSend-8000));
+                && now>=remote.NextSend;
             if(!log && !send)return;
             if(log)
             {
-                remote.NextLog=now+30000;
+                remote.Logged(now);
                 report($"route.sample session={remote.GetHashCode():X8} host={host} primary={selected} backup={plan.Backup} reserve={plan.Reserve} direct_index={paths.Length} changed={changed} p2p_ready={IsDirectReady(target)} p2p_selected={DirectSelected(target)} p2p_backup={DirectBackup(target)} drops={Drops} duplicate={DuplicatesBeforeEnet} extra={RelayExtras} expired={Expired} limited={Limited} suppressed={Suppressed} recovered={Recovered} policy={guest?.Policy??localPolicy} mode={mode} synced={remote.Fresh(now)}");
             }
             Span<RoomRouting.Row> rows=stackalloc RoomRouting.Row[Math.Min(paths.Length,RoomRouting.MaxRows)];
@@ -55,7 +59,7 @@ internal sealed partial class BondTransport
             if(via<0)return;
             if(best>=0)rows[best]=rows[best] with {Preferred=true};
             if(Enqueue(via,target,host?ProbePort:GuestPort,host?GuestPort:ProbePort,
-                remote.Encode(rows,host),guest,now+500))remote.NextSend=now+10000;
+                remote.Encode(rows,host),guest,now+500))remote.Sent(now);
         }
         catch(Exception){ /* Optional diagnostics/control frames have no effect on game delivery. */ }
     }

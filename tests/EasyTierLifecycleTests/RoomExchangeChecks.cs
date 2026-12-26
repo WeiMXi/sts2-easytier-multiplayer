@@ -35,10 +35,27 @@ internal sealed partial class BondTransport
         await guestBond.Receive(clientLane,HostIp,reply.From,reply.To,reply.Bytes,null,default);
         check(guestBond.hostHints.Find(7,Environment.TickCount64) is {Seen:1} &&
               guestBond.RoomHint(7,Environment.TickCount64).Contains("/1"),"room aggregate reaches guest HUD");
+        check(!IsGameExtra(frame.From,frame.To,frame.Expiry) && !IsGameExtra(reply.From,reply.To,reply.Expiry)
+            && IsGameExtra(Game,GuestPort,123) && IsGameExtra(GuestPort,Game,123)
+            && !IsGameExtra(Game,GuestPort,null),"probe deadlines do not inflate game redundancy counters");
+        check(server.OtherRelayAvailable(clientLane),"confirmed route to actual seat owner qualifies as backup");
+        using (var second=new Guest(new UdpClient(new IPEndPoint(IPAddress.Loopback,0)),PacketPolicy.Single,1,clientPeer.Id+2))
+        {
+            server.guests[address+1]=second;
+            long now=Environment.TickCount64;
+            var votes=new RoomRouting().Encode([new(7,true,true,36,1,0,0,0,0)],false);
+            check(second.Routing.Receive(votes,false,now) && server.RoomHint(7,now).Contains("1/2")
+                && guest.Routing.Find(7,now)?.Preferred==false,"two guest preferences aggregate without changing the other pair");
+            check(server.RoomHint(7,now+RoomRouting.FreshMs)=="" && !server.OtherRelayAvailable(clientLane),
+                "stale votes expire and a guest without backup prevents long cooldown");
+            server.guests.TryRemove(address+1,out _);
+        }
         using var other=new Guest(new UdpClient(new IPEndPoint(IPAddress.Loopback,0)),PacketPolicy.Single,1,clientPeer.Id+1);
         server.guests[address]=other;
         other.Confirm[0]=Environment.TickCount64;
         await server.Receive(serverLane,address,frame.From,frame.To,frame.Bytes,null,default);
+        check(!server.OtherRelayAvailable(clientLane) && !server.Viable(serverLane,address,other),
+            "stale seat route cannot delay recovery of the last usable link");
         check(!other.Routing.Fresh(Environment.TickCount64),"re-leased guest rejects previous owner report");
 
         BondTransport Create(bool hostSide,Peer peer,uint target,uint owner)
