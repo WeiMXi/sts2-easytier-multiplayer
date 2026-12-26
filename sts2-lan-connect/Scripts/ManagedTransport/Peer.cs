@@ -118,7 +118,30 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     private ClientWebSocket? web;
     private UdpRelay? udp;
     private ulong lastSyncTransaction;
-    private long lastPong;
+    // A relay can forward bidirectional traffic even while its own pongs are
+    // missing. Only a response to a live challenge on this exact connection
+    // can substitute. Neither the nonce format nor the game payload changes.
+    internal readonly record struct RelayProbe(long Nonce, LinkActivity Link);
+    internal sealed class LinkActivity(long opened)
+    {
+        private long last = opened, lastPong = opened;
+        internal long LastConfirmed => Interlocked.Read(ref last);
+        internal long LastPong => Interlocked.Read(ref lastPong);
+        internal void Pong(long now)
+        {
+            Interlocked.Exchange(ref lastPong, now);
+            Interlocked.Exchange(ref last, now);
+        }
+
+        internal bool Confirm(ProbeWindow<RelayProbe> probes, long echo, long now, bool measure = true)
+        {
+            if (!probes.Consume(new(echo, this), now, out _, measure)) return false;
+            Interlocked.Exchange(ref last, now);
+            return true;
+        }
+    }
+    private LinkActivity activity = new(0);
+    internal LinkActivity Activity => Volatile.Read(ref activity);
     private int dataRx, dataTx, rejects;
     internal int Rx => Volatile.Read(ref dataRx);
     internal int Tx => Volatile.Read(ref dataTx);
@@ -156,7 +179,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         }
         catch (Exception e) when (Transient(e) && !stop.IsCancellationRequested)
         {
-            Trace($"relay.local_abort link={GetHashCode():X8} message_type={type} {Cause(e)} ping_age_ms={Environment.TickCount64-pingSentAt} pong_age_ms={Environment.TickCount64-lastPong}");
+            Trace($"relay.local_abort link={GetHashCode():X8} message_type={type} {Cause(e)} ping_age_ms={Environment.TickCount64-pingSentAt} pong_age_ms={Environment.TickCount64-Activity.LastPong}");
             // A timed out partial TCP write cannot safely be followed by another frame.
             Volatile.Write(ref linkReady,0);
             web?.Abort();
@@ -348,7 +371,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         handshakeWatch.Stop();
         Volatile.Write(ref handshakeRttMs, Math.Max(1, handshakeWatch.ElapsedMilliseconds));
         relay=parsedRelay;
-        lastPong=Environment.TickCount64;
+        Volatile.Write(ref activity, new LinkActivity(Environment.TickCount64));
         Volatile.Write(ref linkReady,1);
         report?.Invoke($"handshake relay={relay} shared={shared}");
     }
@@ -370,8 +393,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         Interlocked.Exchange(ref retryWakeAt, Environment.TickCount64);
     }
 
-    internal static bool KeepaliveExpired(long now, long pong, long changed) =>
-        now - pong > (changed > pong ? 3500 : 6500);
+    internal static bool KeepaliveExpired(long now, long confirmed, long changed) =>
+        now - confirmed > (changed > confirmed ? 3500 : 6500);
 
     internal static int RemainingRetry(long elapsed, int failures, bool backup, bool changed) =>
         changed ? 0 : Math.Max(0, RetryDelay(failures, backup) - (int)Math.Min(elapsed, 8000));
@@ -412,7 +435,9 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             {
                 long now=Environment.TickCount64;
                 Health.Failure(now);
-                Trace($"managed.relay.interrupted link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} {Cause(e)} up_ms={now-connectedAt} pong_age_ms={now-lastPong} rtt_ms={LastRttMs} rx={RelayRx} tx={RelayTx} pong_timeout={e.Message=="Relay stopped replying to keepalive"} close={(int?)web?.CloseStatus} ws_close={e.Message=="WebSocket closed"}");
+                var link = Activity;
+                string cause = e is KeepaliveTimeout ? "keepalive" : "transport";
+                Trace($"managed.relay.interrupted link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} {Cause(e)} up_ms={now-connectedAt} pong_age_ms={now-link.LastPong} rtt_ms={LastRttMs} rx={RelayRx} tx={RelayTx} pong_timeout={e is KeepaliveTimeout} close={(int?)web?.CloseStatus} ws_close={e.Message=="WebSocket closed"} cause={cause} unconfirmed_ms={now-link.LastConfirmed}");
                 await CloseLink(ct);
                 int failures = 0;
                 while (!ct.IsCancellationRequested)
@@ -424,7 +449,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                     {
                         await Connect(endpoint,attempt.Token,discovered);
                         Interlocked.Increment(ref reconnects);
-                        Trace($"managed.relay.reopened link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} attempts={failures}");
+                        Trace($"managed.relay.reopened link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} attempts={failures} outage_ms={Environment.TickCount64-now}");
                         break;
                     }
                     catch (Exception retry) when (!ct.IsCancellationRequested &&
@@ -497,6 +522,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         finally { sendGate.Release(); }
     }
 
+    private sealed class KeepaliveTimeout() : IOException("Relay stopped replying to keepalive");
+
     private async Task Maintain(CancellationToken ct)
     {
         uint count=1;
@@ -506,8 +533,8 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         byte[] seq = new byte[4];
         while (!ct.IsCancellationRequested)
         {
-            if (KeepaliveExpired(Environment.TickCount64, Interlocked.Read(ref lastPong), Interlocked.Read(ref networkChangedAt)))
-                throw new IOException("Relay stopped replying to keepalive");
+            if (KeepaliveExpired(Environment.TickCount64, Activity.LastConfirmed, Interlocked.Read(ref networkChangedAt)))
+                throw new KeepaliveTimeout();
             uint currentPing=count++;
             Volatile.Write(ref pingSequence,currentPing);
             Le(seq,currentPing);
@@ -561,7 +588,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
         if (type==5 && from==id && to==relay && flags==0 && len==4)
         {
             var now=Environment.TickCount64;
-            Interlocked.Exchange(ref lastPong,now);
+            Activity.Pong(now);
             if (Le(f.AsSpan(16))==Volatile.Read(ref pingSequence)) Interlocked.Exchange(ref lastRttMs,now-Interlocked.Read(ref pingSentAt));
             return;
         }

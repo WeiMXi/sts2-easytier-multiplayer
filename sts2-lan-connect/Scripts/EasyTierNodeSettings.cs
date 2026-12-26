@@ -131,10 +131,11 @@ internal static partial class EasyTierNodeSettings
         root.AddChild(advanced);
         var recoveryGrace = new CheckBox
         {
-            Text = "大厅和对局短时断流时多等一会（默认开启）",
+            Text = "断流时保留连接，掉线后尝试自动归队（默认开启）",
             ButtonPressed = selection.RecoveryGrace,
-            TooltipText = "仅延长本机作为成员时已连接的 EasyTier 大厅和对局的 ENet 容错。房主保留原有预算。\n"
-                + "不改变入房超时、快速 SL 或主动退出。真正断网时也会多等几秒。可取消勾选；下次新建或加入房间生效。"
+            TooltipText = "已入房双方的 ENet 超时参数延长到 80–95 秒。实际等待取决于重传时机，永久断网时会等得更久。\n"
+                + "标准对局异常掉线后，自动尝试通过 Steam 好友房主核验原席位，在地图上归队。可随时取消等待。\n"
+                + "不改变入房超时、快速 SL 或主动退出。下次新建或加入房间生效。"
         };
         recoveryGrace.Name = "recoveryGrace";
         advanced.AddChild(recoveryGrace);

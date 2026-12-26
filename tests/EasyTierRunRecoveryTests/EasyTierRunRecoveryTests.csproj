@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRunRecoveryState.cs" Link="EasyTierRunRecoveryState.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/CombatSyncWait.cs" Link="CombatSyncWait.cs"/>
   </ItemGroup>
 </Project>

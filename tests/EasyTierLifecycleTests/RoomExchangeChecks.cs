@@ -80,8 +80,9 @@ internal sealed partial class BondTransport
         void Measure(Guest g,int index,int latency)
         {
             g.Confirm[index]=at;
-            var window=g.Probes[index]=new ProbeWindow<long>(FreshMs,static (a,b)=>a==b);
-            for(int i=0;i<4;i++){window.Issue(i,at-latency);window.Consume(i,at,out _);}
+            var window=g.Probes[index]=new ProbeWindow<Peer.RelayProbe>(FreshMs,static (a,b)=>a==b);
+            var link=room.paths[index].Peer.Activity;
+            for(int i=0;i<4;i++){window.Issue(new(i,link),at-latency);link.Confirm(window,i,at);}
         }
         Measure(firstMember,0,10); Measure(legacy,0,180);
         Measure(firstMember,1,70); Measure(legacy,1,70);
