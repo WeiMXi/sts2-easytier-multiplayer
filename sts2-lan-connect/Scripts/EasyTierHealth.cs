@@ -11,7 +11,7 @@ internal static partial class EasyTierNodeSettings
     // Only classified results and local ordinal numbers can enter a report.
     private sealed record Result(string Summary, string Details, string LocalOnly = "");
 
-    private static async Task<Result> Diagnose(string[] selected, string[]? keys, bool stun, CancellationToken ct)
+    private static async Task<Result> Diagnose(string[] selected, string[]? keys, bool stun, CancellationToken ct, Func<Uri,bool> allowed)
     {
         var lines = new List<string>();
         bool local = false;
@@ -35,7 +35,7 @@ internal static partial class EasyTierNodeSettings
             catch (Exception) when (!ct.IsCancellationRequested) { lines.Add("STUN 未完成，仍可尝试中继"); }
         }
         ct.ThrowIfCancellationRequested();
-        var resolved = (await RelayDiscovery.Resolve(selected, ct)).DistinctBy(x => EasyTierSession.RelayKey(x.Uri)).ToArray();
+        var resolved = (await RelayDiscovery.ResolveFiltered(selected, ct, allowed)).DistinctBy(x => EasyTierSession.RelayKey(x.Uri)).ToArray();
         var targets = resolved.Where(x => keys is null || keys.Contains(EasyTierSession.RelayKey(x.Uri))).ToArray();
         lines.Add($"已选 {selected.Length} 个来源，解析出 {resolved.Length} 个中继");
         if (keys is not null) lines.Add($"房间包含 {keys.Length} 个中继，共同中继 {targets.Length} 个");
@@ -66,7 +66,11 @@ internal static partial class EasyTierNodeSettings
     }
 
     private static void ShowHealth(PanelContainer panel, VBoxContainer shell, string[] selected,
-        string strategy, bool direct)
+        string strategy, bool direct) =>
+        ShowFilteredHealth(panel,shell,selected,strategy,direct,EasyTierPeerCatalog.DiscoveryFilter(selected,[]));
+
+    private static void ShowFilteredHealth(PanelContainer panel, VBoxContainer shell, string[] selected,
+        string strategy, bool direct, Func<Uri,bool> allowed)
     {
         shell.Hide();
         var box = new VBoxContainer { Name = "HealthPanel" };
@@ -155,7 +159,7 @@ internal static partial class EasyTierNodeSettings
             _ = Task.Run(async () =>
             {
                 Result result;
-                try { result = await Diagnose(selected, keys, checkMapping, token); }
+                try { result = await Diagnose(selected, keys, checkMapping, token, allowed); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch { result = new("体检未完成，请检查网络或节点配置", "节点检查中断"); }
                 finally

@@ -205,10 +205,20 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     private long handshakeRttMs = -1;
     internal long HandshakeRttMs => Volatile.Read(ref handshakeRttMs);
 
-    internal static async Task<long> ProbeRelayRttAsync(Uri url, CancellationToken ct, bool discovered = false)
+    internal static Task<long> ProbeRelayRttAsync(Uri url, CancellationToken ct, bool discovered = false) =>
+        ProbePool(url,ct,discovered,null);
+
+    internal static async Task<long> ProbePool(Uri url, CancellationToken ct, bool discovered, Action<string>? trace)
     {
         string tag = Convert.ToHexString(RandomNumberGenerator.GetBytes(6));
-        using var probe = new Peer("sts2-probe-" + tag, tag, new PeerIdentity(0), "probe-" + tag, null);
+        // Peer also emits raw progress for the runtime UI. Only classified transport
+        // events are eligible for the diagnostic archive.
+        void Classified(string line)
+        {
+            if(line.StartsWith("relay.connect.",StringComparison.Ordinal))trace?.Invoke(line);
+        }
+        using var probe = new Peer("sts2-probe-" + tag, tag, new PeerIdentity(0), "probe-" + tag,
+            trace is null ? null : Classified) { DiagnosticLane=-1 };
         await probe.Connect(url, ct, discovered).ConfigureAwait(false);
         return probe.HandshakeRttMs;
     }

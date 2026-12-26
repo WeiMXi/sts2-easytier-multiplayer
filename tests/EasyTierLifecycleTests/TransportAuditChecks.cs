@@ -210,7 +210,10 @@ internal static class TransportAuditChecks
 
         try
         {
-            long rtt = await Peer.ProbeRelayRttAsync(new Uri($"tcp://127.0.0.1:{port}"), cts.Token);
+            var probeLog=new List<string>();
+            long rtt = await Peer.ProbePool(new Uri($"tcp://127.0.0.1:{port}"), cts.Token,false,probeLog.Add);
+            check(probeLog.Count==2 && probeLog.All(line=>line.StartsWith("relay.connect.") &&
+                !line.Contains("127.0.0.1") && !line.Contains("relay=")), "pool probe keeps classified events and drops raw handshake identity");
             check(rtt is >= 25 and < 2000, $"Peer.ProbeRelayRttAsync measures real handshake RTT ({rtt} ms)");
 
             bool rejectedNonRelay = false;
