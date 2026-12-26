@@ -1,12 +1,13 @@
 # Changelog
 
 ## 0.2.60 (dev)
+- **PC ↔ 移动端 / 无 Steam 跨端直装联机**：支持社区移动端移植环境与无 Steam 运行时直装同一份 `sts2_lan_connect`，无需第三方 FRP/内网穿透即可通过四海房间码（多路中继 + P2P）或局域网 IP 与 PC 最多 16 人跨端混排联机；拦截原版无 Steam 下自动触发的 `FastMpJoin`（`127.0.0.1:33771`）与未扩容原生建房/读档入口并给出明确指引；PC 与无 Steam 队友混排时自动跳过无效的 Steam 备用探测并在 F9 明确展示「对端无 Steam」；补齐房间码软键盘输入（`NMegaLineEdit`）、窄屏加入侧栏默认展开与纵向滚动、剪贴板受限手动复制回退，以及 F9 网络浮窗与队内聊天面板的触屏拖拽支持。
 - **聊天与网络面板体验优化**：队内聊天输入框支持方向键上/下浏览历史发送记录；非房主成员同样可查看全员相对房主的延迟；拓扑图中的各个节点卡片支持单独拖拽并实时重绘连线；F9 流量统计扩展为汇总全部链路（中继 + 直连 P2P + Steam 备用）。
 - **托管直连 P2P 增强（P0 + P1）**：支持认证对端地址动态学习与 1-RTT 反向探测、多出口 CGNAT/IPv6 漫游、本地全局 IPv6 发现回退、房主/客机并行 `Gather()`、扩展 STUN 池与 NAT 分类，以及基于 NAT 类型的多 Socket 生日悖论与梳状端口探测。
 - **跨链路自适应小窗口 GF(256) 系统 FEC（`SBT5`）**：利用智能加速冗余发包槽位发送 GF(256) 校验包（$K=2\dots4, M=2$），跨全部链路（含 Steam 备用）汇总解码恢复丢包，不影响智能优化挡位与发包预算。
 - **实验性：房主代操与代结束回合（默认关闭）**：房主可在高级设置中开启，支持为队友代点/撤销结束回合、代出牌、代用/弃药水、跟随房主选路、投票下一幕、宝箱选/跳过遗物、处理挂起的选牌/选药水同步选择、篝火选项及个人/共享事件选项，并向被接管队友展示顶部接管横幅与一键夺回控制权按钮。
 - **5–16 人篝火与商店角色占位重构**：篝火（`NRestSiteRoom`）与商店（`NMerchantRoom`）改为纯原版局部容器坐标排布（`BgContainer` / `%CharacterContainer`），消除 `_Ready()`/`Resized` 坐标塌缩与角色大小不一问题；5–8 人篝火完整保留原版木头坐姿并自动向两侧延展全幕木头，9–16 人采用统一等比缩放与交错排布、按 `Y` 升序修正遮挡层级，并为篝火角色查找增加空保护；商店保持全员落地、前排亮色、左侧不裁切与清晰排间景深。
-- **测试扩充**：新增 `LanProxyTests`、`LanProxyWireTests`、P0/P1 直连与 GF(256) FEC 测试，以及 `LanExpandedLobbyTests` 5–16 人篝火与商店布局测试。
+- **测试扩充**：新增 `LanProxyTests`、`LanProxyWireTests`、P0/P1 直连与 GF(256) FEC 测试、`LanExpandedLobbyTests` 5–16 人篝火与商店布局测试，以及跨端无 Steam 入口守卫、窄屏侧栏布局与混排 Steam 备用状态回归测试。
 
 ## 0.2.59
 - **修复退出游戏时 Steam 无法检测退出的问题**：`SteamBackupSession` 断开队友时补齐 `CloseSessionWithUser`，并在 `Entry.Init()` 中通过静态 Harmony 前置补丁挂钩 `SteamInitializer.Uninitialize()`，在 `SteamAPI.Shutdown()` 关闭 IPC 管道前先关闭全部 SteamNetworkingMessages 会话与传输层，彻底消除退出时的 Valve IPC 断言及挂起的 minidump 上传进程。

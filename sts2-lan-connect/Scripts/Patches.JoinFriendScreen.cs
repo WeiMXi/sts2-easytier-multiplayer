@@ -1,28 +1,88 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Godot;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Multiplayer.Connection;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Platform.Steam;
 
 namespace Sts2LanConnect.Scripts;
 
 internal static class JoinFriendScreenPatches
 {
     private const string SidebarName = "Sts2EasyTierJoinSidebar";
+    private const string SidebarScrollName = "Sts2EasyTierJoinSidebarScroll";
     private const string NarrowSidebarButton = "Sts2EasyTierNarrowSidebarButton";
     private const string RejoinButtonName = "Sts2RejoinLastEasyTierRoom";
     private const string SpectateButtonName = "Sts2LanSpectateButton";
+    private static readonly FieldInfo? LoadingOverlayField = typeof(NJoinFriendScreen).GetField(
+        "_loadingOverlay", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? RefreshTaskField = typeof(NJoinFriendScreen).GetField(
+        "_refreshTask", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly MethodInfo? ShowFriendsMethod = typeof(NJoinFriendScreen).GetMethod(
+        "ShowFriends", BindingFlags.Instance | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+    private static bool _nonSteamJoinGuardInstalled;
     private static EasyTierRoom? LastJoinedRoom => EasyTierRememberedRooms.Current.Guests.FirstOrDefault();
     private static bool _joiningRemote;
     private static readonly ConditionalWeakTable<NJoinFriendScreen, EasyTierFriendRoomBrowser> FriendRoomRows = new();
 
     private static bool RoomJoinBusy => _joiningRemote || SpectatorSession.IsBusy || EasyTierSteamInvites.IsBusy || EasyTierSession.IsRunning;
+
+    internal static void InstallNonSteamJoinGuard()
+    {
+        if (_nonSteamJoinGuardInstalled) return;
+        var harmony = new Harmony("sts2_lan_connect.non_steam_join_guard");
+        try
+        {
+            var opened = AccessTools.DeclaredMethod(typeof(NJoinFriendScreen), "OnSubmenuOpened", Type.EmptyTypes);
+            if (opened is null || ShowFriendsMethod is null) return;
+            harmony.Patch(opened,
+                prefix: new HarmonyMethod(typeof(JoinFriendScreenPatches), nameof(SkipNonSteamFastMpJoin)));
+            _nonSteamJoinGuardInstalled = true;
+        }
+        catch (Exception ex)
+        {
+            harmony.UnpatchAll("sts2_lan_connect.non_steam_join_guard");
+            Log.Warn($"sts2_lan_connect non-Steam join guard unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    // Vanilla OnSubmenuOpened treats !SteamInitializer.Initialized like a developer
+    // fastmp session and immediately connects to 127.0.0.1:33771 as clientId 1000.
+    // On mobile/non-Steam builds, open the normal screen so Room Code and LAN IP work.
+    private static bool SkipNonSteamFastMpJoin(NJoinFriendScreen __instance)
+    {
+        if (SteamInitializer.Initialized || ShowFriendsMethod is null) return true;
+        try
+        {
+            if (LoadingOverlayField?.GetValue(__instance) is Control overlay && GodotObject.IsInstanceValid(overlay))
+                overlay.Visible = false;
+            if (ShowFriendsMethod.Invoke(__instance, null) is Task showTask)
+                RefreshTaskField?.SetValue(__instance, TaskHelper.RunSafely(showTask));
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"sts2_lan_connect non-Steam join screen fallback failed: {ex.GetType().Name}");
+            return true;
+        }
+    }
+
+    internal static bool ShouldExpandNarrowSidebar(bool steamInitialized, bool hasUserOverride, bool userExpanded) =>
+        hasUserOverride ? userExpanded : !steamInitialized;
+
+    internal static float ComputeSidebarHeight(float desiredHeight, float topY, float screenHeight, float edge)
+    {
+        float maxAvailable = Math.Max(160f, screenHeight - topY - edge);
+        return Math.Min(Math.Max(1f, desiredHeight), maxAvailable);
+    }
 
     private static void JoinDiscoveredRoom(NJoinFriendScreen screen, EasyTierSteamInvites.FriendRoom room)
     {
@@ -53,7 +113,6 @@ internal static class JoinFriendScreenPatches
         try
         {
             InstallLanJoinControls(screen);
-            if (screen.IsVisibleInTree()) PlaceJoinSidebar(screen);
             RefreshStoredEndpoint(screen);
             RefreshStoredPlayerName(screen);
             if (screen.IsVisibleInTree() && FriendRoomRows.TryGetValue(screen, out var discovery))
@@ -65,6 +124,7 @@ internal static class JoinFriendScreenPatches
             }
             if (FindJoinContainer(screen)?.GetNodeOrNull<Button>(SpectateButtonName) is { } spectate)
                 spectate.Disabled = RoomJoinBusy;
+            if (screen.IsVisibleInTree()) PlaceJoinSidebar(screen);
         }
         catch (Exception ex)
         {
@@ -180,7 +240,7 @@ internal static class JoinFriendScreenPatches
         playerNameInput.Connect(LineEdit.SignalName.TextSubmitted, Callable.From<string>(_ => SaveCurrentPlayerName(screen)));
         playerNameInput.Connect(Control.SignalName.FocusExited, Callable.From(() => SaveCurrentPlayerName(screen)));
 
-        LineEdit roomCode = new()
+        NMegaLineEdit roomCode = new()
         {
             PlaceholderText = "粘贴完整房间码",
             Secret = true,
@@ -191,7 +251,7 @@ internal static class JoinFriendScreenPatches
         Button remoteJoin = new()
         {
             Text = "用房间码加入",
-            TooltipText = "直接通过四海联机连接，不需要切换 Steam 隐身状态。请向房主私下索取房间码。",
+            TooltipText = "直接通过四海联机连接，支持电脑与移动端跨端联机。请向房主私下索取房间码。",
             CustomMinimumSize = new Vector2(0, 32)
         };
         var paste = new Button { Text = "粘贴", TooltipText = "从剪贴板读取房主发来的完整房间码", CustomMinimumSize = new Vector2(0, 32) };
@@ -199,7 +259,8 @@ internal static class JoinFriendScreenPatches
         {
             try
             {
-                roomCode.Text = EasyTierRoom.Decode(DisplayServer.ClipboardGet()).Encode();
+                string clip = EasyTierUi.TryReadClipboard();
+                roomCode.Text = EasyTierRoom.Decode(clip).Encode();
                 roomCode.CaretColumn = roomCode.Text.Length;
             }
             catch (InvalidOperationException ex) { EasyTierUi.ShowFailure(ex); }
@@ -238,7 +299,17 @@ internal static class JoinFriendScreenPatches
         container.AddChild(playerNameTitle);
         container.AddChild(playerNameInput);
 
-        sidebar.AddChild(container);
+        var sidebarScroll = new ScrollContainer
+        {
+            Name = SidebarScrollName,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+            FollowFocus = true,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill
+        };
+        sidebarScroll.AddChild(container);
+        sidebar.AddChild(sidebarScroll);
         EasyTierOverlayFont.Apply(sidebar);
         // Only the manual room code, direct LAN and nickname fields go in the sidebar.
         screen.AddChild(sidebar);
@@ -247,7 +318,7 @@ internal static class JoinFriendScreenPatches
         {
             Name = NarrowSidebarButton,
             Text = "四海联机 / 局域网",
-            CustomMinimumSize = new Vector2(0, 32),
+            CustomMinimumSize = new Vector2(0, 36),
             Visible = false
         };
         EasyTierOverlayFont.Apply(narrowButton);
@@ -274,22 +345,30 @@ internal static class JoinFriendScreenPatches
         float available = screen.Size.X - rect.End.X - edge - gap;
         bool docked = available >= minDockedWidth;
         narrowButton.Visible = !docked;
+        float contentHeight = (FindJoinContainer(screen)?.GetCombinedMinimumSize().Y ?? 0f)
+            + (sidebar.GetThemeStylebox("panel")?.GetMinimumSize().Y ?? 28f);
+        float desiredHeight = Math.Max(sidebar.GetCombinedMinimumSize().Y, contentHeight);
         if (docked)
         {
             sidebar.Visible = true;
-            sidebar.Position = new Vector2(rect.End.X + gap, rect.Position.Y);
-            sidebar.Size = new Vector2(Mathf.Min(available, preferredWidth), sidebar.GetCombinedMinimumSize().Y);
+            float topY = Math.Max(edge, rect.Position.Y);
+            sidebar.Position = new Vector2(rect.End.X + gap, topY);
+            sidebar.Size = new Vector2(Mathf.Min(available, preferredWidth),
+                ComputeSidebarHeight(desiredHeight, topY, screen.Size.Y, edge));
         }
         else
         {
-            // Only use an overlapping fallback when the user explicitly opens it on a very
-            // narrow viewport. The regular Steam list remains unobstructed by default.
+            // On Steam, keep the regular friend list unobstructed until opened.
+            // On non-Steam / mobile builds the friend list is empty, so expand by default.
             float buttonWidth = narrowButton.GetCombinedMinimumSize().X;
             narrowButton.Position = new Vector2(screen.Size.X - edge - buttonWidth, edge);
-            sidebar.Visible = sidebar.HasMeta("narrow_expanded") && sidebar.GetMeta("narrow_expanded").AsBool();
+            bool hasChoice = sidebar.HasMeta("narrow_expanded");
+            bool choice = hasChoice && sidebar.GetMeta("narrow_expanded").AsBool();
+            sidebar.Visible = ShouldExpandNarrowSidebar(SteamInitializer.Initialized, hasChoice, choice);
             float width = Mathf.Min(preferredWidth, screen.Size.X - 2 * edge);
-            sidebar.Position = new Vector2(screen.Size.X - edge - width, narrowButton.Position.Y + narrowButton.Size.Y + 8);
-            sidebar.Size = new Vector2(width, sidebar.GetCombinedMinimumSize().Y);
+            float topY = narrowButton.Position.Y + narrowButton.Size.Y + 8;
+            sidebar.Position = new Vector2(screen.Size.X - edge - width, topY);
+            sidebar.Size = new Vector2(width, ComputeSidebarHeight(desiredHeight, topY, screen.Size.Y, edge));
         }
     }
 

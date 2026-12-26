@@ -41,8 +41,9 @@ internal sealed record EasyTierRoom(string Name, string Secret)
     private static readonly Regex CheckNumber = new(@"\A[0-9a-f]{10}\z",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    internal static EasyTierRoom Decode(string text)
+    internal static EasyTierRoom Decode(string? text)
     {
+        text ??= string.Empty;
         if (text.Length > MaxPastedCodeLength)
             throw new InvalidOperationException("粘贴的文字太长。请只复制房主的完整房间码。");
 

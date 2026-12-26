@@ -73,12 +73,13 @@ var pasteSamples = new[] {
 };
 foreach (string text in pasteSamples)
     Check(EasyTierRoom.Decode(text) == sampleRoom, "chat formatting still yields exactly the original credentials");
-static bool Rejects(string input, string classification)
+static bool Rejects(string? input, string classification)
 {
     try { EasyTierRoom.Decode(input); return false; }
     catch (InvalidOperationException ex) { return ex.Message.Contains(classification); }
 }
-Check(Rejects("", "没读到") && Rejects(checkTag, "核对号"), "blank and check-only clipboard have distinct feedback");
+Check(Rejects(null, "没读到") && Rejects("", "没读到") && Rejects(checkTag, "核对号"),
+    "null, blank and check-only clipboard have distinct feedback");
 Check(Rejects(fullCode[..^1], "没识别到") && Rejects(fullCode + "a", "没识别到")
     && Rejects("X" + fullCode, "没识别到"), "truncated, extended and embedded-in-token inputs cannot join");
 Check(Rejects(fullCode + " " + EasyTierRoom.Create().Encode(), "多个") &&

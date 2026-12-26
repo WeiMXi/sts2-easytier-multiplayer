@@ -574,9 +574,9 @@ internal static class EasyTierSession
                     room.RelayKey=keys[0]; room.BackupKey=keys.ElementAtOrDefault(1); room.BondSingle=useNewSingle;
                     room.ExtraKeys=keys.Length>2?string.Join(".",keys.Skip(2)):null;
                 }
-                var steamId=SteamInitializer.Initialized ? SteamUser.GetSteamID().m_SteamID : 0UL;
+                var steamId=SafeLocalSteamId();
                 EasyTierHudEndpoint ep = null!;
-                ep = new EasyTierHudEndpoint(0,"",managed.Token,EasyTierHudIdentity.Clean(Environment.MachineName,55),steamId,candidates.Length,selection.EffectiveMode == ManagedProof.RoutingMode.LowLatency,selection.RecoveryGrace)
+                ep = new EasyTierHudEndpoint(0,"",managed.Token,SafeMachineName(),steamId,candidates.Length,selection.EffectiveMode == ManagedProof.RoutingMode.LowLatency,selection.RecoveryGrace)
                     {
                         EnabledSourceCount = selection.Enabled.Length,
                         ResolvedRelayCount = resolved.Length,
@@ -622,6 +622,20 @@ internal static class EasyTierSession
         lock (Gate)
             if (ReferenceEquals(_lease, lease))
                 StopCore();
+    }
+
+    private static ulong SafeLocalSteamId()
+    {
+        if (!SteamInitializer.Initialized) return 0UL;
+        try { return SteamUser.GetSteamID().m_SteamID; }
+        catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException
+            or EntryPointNotFoundException or TypeInitializationException) { return 0UL; }
+    }
+
+    private static string SafeMachineName()
+    {
+        try { return EasyTierHudIdentity.Clean(Environment.MachineName, 55); }
+        catch (InvalidOperationException) { return string.Empty; }
     }
 
     internal static bool CancelGuestRecovery(INetGameService expectedService, EasyTierHudEndpoint expectedEndpoint)
