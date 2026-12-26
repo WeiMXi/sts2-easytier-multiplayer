@@ -60,8 +60,50 @@ internal static class EasyTierDiagnostics
             while (recentBytes > RecentLimit)
                 recentBytes -= System.Text.Encoding.UTF8.GetByteCount(recent.Dequeue()) + 1;
         }
-        try { WorkshopStorage.Data.WriteLog(retry); retry = null; }
+        try
+        {
+            WorkshopStorage.Data.WriteLog(retry);
+            var saved=retry;
+            retry=null;
+            Archive(saved);
+        }
         catch (Exception) { /* Retry this batch before consuming any more events. */ }
+    }
+
+    // Rotate six bounded session slots. Use only ModStorage on the game thread.
+    // A generation header distinguishes stale pages after a slot is reused.
+    private static readonly string generation=DateTime.UtcNow.Ticks.ToString();
+    private static int slot=-1,page;
+    private static string pendingPage="";
+    private static long lastCheckpoint;
+    private static void Archive(string batch)
+    {
+        if(Volatile.Read(ref _run)==0 || page>=64)return;
+        try
+        {
+            if(slot<0)
+            {
+                int.TryParse(WorkshopStorage.Read("trace-index.txt",32),out int previous);
+                int next=previous is >=0 and <6?(previous+1)%6:0;
+                WorkshopStorage.Data.WriteText("trace-index.txt",next.ToString());
+                slot=next;
+            }
+            pendingPage+=batch+"\n";
+            var now=Clock.ElapsedMilliseconds;
+            bool full=System.Text.Encoding.UTF8.GetByteCount(pendingPage)>=48000;
+            if(!full && lastCheckpoint!=0 &&
+               now-lastCheckpoint<15000 && !batch.Contains("easy.stop"))return;
+            WorkshopStorage.Data.WriteText($"trace-{slot}-{page:D2}.txt",
+                $"trace.v3 generation={generation} page={page}\n"+pendingPage);
+            lastCheckpoint=now;
+            if(full){page++;pendingPage="";}
+        }
+        catch(Exception){pendingPage="";} // Archiving must not replay a successful game log write.
+    }
+
+    internal static void Trace(string stage)
+    {
+        if(Volatile.Read(ref _run)>0)Note(Volatile.Read(ref _active),stage);
     }
 
     internal sealed class Attempt(bool host)

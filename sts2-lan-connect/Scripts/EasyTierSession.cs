@@ -532,10 +532,11 @@ internal static class EasyTierSession
                     progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRoute);
                 if (message.StartsWith("P2P · ",StringComparison.Ordinal))
                     Log.Info("SpireLink "+message);
-                if (message.StartsWith("relay link interrupted",StringComparison.Ordinal))
-                    EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.interrupted");
-                else if (message.StartsWith("relay transport reopened",StringComparison.Ordinal))
-                    EasyTierDiagnostics.Note(lease.Diagnostic,"managed.relay.reopened");
+                if (message.StartsWith("relay.",StringComparison.Ordinal) ||
+                    message.StartsWith("managed.relay.",StringComparison.Ordinal) ||
+                    message.StartsWith("route.",StringComparison.Ordinal) ||
+                    message.StartsWith("P2P · ",StringComparison.Ordinal))
+                    EasyTierDiagnostics.Note(lease.Diagnostic,message);
             },selection.DirectEnabled,selection.EffectivePackets switch
             {
                 ManagedProof.PacketPolicy.Single => ManagedProof.PacketPolicy.Economy120,

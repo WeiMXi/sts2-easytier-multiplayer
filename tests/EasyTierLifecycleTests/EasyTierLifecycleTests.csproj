@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RoomRouting.cs" Link="RoomRouting.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RoomExchange.cs" Link="RoomExchange.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierDiagnostics.cs" Link="EasyTierDiagnostics.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/DiagnosticQueue.cs" Link="DiagnosticQueue.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/SessionLifecycle.cs" Link="SessionLifecycle.cs"/>

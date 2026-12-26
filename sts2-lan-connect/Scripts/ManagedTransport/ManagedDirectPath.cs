@@ -140,7 +140,15 @@ internal sealed class ManagedDirectPath : IDisposable
         if(behind>=64 || (seen&(1UL<<(int)behind))!=0)return false;
         seen|=1UL<<(int)behind;return true;
     }
-    private (byte[]?,byte[]?) Ignore(){Interlocked.Increment(ref ignored);return (null,null);}
+    private readonly int[] rejectedByReason=new int[6];
+    internal int ValidProbe,ValidEcho;
+    internal string Summary => $"source_or_size={rejectedByReason[0]} frame={rejectedByReason[1]} auth={rejectedByReason[2]} game_state={rejectedByReason[3]} counter={rejectedByReason[4]} challenge={rejectedByReason[5]} valid_probe={ValidProbe} valid_echo={ValidEcho}";
+    private (byte[]?,byte[]?) Ignore(int reason)
+    {
+        Interlocked.Increment(ref ignored);
+        Interlocked.Increment(ref rejectedByReason[reason]);
+        return (null,null);
+    }
     private void RememberObserved(IPEndPoint sender)
     {
         for (int i = 0; i < observed.Count; i++)
@@ -161,11 +169,11 @@ internal sealed class ManagedDirectPath : IDisposable
         // STUN-reported IP so authenticated peers behind multi-exit CGNAT or
         // IPv6 privacy addresses can complete the 256-bit AES-GCM handshake.
         if(!ManagedStun.ValidCandidate(sender, allowPrivateV4) || packet.Length<Header+Tag+1 || packet.Length>Header+Tag+GameMax)
-            return Ignore();
+            return Ignore(0);
         var type=(Kind)packet[0];
         int n=packet.Length-Header-Tag;
         if(type is not (Kind.Game or Kind.Probe or Kind.Echo) ||
-           type!=Kind.Game && n!=ChallengeSize) return Ignore();
+           type!=Kind.Game && n!=ChallengeSize) return Ignore(1);
         var counter=BinaryPrimitives.ReadUInt64BigEndian(packet.AsSpan(1));
         var plaintext=new byte[n];
         lock(gate)
@@ -177,17 +185,19 @@ internal sealed class ManagedDirectPath : IDisposable
                 rx.Decrypt(nonce,packet.AsSpan(Header,n),packet.AsSpan(Header+n),
                     plaintext,packet.AsSpan(0,Header));
             }
-            catch(CryptographicException){return Ignore();}
-            if(type==Kind.Game && (!sender.Equals(selected) || now>validUntil))return Ignore();
-            if(!AcceptCounter(counter))return Ignore();
+            catch(CryptographicException){return Ignore(2);}
+            if(type==Kind.Game && (!sender.Equals(selected) || now>validUntil))return Ignore(3);
+            if(!AcceptCounter(counter))return Ignore(4);
             if(type==Kind.Probe)
             {
                 RememberObserved(sender);
+                ValidProbe++;
                 return (Protect(Kind.Echo,plaintext),null);
             }
             if(type==Kind.Echo)
             {
-                if (!challenges.Consume(plaintext, now, out _)) return Ignore();
+                if (!challenges.Consume(plaintext, now, out _)) return Ignore(5);
+                ValidEcho++;
                 selected = sender;
                 RememberObserved(sender);
                 lastEcho = now;

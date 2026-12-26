@@ -69,6 +69,7 @@ internal static class LanQuickReloadRejoin
 
     internal static async Task<HostNotice?> NotifyAsync(NetHostGameService host, IEnumerable<ulong> savedRoster)
     {
+        EasyTierDiagnostics.Trace("reload.NotifyAsync");
         if (!host.IsConnected || EasyTierSession.GetRoomForService(host, host: true) is null) return null;
         Observe(host);
         var eligible = savedRoster.ToHashSet();
@@ -104,6 +105,7 @@ internal static class LanQuickReloadRejoin
 
     internal static void Cancel(HostNotice? notice)
     {
+        EasyTierDiagnostics.Trace("reload.Cancel");
         if (notice?.Host is not { IsConnected: true } host) return;
         foreach (ulong peer in notice.Recipients)
             if (host.ConnectedPeers.Any(p => p.peerId == peer && p.readyForBroadcasting))
@@ -171,6 +173,7 @@ internal static class LanQuickReloadRejoin
 
     private static async Task JoinWithProgressAsync(NJoinFriendScreen screen, GuestNotice offer, NSubmenuStack stack)
     {
+        EasyTierDiagnostics.Trace("reload.JoinWithProgressAsync");
         try { await JoinFriendScreenPatches.JoinQuickReloadAsync(screen, offer.Room, stack, offer.ConfirmedSeat); }
         finally
         {
@@ -184,6 +187,7 @@ internal static class LanQuickReloadRejoin
 
     private static void CancelGuestOffer(GuestNotice offer)
     {
+        EasyTierDiagnostics.Trace("reload.CancelGuestOffer");
         if (ReferenceEquals(_guestNotice, offer)) _guestNotice = null;
         EasyTierSession.CancelQuickReload(offer.Client, offer.Room);
         LanQuickReloadProgress.DismissGuest(offer.Room);
@@ -230,6 +234,7 @@ internal static class LanQuickReloadRejoin
 
     private static void OnNotice(LanQuickReloadNotice message, ulong sender)
     {
+        EasyTierDiagnostics.Trace("reload.OnNotice");
         if (_observedService is NetHostGameService host)
         {
             if (_hostNotice is { } pending && ReferenceEquals(host, pending.Host)
@@ -268,6 +273,7 @@ internal static class LanQuickReloadRejoin
             {
                 Kind = LanQuickReloadNoticeKind.Acknowledge, Recipient = client.HostNetId, Token = message.Token
             });
+            EasyTierDiagnostics.Trace("reload.ack_sent");
         }
         catch (Exception ex) { Log.Warn($"sts2_lan_connect quick reload ack failed: {ex.GetType().Name}"); }
     }

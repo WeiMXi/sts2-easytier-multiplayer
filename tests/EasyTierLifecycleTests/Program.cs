@@ -17,6 +17,8 @@ if (args is ["--stress", var seedText, var secondsText])
     do { LocalStress.Run(seed++); } while (timer.Elapsed < duration);
     return;
 }
+await SmartRoutingChecks.Run(Check);
+await BondTransport.CheckRoomExchange(Check);
 SessionChecks.Run(Check);
 DiscoveryChecks.Run(Check);
 TransportAuditChecks.Run(Check);
@@ -441,6 +443,7 @@ EasyTierDiagnostics.Tick();
 WorkshopStorage.Data.RejectWrite = false;
 EasyTierDiagnostics.SaveReport("health summary");
 var written = WorkshopStorage.Data.ReadText("log.txt") ?? "";
+Check(WorkshopStorage.Data.ReadText("trace-1-00.txt")?.Contains("easy.stop")==true, "ModStorage diagnostic archive checkpoint");
 Check(written.Contains("easy.config") && written.Contains("easy.stop"), "ModStorage receives diagnostic session boundaries");
 
 Check(written.Contains("diagnostic.queue_overflow dropped=21"), "ModStorage reports the exact overflow without losing the first events");
