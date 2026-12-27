@@ -133,7 +133,7 @@ internal static class DiscoveryChecks
                 "ManagedDirectPath learns authenticated peer endpoint across multi-exit CGNAT IP/port change");
 
             // Host immediately probes back the observed endpoint, completing bidirectional handshake in 1 RTT.
-            var hReverseProbe = hPath.ProbeImmediate(1010);
+            var hReverseProbe = hPath.ProbeImmediate(1010)!;
             gPath.Receive(hEcho!, hostEp, 1020);
             var (gEcho, _) = gPath.Receive(hReverseProbe, hostEp, 1020);
             hPath.Receive(gEcho!, guestRealCgnatEp, 1030);

@@ -372,7 +372,26 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         (g?.Valid(p.Index)??p.Valid) && p.Peer.Route(target,out var owner) && (g is null || owner == g.Owner);
 
     private static PathQuality Quality(Path path, Guest? guest, long now) =>
-        guest is null ? path.Probes.Quality(now) : guest.Probes[path.Index]?.Quality(now) ?? default;
+        guest is null ? path.Probes.Quality(now) : Volatile.Read(ref guest.Probes[path.Index])?.Quality(now) ?? default;
+
+    internal static bool ShouldEvictSilentPrimary(int primary, int backup, int relayCount,
+        ReadOnlySpan<PathQuality?> candidates, ReadOnlySpan<long> relayAges)
+    {
+        if (primary < 0 || primary >= relayCount || relayAges[primary] <= 1200)
+            return false;
+        if (backup >= 0 && backup != primary && backup < candidates.Length &&
+            candidates[backup] is { Samples: >= 3, Degraded: false } &&
+            (backup == relayCount || relayAges[backup] < 800))
+            return true;
+        for (int j = 0; j < candidates.Length; j++)
+        {
+            if (j == primary || j == backup) continue;
+            if (candidates[j] is { Samples: >= 3, Degraded: false } &&
+                (j == relayCount || relayAges[j] < 800))
+                return true;
+        }
+        return false;
+    }
 
     private int Select(uint target, Guest? guest, Span<PathQuality?> candidates)
     {
@@ -383,11 +402,11 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         // De-prioritise a silent primary early only with a fresh, verified alternative.
         var choice=guest?.Choice ?? _guestChoice;
         var prior=choice.Plan;
-        long Age(int i)=>now-(guest is null ? Interlocked.Read(ref paths[i].LastConfirm) :
-            Interlocked.Read(ref guest.Confirm[i]));
-        if(prior.Primary>=0 && prior.Primary<paths.Length && Age(prior.Primary)>1200 &&
-            prior.Backup>=0 && candidates[prior.Backup] is { Samples: >=3, Degraded:false } &&
-            (prior.Backup==paths.Length || Age(prior.Backup)<800))
+        Span<long> relayAges = stackalloc long[paths.Length];
+        for (int i = 0; i < paths.Length; i++)
+            relayAges[i] = now - (guest is null ? Interlocked.Read(ref paths[i].LastConfirm) :
+                Interlocked.Read(ref guest.Confirm[i]));
+        if (ShouldEvictSilentPrimary(prior.Primary, prior.Backup, paths.Length, candidates, relayAges))
             candidates[prior.Primary]=null;
         var hints=guest?.Routing ?? hostHints;
         if(paths.Length>RoomRouting.MaxRows)return choice.Update(candidates,mode,now);
@@ -550,9 +569,11 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
     internal long ParitySent => Interlocked.Read(ref paritySent);
     internal long Recovered => Interlocked.Read(ref recovered);
 
+    internal static bool UsesFec(PacketPolicy policy) => policy != PacketPolicy.Single;
+
     private async Task<bool> Deliver(byte[] data, Guest? guest, UdpClient socket, int localPort, CancellationToken ct)
     {
-        bool fec = (guest?.Policy ?? localPolicy) != PacketPolicy.Single;
+        bool fec = UsesFec(guest?.Policy ?? localPolicy);
         var toDeliver = new List<byte[]>(3);
         bool duplicate = (guest?.Seen ?? hostSeen).AdmitAll(data, fec, Environment.TickCount64, toDeliver, out int recCount);
         if (duplicate) Interlocked.Increment(ref duplicates);
@@ -572,7 +593,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 else await socket.SendAsync(frame.AsMemory(Header), new IPEndPoint(IPAddress.Loopback, localPort), ct);
             }
             catch (ObjectDisposedException) { return false; }
-            catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused) { return false; }
+            catch (SocketException e) when (TransientUdpError(e.SocketErrorCode)) { return false; }
             history.Received(frame.Length - Header);
             return true;
         }
@@ -588,6 +609,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         using var life=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var stop=life.Token;
         using var udp=host?null:new UdpClient(new IPEndPoint(IPAddress.Loopback,port));
+        if (udp is not null) ManagedStun.ConfigureSocket(udp.Client);
         lock(_directGate) { _directClosed=false; _directStop=stop; _directGuestSocket=udp; }
 #if STS2_DIRECT_LAB
         _labStop=stop;
@@ -672,6 +694,9 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         _ = guest.Pump.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
     }
 
+    internal static bool ProbeFreshForCadence(bool valid, long now, long lastConfirm) =>
+        valid && now - lastConfirm <= 1100;
+
     private async Task Watch(Peer.PeerIdentity identity, CancellationToken ct)
     {
         long nextSweep = 0, nextStrategy = 0, nextCommon=0, startupEnd=0;
@@ -697,7 +722,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                     bool hot=p==trial || p==draining || p.Index==primary || p.Index==backup || p.Lane==Shared(stamp) ||
                         hostHints.HostHot(p.Lane,stamp);
                     bool warm=!hostHints.HasPlan(stamp) || p.Index==reserve || p.Probes.Quality(stamp) is { Rtt:>150 } or { Jitter:>40 };
-                    if(!p.Schedule.Due(stamp,tick,p.Index,p.Valid,protectedPair,hot,warm,Busy(p.Index,HostIp)))continue;
+                    if(!p.Schedule.Due(stamp,tick,p.Index,ProbeFreshForCadence(p.Valid, stamp, Interlocked.Read(ref p.LastConfirm)),protectedPair,hot,warm,Busy(p.Index,HostIp)))continue;
                     byte[] probe=new byte[17];
                     int fixedQuarters = AdaptiveAvailability.FixedQuarters(localPolicy);
                     probe[0]=(byte)(fixedQuarters > 0 ? PacketPolicy.Stable : localPolicy switch
@@ -741,7 +766,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 foreach (var pair in guests)
                 {
                     var guest=pair.Value;
-                    if (guest.Policy is PacketPolicy.Extreme or PacketPolicy.Smart)
+                    if (UsesFec(guest.Policy))
                     {
                         guest.Seen.Expire(now);
                         Volatile.Read(ref guest.Pacing.Encoder)?.Expire(now);
@@ -759,11 +784,11 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                     if (route >= 0 && Enqueue(route,HostIp,GuestPort,ProbePort,StrategyFrame(now),null,now+500))
                         nextStrategy = now + 4_000;
                 }
-                if (localPolicy is PacketPolicy.Extreme or PacketPolicy.Smart)
+                if (UsesFec(localPolicy))
                 {
-                    hostSeen.Expire(Environment.TickCount64);
-                    Volatile.Read(ref localPacing.Encoder)?.Expire(Environment.TickCount64);
-                    Volatile.Read(ref localPacing.BlockEncoder)?.Expire(Environment.TickCount64);
+                    hostSeen.Expire(now);
+                    Volatile.Read(ref localPacing.Encoder)?.Expire(now);
+                    Volatile.Read(ref localPacing.BlockEncoder)?.Expire(now);
                 }
                 RefreshChoice(HostIp,null);
             }
@@ -1019,7 +1044,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         }
     }
 
-    private static bool TransientUdpError(SocketError error) => error is
+    internal static bool TransientUdpError(SocketError error) => error is
         SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.MessageSize or
         SocketError.WouldBlock or SocketError.TryAgain or SocketError.Interrupted or
         SocketError.NoBufferSpaceAvailable or SocketError.HostUnreachable or SocketError.NetworkUnreachable;
@@ -1115,7 +1140,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             long echo=BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(9));
             int ix=path.Index;
             long now = Environment.TickCount64;
-            if (acked.Probes[ix] is { } pending && path.Peer.Activity.Confirm(pending, echo, now))
+            if (Volatile.Read(ref acked.Probes[ix]) is { } pending && path.Peer.Activity.Confirm(pending, echo, now))
             {
                 Interlocked.Exchange(ref acked.Confirm[ix], now);
             }
@@ -1129,6 +1154,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 {
                     if(guests.Count>=184) return;
                     var outgoing=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
+                    ManagedStun.ConfigureSocket(outgoing.Client);
                     outgoing.Connect(IPAddress.Loopback,port);
                     if (!path.Peer.Route(source, out var owner)) { outgoing.Dispose(); return; }
                     guests[source]=g=new Guest(outgoing,(PacketPolicy)data[0],paths.Length,owner);
@@ -1141,11 +1167,16 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
             int i=path.Index;
             long now = Environment.TickCount64;
             // A piggybacked echo proves reachability but includes the guest's wait until its next probe.
-            var probes = g.Probes[i] ??= new ProbeWindow<Peer.RelayProbe>(FreshMs, static (a, b) => a == b);
+            var probes = Volatile.Read(ref g.Probes[i]);
+            if (probes is null)
+            {
+                var created = new ProbeWindow<Peer.RelayProbe>(FreshMs, static (a, b) => a == b);
+                probes = Interlocked.CompareExchange(ref g.Probes[i], created, null) ?? created;
+            }
             var link = path.Peer.Activity;
             if (link.Confirm(probes, echo, now, measure: false))
                 Interlocked.Exchange(ref g.Confirm[i], now);
-            probes.Issue(new(challenge, link), now);
+            probes.Issue(new(challenge, link), now, countTimeout: Interlocked.Read(ref g.Confirm[i]) >= 0);
             var response=(byte[])data.Clone();response[0]=3;
             BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(9),challenge);
             path.Queue.Writer.TryWrite((source,ProbePort,GuestPort,response,g.Owner,null,null));
