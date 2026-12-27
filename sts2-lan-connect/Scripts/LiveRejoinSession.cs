@@ -35,6 +35,7 @@ internal static class LiveRejoinSession
     private static RunLobby? lobby;
     private static RunState? state;
     private static readonly LiveRejoinAdmission admission=new();
+    private static readonly HashSet<ulong> manuallyRemoved=new();
     private static HostWork? pending;
     private static HostWork? committing;
     private static bool joining, installed, combatExperiment, pendingChoiceExperiment;
@@ -142,6 +143,7 @@ internal static class LiveRejoinSession
         {
             pending=null;
             admission.Clear();
+            manuallyRemoved.Clear();
             (host,lobby,state)=(next,nextLobby,nextState);
         }
         return host is not null && state is not null && lobby is not null;
@@ -155,10 +157,19 @@ internal static class LiveRejoinSession
             admission.TryIssue(authenticatedSteam,originalSeat,now,out grant);
     }
 
+    // A manual request still goes through the normal identity and seat
+    // checks. Only a committed return makes this seat eligible again.
+    internal static void NoteManualRemoval(INetHostGameService owner, ulong seat)
+    {
+        if (RefreshHost() && ReferenceEquals(owner, host)) manuallyRemoved.Add(seat);
+    }
+
+    internal static bool WasManuallyRemoved(ulong seat) => manuallyRemoved.Contains(seat);
+
     internal static bool ReadyForAuto(ulong seat, out bool mapPending)
     {
         mapPending = false;
-        if (!RefreshHost() || pending is not null || !IsOnlyMissingSeat(seat)) return false;
+        if (!RefreshHost() || WasManuallyRemoved(seat) || pending is not null || !IsOnlyMissingSeat(seat)) return false;
         // Wait outside the native join until we can take a consistent snapshot.
         // The host rechecks the map and cursor again at capture and commit.
         mapPending = !SafeMap() || !LiveRejoinNativeGuest.TryReadCursor(RunManager.Instance, out _);
@@ -258,6 +269,7 @@ internal static class LiveRejoinSession
             nativeRejoin!.Invoke(lobby,[work.Original,sender]);
             if(h.ConnectedPeers.Any(p=>p.peerId==sender && p.readyForBroadcasting))
             {
+                manuallyRemoved.Remove(sender);
                 EasyTierSteamInvites.ClearMapRequest(h);
                 Send(h,sender,LiveRejoinStep.Accepted,work.Attempt);
             }
@@ -417,6 +429,7 @@ internal static class LiveRejoinSession
         EasyTierSession.Lease? lease=null;
         GuestWork? guest=null;
         JoinFlow? flow=null;
+        LiveRejoinLoad? load=null;
         bool success=false;
         try
         {
@@ -451,53 +464,61 @@ internal static class LiveRejoinSession
             long until=Now+WindowMs;
             guest.Game=NGame.Instance;
             restoring=guest;
-            Task load;
+            bool Allowed()=>ReferenceEquals(restoring,guest) && ReferenceEquals(NGame.Instance,guest.Game) &&
+                (RunManager.Instance.NetService is not { } current || ReferenceEquals(current,client)) &&
+                client.IsConnected && !guest.Rejected && Now<until;
+            load=new LiveRejoinLoad(until,Allowed,()=>client.Update());
             if(combatExperiment && guest.Replay.Started)
             {
                 curtain.Status("正在追上这场战斗…");
                 var battle=guest.Replay.Finish();
                 var replay=battle.ReadNative();
-                bool Allowed()=>client.IsConnected && !guest.Rejected && Now<until;
+                Task replayTask;
                 if(battle.Pending is { } choice)
                 {
                     if(!pendingChoiceExperiment || choice.Seat!=client.NetId)
                         throw new InvalidOperationException("This client did not opt into pending selector handover.");
-                    load=CombatJoinNativeReplay.RestorePending(client,replay,battle.Cursor,battle.StateDigest,choice,Allowed);
+                    replayTask=CombatJoinNativeReplay.RestorePending(client,replay,battle.Cursor,battle.StateDigest,choice,Allowed);
                 }
-                else load=CombatJoinNativeReplay.Restore(client,replay,battle.Cursor,battle.StateDigest,Allowed);
+                else replayTask=CombatJoinNativeReplay.Restore(client,replay,battle.Cursor,battle.StateDigest,Allowed);
+                await load.WaitAsync(replayTask);
             }
             else if(guest.Cursor is { } cursor)
-                load=LiveRejoinNativeGuest.Restore(client,reply.serializableRun,cursor);
+                await LiveRejoinNativeGuest.Restore(client,reply.serializableRun,cursor,load);
             else throw new InvalidOperationException("Live rejoin reply has no verified cursor.");
-            while(!load.IsCompleted)
-            {
-                if(client.IsConnected && !guest.Rejected && Now<until)client.Update();
-                else
-                {
-                    guest.Rejected=true;
-                    curtain.Status("归队中止，正在等待游戏收尾…");
-                    // A native scene task cannot be abandoned while it can
-                    // still install UI later. Keep the local curtain scoped.
-                    break;
-                }
-                await Task.WhenAny(load,Task.Delay(16));
-            }
-            await load;
-            if(guest.Rejected || !client.IsConnected || Now>=until)throw new TimeoutException();
+            load.Check();
+            if(!ReferenceEquals(RunManager.Instance.NetService,client))throw new OperationCanceledException();
             Send(client,client.HostNetId,LiveRejoinStep.Ready,attempt);
             while(!guest.Accepted && !guest.Rejected && client.IsConnected && Now<until)
             { client.Update(); await Task.Delay(16); }
-            if(!guest.Accepted || guest.Rejected || !client.IsConnected)throw new TimeoutException();
+            load.Check();
+            if(!guest.Accepted || !ReferenceEquals(RunManager.Instance.NetService,client))throw new TimeoutException();
             restoring=null;
             JoinFriendScreenPatches.RememberJoinedRoom(room);
             success=true;
         }
         catch(Exception ex)
         {
+            if(guest is not null)guest.Rejected=true;
             if(ReferenceEquals(restoring,guest))restoring=null;
             Log.Warn("SpireLink live rejoin failed: "+ex.GetType().Name);
-            if(guest is { } w && ReferenceEquals(RunManager.Instance.NetService,w.Client) && NGame.Instance is { } game)
-                try { await game.ReturnToMainMenu(); } catch(Exception recovery) { Log.Warn("Live rejoin menu recovery: "+recovery.GetType().Name); }
+            bool stopRetry=load?.Unfinished==true;
+            if(guest is { Game: { } game } w && ReferenceEquals(game,NGame.Instance) &&
+                ReferenceEquals(RunManager.Instance.NetService,w.Client) && !RunManager.Instance.IsCleaningUp)
+            {
+                try
+                {
+                    w.Curtain?.Status("归队中止，正在返回主菜单…");
+                    await LiveRejoinLoad.ReturnToMenuAsync(game.ReturnToMainMenu());
+                }
+                catch(Exception recovery)
+                {
+                    stopRetry=true;
+                    Log.Warn("Live rejoin menu recovery: "+recovery.GetType().Name);
+                }
+            }
+            if(automatic && stopRetry && guest is not null)
+                EasyTierSteamInvites.StopUnfinishedJoin(guest.Client);
             if(!automatic) LanConnectPopupUtil.ShowInfo("未能归队。请等房主完成当前房间，再尝试重进；房主进度未回档。");
         }
         finally

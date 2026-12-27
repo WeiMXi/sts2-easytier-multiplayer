@@ -114,4 +114,51 @@ for(int cycle=0;cycle<100;cycle++)
     if(seatWins.Any(x=>x!=1)) throw new Exception($"Grant contention failed in cycle {cycle}");
 }
 Check(true,"100 full-room rejoin cycles, exactly one winner per seat");
+
+var assets = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+int pumps = 0;
+var normal = new LiveRejoinLoad(Environment.TickCount64 + 5000, () => true, () =>
+{
+    if (++pumps == 2) assets.SetResult();
+});
+await normal.WaitAsync(assets.Task);
+await normal.WaitAsync(Task.CompletedTask);
+Check(pumps == 2 && !normal.Unfinished, "keep networking alive while native assets load");
+
+var stuck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var bounded = new LiveRejoinLoad(Environment.TickCount64 + 80, () => true, () => { });
+bool ready = false;
+async Task RestoreMap()
+{
+    await bounded.WaitAsync(stuck.Task);
+    ready = true;
+}
+var restore = RestoreMap();
+Check(await Task.WhenAny(restore, Task.Delay(3000)) == restore, "stalled map cannot hold the join open");
+try { await restore; throw new Exception("Expected snapshot timeout"); }
+catch (TimeoutException) { }
+stuck.SetResult();
+Check(bounded.Unfinished && !ready, "late map completion cannot send Ready");
+try { await bounded.WaitAsync(Task.CompletedTask); throw new Exception("Expected expired deadline"); }
+catch (TimeoutException) { Check(true, "another load step does not reset the snapshot deadline"); }
+
+bool connected = true;
+var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var dropped = new LiveRejoinLoad(Environment.TickCount64 + 5000, () => connected, () => connected = false);
+try { await dropped.WaitAsync(disconnected.Task); throw new Exception("Expected disconnect"); }
+catch (OperationCanceledException) { Check(dropped.Unfinished, "stop on disconnect even when the native task never completes"); }
+disconnected.SetException(new InvalidOperationException("late native fault"));
+var rejected = new LiveRejoinLoad(Environment.TickCount64 + 5000, () => false, () => { });
+try { await rejected.WaitAsync(Task.CompletedTask); throw new Exception("Expected rejection"); }
+catch (OperationCanceledException) { Check(!rejected.Unfinished, "recheck ownership even on synchronous success"); }
+var failure = new InvalidOperationException("asset failure");
+try { await normal.WaitAsync(Task.FromException(failure)); throw new Exception("Expected load failure"); }
+catch (InvalidOperationException ex) { Check(ex == failure && !normal.Unfinished, "preserve the native load exception"); }
+
+var menu = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var cleanup = LiveRejoinLoad.ReturnToMenuAsync(menu.Task);
+Check(await Task.WhenAny(cleanup, Task.Delay(LiveRejoinLoad.MenuTimeoutMs + 3000)) == cleanup,
+    "stalled menu transition cannot hold the curtain open");
+try { await cleanup; throw new Exception("Expected menu timeout"); }
+catch (TimeoutException) { menu.SetResult(); }
 Console.WriteLine($"{passed}/{passed} checks.");

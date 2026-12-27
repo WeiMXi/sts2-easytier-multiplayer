@@ -2,10 +2,9 @@ namespace Sts2LanConnect.Scripts;
 
 // Tied to one native combat barrier. Heartbeats can remain healthy while a
 // different player is still loading or the host has yet to publish the RNG.
-internal sealed class CombatSyncWait(Task barrier, long started)
+internal sealed class CombatSyncWait(Task barrier, long started, bool recoveryGrace)
 {
     internal const long ShowAfterMs = 2_500;
-    internal const long OfferAfterMs = 30_000;
     private const long ConfirmMs = 6_000;
     private long _changedAt;
     private long _confirmUntil;
@@ -34,13 +33,19 @@ internal sealed class CombatSyncWait(Task barrier, long started)
     // may leave its own connection but cannot select or evict another player.
     internal ulong? Target(long now, ulong local, bool host)
     {
-        if (!Visible(now) || now - _changedAt < OfferAfterMs ||
+        // The host must allow the full recovery window after the latest
+        // progress. A guest can still choose to leave on the original timer.
+        long delay = host && recoveryGrace ? EasyTierRunRecoveryState.GuestTimeoutMaxMs
+            : EasyTierRunRecoveryState.NativeGuestTimeoutMaxMs;
+        if (!Visible(now) || now - _changedAt < delay ||
             !_players.Contains(local) || Missing.Contains(local)) return null;
         if (!host) return local;
         return Missing.Length == 1 ? Missing[0] : null;
     }
 
-    internal bool Confirming(long now, ulong id) => _armed == id && now < _confirmUntil;
+    internal void CancelConfirmation() => _armed = null;
+
+    internal bool Confirming(long now, ulong id) => !barrier.IsCompleted && _armed == id && now < _confirmUntil;
 
     internal bool Confirm(long now, ulong local, bool host, ulong expected)
     {

@@ -254,7 +254,8 @@ internal static partial class EasyTierSteamInvites
                     _mapRequestedHost = host;
                     _mapRequestedUntil = now + 5_000;
                 }
-                Send(sender, LiveDeny + nonce + (mapPending ? " map" : " seat"));
+                string reason = LiveRejoinSession.WasManuallyRemoved(originalSeat) ? " removed" : mapPending ? " map" : " seat";
+                Send(sender, LiveDeny + nonce + reason);
                 return;
             }
             _mapRequestedHost = host;
@@ -306,6 +307,7 @@ internal static partial class EasyTierSteamInvites
             string help = remainder switch
             {
                 "run" => "房主对局已变化，已停止自动归队。",
+                "removed" => "房主已移除该席位，已停止自动归队。",
                 "binding" => "房主没有记录这个 Steam 账号对应的原角色。请在下次续局大厅请房主核对并绑定席位。",
                 "store" => "房主无法读取已绑定的续局席位。本次重连没有影响当前对局。",
                 _ => "原席位仍在线或当前无法重连。若刚掉线，请等旧连接释放后重试。"
