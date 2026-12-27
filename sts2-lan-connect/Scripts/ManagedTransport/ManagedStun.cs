@@ -261,7 +261,7 @@ internal static class ManagedStun
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TotalDiscoverBudgetMs);
         Result first = new(null,0), second = new(null,0), third = new(null,0), v6 = new(null,0);
-        IPEndPoint? lan = LocalLanEndpoint(udp);
+        // Lab peers share a machine. A real LAN candidate would bypass the simulated NAT outage.
         try
         {
             first=await Discover(udp,fixture,budget.Token);
@@ -275,7 +275,7 @@ internal static class ManagedStun
                 v6=await Discover(udp,v6Fixture,budget.Token);
         }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested){}
-        return Merge(first,second,third,v6,lan,null);
+        return Merge(first,second,third,v6,null,null);
     }
 #endif
 
