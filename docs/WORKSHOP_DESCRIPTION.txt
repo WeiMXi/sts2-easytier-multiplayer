@@ -44,7 +44,7 @@
 
 [h2]👁 实验观战与 💰 队友借钱[/h2]
 
-- [b]原生 3D 只读观战[/b]（房主高级设置开启，默认关闭）：观战者随时粘贴房间码加入聊天室，待房主进入选路地图安全点后自动切入只读 3D 视角，不占席位、不影响存档与锁步。
+- [b]标准与恐惧模式 3D 只读观战[/b]（房主高级设置开启，默认关闭）：观战者随时粘贴房间码加入聊天室，待房主进入选路地图安全点后自动切入只读 3D 视角，不占席位、不影响存档与锁步。
 - [b]队友之间借钱[/b]（房主高级设置开启，默认关闭）：非战斗期间在聊天面板「借钱」页签发起借款，经对方同意并由房主核验后全队同步转账。可选开启 [b][税务] 诅咒牌[/b]：每次借款塞入一张带「永恒（没人可以逃税。）」的 [税务] 牌，总税额为借款 5% 向 10 上取整，回合末仍在手牌扣 10 金，收齐后从手牌与牌组永久删除。
 
 [h2]📊 按 F9，看看谁在卡[/h2]
@@ -63,7 +63,7 @@
 
 [h2]📦 安装说明[/h2]
 
-当前版本 [b]0.2.59[/b]（Steam 创意工坊与 GitHub 手动安装版共用同一套文件）
+当前版本 [b]0.2.62[/b]，优化 F9，修复代操与原地 SL。工坊与手动版文件相同。
 
 - 请确保全队使用相同的游戏版本和 Mod 版本。
 - 若曾手动安装旧版，请先移除后再用工坊版。
@@ -93,7 +93,7 @@ Plan moves in team chat—messages sent during combat also pop up as native spee
 Enable Experimental Spectating (host-side, off by default) for read-only 3D spectating at map checkpoints. Host can also opt into Experimental Teammate Loans (non-combat gold lending in the chat panel) with an optional Eternal [Tax] curse (5% rounded up to 10, -10 Gold at end of turn in hand, permanently removed once paid off).
 
 [h2]📦 Installation[/h2]
-Current version [b]0.2.59[/b]. Steam Workshop and GitHub installs share identical game files. Match game and mod versions and install only one copy.
+Current version [b]0.2.62[/b]. Steam Workshop and GitHub installs share identical game files. Match game and mod versions and install only one copy.
 
 [h2]❤️ Source and credits[/h2]
 SpireLink (formerly STS2 LAN Connect · EasyTier) is built on [url=https://github.com/emptylower/Slay-the-Spire-2-multiplayer-LAN-mod]STS2 LAN Connect by Yang LIU[/url], with thanks to the [url=https://github.com/EasyTier/EasyTier]EasyTier project[/url].

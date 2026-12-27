@@ -198,7 +198,7 @@ internal static class RoomTopologySession
         long now = Environment.TickCount64;
         if (now < _nextSend) return;
         _nextSend = now + Interval;
-        var members = host.ConnectedPeers.Where(x=>x.readyForBroadcasting && x.peerId != 0)
+        var members = host.ConnectedPeers.Where(x=>x.readyForBroadcasting && x.peerId != 0 && !SpectatorSession.IsHostSpectator(x.peerId))
             .Select(x=>x.peerId).Distinct().Order().Take(RoomTopologyMessage.MaxGuests).ToArray();
         if (members.Length == 0) return;
         try

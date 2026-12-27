@@ -77,8 +77,8 @@ internal static class EasyTierSession
             if (ManagedProof.ManagedStun.FixtureServer is null) return; // no public egress in lab builds
 #endif
             var peers = service is NetHostGameService host
-                ? host.ConnectedPeers.Where(p=>p.readyForBroadcasting).Select(p=>p.peerId).Take(15).ToArray()
-                : service is NetClientGameService {HostNetId:not 0} guest ? new[]{guest.HostNetId} : [];
+                ? host.ConnectedPeers.Where(p=>p.readyForBroadcasting && !SpectatorSession.IsHostSpectator(p.peerId)).Select(p=>p.peerId).Take(15).ToArray()
+                : service is NetClientGameService {HostNetId:not 0} guest && !SpectatorSession.IsBusy ? new[]{guest.HostNetId} : [];
             foreach (ulong id in Retries.Keys.Where(id => !peers.Contains(id)).ToArray()) Retries.Remove(id);
             foreach(ulong id in DirectPairs.Keys.Where(id=>!peers.Contains(id)).ToArray())
             {

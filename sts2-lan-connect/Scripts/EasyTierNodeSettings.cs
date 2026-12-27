@@ -158,7 +158,7 @@ internal static partial class EasyTierNodeSettings
             Name = "ExperimentalSpectator",
             Text = "实验性：允许观战（地图安全点进入原生 3D 只读视角，默认关闭）",
             ButtonPressed = LanConnectConfig.ExperimentalSpectator,
-            TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，其他玩家可在加入界面粘贴房间码以只读观战身份在选路地图接入当前对局观看实时 3D 画面，不占席位、不影响存档与锁步。"
+            TooltipText = "支持标准和恐惧模式（不含自定义对局，仅房主侧生效，默认关闭）。开启后，其他玩家可在加入界面粘贴房间码以只读观战身份在选路地图接入当前对局观看实时 3D 画面，不占席位、不影响存档与锁步。"
         };
         advanced.AddChild(spectator);
         var teammateLoan = new CheckBox
@@ -737,6 +737,7 @@ internal static partial class EasyTierNodeSettings
             panel.Position = (view - panel.Size) / 2;
         }
         overlay.Resized += Fit;
+        HudInitialText.PreparePanel(panel);
         tree.Root.AddChild(layer);
         Fit();
         cancel.GrabFocus();

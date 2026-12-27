@@ -227,6 +227,13 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     public override void _Process(double delta)
     {
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { UpdateHud(delta); }
+        finally { RuntimeTimings.Mark("hud", start); }
+    }
+
+    private void UpdateHud(double delta)
+    {
         _untilState -= delta;
         var endpoint = _source;
         if (_untilState <= 0)
@@ -330,7 +337,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             // Coalesce with any pending snapshot refresh instead of forcing
             // back-to-back full HUD renders on the same tick window.
             if (show && _open && _source is not null)
-                RequestPaint();
+                _paintAfter = _poll.PaintDelay(_paintAfter, _layouts[_tab] != null, _job != null);
         }
         _poll.Advance(delta);
         if (_source is null) return;
@@ -693,7 +700,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
     private void RequestPaint()
     {
         // Reopen immediately with the last rendered view; first population happens after the next frames.
-        if (_paintAfter < 0) _paintAfter = .05;
+        _paintAfter = _poll.PaintDelay(_paintAfter, qualityOnly: false, pending: false);
     }
 
     private void ClearView(int tab)
@@ -1175,7 +1182,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             peer.Public ? new Color("#443657") : peer.Local ? new Color("#29495b") : new Color("#294540")));
         Quality quality = QualityForPeer(peer);
         Label? ping = null, loss = null;
-        var detailsToggle = new Button { Name = "EasyTierConnectionDetailsToggle", Text = "详情",
+        var detailsToggle = new Button { Name = "EasyTierConnectionDetailsToggle",
             Flat = true, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter, FocusMode = Control.FocusModeEnum.None };
         detailsToggle.AddThemeFontSizeOverride("font_size", 12);
         foreach (string state in new[] { "normal", "hover", "pressed", "focus" })
@@ -1355,7 +1362,6 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         diagnostic.Visible = peer.ManagedDetail is not null;
         detail.AddChild(diagnostic);
         stack.AddChild(detail);
-        detailsToggle.Text = detail.Visible ? "收起" : "详情";
         detailsToggle.Pressed += () =>
         {
             detail.Visible = !detail.Visible;
@@ -1405,6 +1411,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             if (diagnostic.Visible != (updated.ManagedDetail is not null)) diagnostic.Visible = updated.ManagedDetail is not null;
         });
         _detailGrid!.AddChild(card);
+        detailsToggle.Text = detail.Visible ? "收起" : "详情";
     }
 
     private PanelContainer ConnectBadge(string text, Color color, Color background, int maxWidth = 175)
@@ -1428,7 +1435,8 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
 
     internal static Label MakeLabel(Font font, string value, int size, Color color)
     {
-        var result = new Label { Text = value, MouseFilter = Control.MouseFilterEnum.Ignore };
+        var result = new Label { MouseFilter = Control.MouseFilterEnum.Ignore };
+        HudInitialText.Initialize(result, value);
         result.AddThemeFontOverride("font", font);
         result.AddThemeFontSizeOverride("font_size", size);
         result.AddThemeColorOverride("font_color", color);

@@ -42,7 +42,25 @@ if (args is [var summaryPath, var verbosePath])
     return;
 }
 
+var cadence = new RuntimeCadence();
+int lifeCount = 0, routeCount = 0, uiCount = 0, collisions = 0;
+for (int i = 0; i < 600; i++)
+{
+    var step = cadence.Advance(1d / 60);
+    if (step.Lifecycle) lifeCount++;
+    if (step.Routes) routeCount++;
+    if (step.Ui) uiCount++;
+    if (step.Lifecycle && step.Routes || step.Routes && step.Ui || step.Ui && step.Lifecycle) collisions++;
+}
+Check(lifeCount == 41 && routeCount == 40 && uiCount == 40 && collisions == 0,
+    "initial lifecycle check plus staggered 4 Hz work over ten seconds");
+Check(cadence.Advance(4.75) == (true, true, true) && cadence.Advance(0) == (false, false, false),
+    "long frame does not queue duplicate catch-up work");
 var poll = new EasyTierHudPollCadence();
+Check(poll.PaintDelay(-1, true, true) == .2 && poll.PaintDelay(.13, true, true) == .13 &&
+    poll.PaintDelay(.13, false, false) == .05 && poll.PaintDelay(.02, false, false) == .02,
+    "nearby quality updates merge with pending polls without delaying navigation");
+
 Check(!poll.TryTake(expanded: false, pending: false) && poll.TryTake(expanded: true, pending: false),
     "collapsed network panel does not start a CLI query, but first open is immediate");
 poll.Advance(2);

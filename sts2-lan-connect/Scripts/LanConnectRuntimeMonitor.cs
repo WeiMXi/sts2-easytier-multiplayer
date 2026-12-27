@@ -13,9 +13,12 @@ namespace Sts2LanConnect.Scripts;
 internal sealed partial class LanConnectRuntimeMonitor : Node
 {
     private const string MonitorName = "Sts2LanConnectRuntimeMonitor";
-    private const double ScanIntervalSeconds = 0.25d;
-
-    private double _timeUntilScan;
+    private readonly RuntimeCadence _cadence = new();
+    private readonly RuntimeUiIndex _ui = new(static node => node is
+        NJoinFriendScreen or NDreadScreen or NMultiplayerSubmenu or NMultiplayerHostSubmenu or
+        NRemoteLobbyPlayerContainer or NRemoteLoadLobbyPlayerContainer or NSettingsScreen or
+        NPauseMenu or NGlobalUi or NMultiplayerPlayerStateContainer or NRemoteLobbyPlayer or
+        NMultiplayerPlayerState);
     private EasyTierNetworkHud _networkHud = null!;
     private long _lastFrameAt;
     private long _lastUiGapAt;
@@ -28,7 +31,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
     public override void _Ready()
     {
         ProcessMode = ProcessModeEnum.Always;
-        _timeUntilScan = 0d;
+        _ui.Attach(GetTree());
         _networkHud = new EasyTierNetworkHud { Name = "Sts2EasyTierNetworkHud" };
         AddChild(_networkHud);
         Log.Info("sts2_lan_connect runtime monitor ready.");
@@ -39,6 +42,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         // Tear down on the game thread, even if a UI callback fails during shutdown.
         try
         {
+            _ui.Detach();
             LanLobbyCharacterAssignmentUi.Clear();
             EasyTierLobbyRoomCode.Clear();
             EasyTierGameQuality.Clear();
@@ -61,51 +65,59 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
     public override void _Process(double delta)
     {
         long now = Stopwatch.GetTimestamp();
-        if (_lastFrameAt != 0)
-        {
-            double frameGap = Stopwatch.GetElapsedTime(_lastFrameAt, now).TotalMilliseconds;
-            if (frameGap >= 250 && (_lastUiGapAt == 0 || Stopwatch.GetElapsedTime(_lastUiGapAt, now).TotalSeconds >= 3)
-                && EasyTierSession.GetHudGameService() is { IsConnected: true })
-            {
-                _lastUiGapAt = now;
-                EasyTierDiagnostics.FrameGap((int)System.Math.Min(frameGap, 60_000),
-                    _networkHud.IsExpanded, LanChatPanel.IsAnyTranscriptVisible);
-            }
-        }
+        double gap = _lastFrameAt == 0 ? 0 : Stopwatch.GetElapsedTime(_lastFrameAt, now).TotalMilliseconds;
+        bool report = gap >= 250 && (_lastUiGapAt == 0 || Stopwatch.GetElapsedTime(_lastUiGapAt, now).TotalSeconds >= 3)
+            && EasyTierSession.GetHudGameService() is { IsConnected: true };
+        if (report) _lastUiGapAt = now;
+        RuntimeTimings.FinishFrame(now, gap, report, _networkHud.IsExpanded, LanChatPanel.IsAnyTranscriptVisible);
         _lastFrameAt = now;
+
+        // Preserve per-frame ordering for gameplay, message pumps and reload barriers.
         EasyTierDiagnostics.Tick();
+        now = RuntimeTimings.Mark("storage", now);
         LanChatSync.Tick();
         LanCombatLog.Tick();
         LanLoanSync.Tick();
         LanProxySync.Tick();
         LanPlayerProfileSync.Tick(delta);
+        now = RuntimeTimings.Mark("game_sync", now);
         SteamBackupSession.Tick();
+        now = RuntimeTimings.Mark("steam", now);
         InPlaceReloadSession.Tick();
         LiveRejoinSession.Tick();
         SpectatorSession.Tick();
+        now = RuntimeTimings.Mark("reload_rejoin_spectator", now);
 
-        _timeUntilScan -= delta;
-        if (_timeUntilScan > 0d)
+        var due = _cadence.Advance(delta);
+        if (due.Lifecycle)
         {
-            return;
+            EasyTierSession.TickLifecycle();
+            EasyTierRunRecovery.Tick();
+            CombatSyncRecovery.Tick();
+            EasyTierResumeLobby.Tick();
+            EasyTierSteamInvites.Tick();
+            now = RuntimeTimings.Mark("lifecycle", now);
         }
-
-        _timeUntilScan = ScanIntervalSeconds;
-        LanTaxCurseCard.EnsureLocalizationInstalled();
-        EasyTierSession.TickLifecycle();
-        EasyTierSession.TickDirectConnections();
-        EasyTierRunRecovery.Tick();
-        CombatSyncRecovery.Tick();
-        EasyTierResumeLobby.Tick();
-        LanLobbyCharacterAssignmentUi.Tick();
-        EasyTierLobbyRoomCode.Tick();
-        EasyTierConnectProgress.Tick();
-        SpectatorOverlay.Tick();
-        LanProxyBanner.Tick();
-        EasyTierSteamInvites.Tick();
-        EasyTierGameQuality.Refresh();
-        RunNetworkAwards.Tick();
-        ScanTree();
+        if (due.Routes)
+        {
+            EasyTierSession.TickDirectConnections();
+            now = RuntimeTimings.Mark("direct", now);
+            EasyTierGameQuality.Refresh();
+            RunNetworkAwards.Tick();
+            now = RuntimeTimings.Mark("quality", now);
+        }
+        if (due.Ui)
+        {
+            LanTaxCurseCard.EnsureLocalizationInstalled();
+            LanLobbyCharacterAssignmentUi.Tick();
+            EasyTierLobbyRoomCode.Tick();
+            EasyTierConnectProgress.Tick();
+            SpectatorOverlay.Tick();
+            LanProxyBanner.Tick();
+            now = RuntimeTimings.Mark("overlays", now);
+            _ui.Visit(RefreshNode);
+            RuntimeTimings.Mark("controls", now);
+        }
     }
 
     private static void InstallDeferred()
@@ -129,19 +141,8 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         Log.Info("sts2_lan_connect runtime monitor installed.");
     }
 
-    private void ScanTree()
+    private static void RefreshNode(Node node)
     {
-        if (Engine.GetMainLoop() is not SceneTree tree || tree.Root == null)
-        {
-            return;
-        }
-
-        ScanNode(tree.Root);
-    }
-
-    private void ScanNode(Node node)
-    {
-        if (node is EasyTierNetworkHud or LanChatPanel or EasyTierRunRosterQuality or EasyTierRosterQuality) return;
         if (node is NJoinFriendScreen joinScreen)
         {
             JoinFriendScreenPatches.ScheduleEnsureLanJoinControls(joinScreen, "runtime_monitor");
@@ -195,13 +196,6 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         {
             LanPlayerProfileSync.ApplyDisplayName(multiplayerPlayerState);
             EasyTierRunRosterQuality.Refresh(multiplayerPlayerState);
-        }
-
-        if (node.GetChildCount() == 0) return;
-
-        foreach (Node child in node.GetChildren())
-        {
-            ScanNode(child);
         }
     }
 }

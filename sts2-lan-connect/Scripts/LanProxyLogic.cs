@@ -52,9 +52,11 @@ internal sealed class LanProxyBook
         lock (_gate) return _policy.Enabled && _takenOver.Contains(playerId);
     }
 
-    internal ulong[] SnapshotTakenOver()
+    internal void CopyTakeovers(List<ulong> ids)
     {
-        lock (_gate) return _policy.Enabled ? _takenOver.Order().ToArray() : [];
+        ids.Clear();
+        lock (_gate)
+            if (_policy.Enabled) ids.AddRange(_takenOver);
     }
 
     internal bool SetTakeover(ulong targetPlayerId, bool active)
@@ -70,6 +72,27 @@ internal sealed class LanProxyBook
     }
 
     internal bool ClearPlayer(ulong playerId) => SetTakeover(playerId, false);
+
+    internal delegate bool SubmitAction(out string error);
+
+    // A failed submission must release only the takeover created for this action.
+    internal bool TryWithTakeover(ulong id, Func<ulong, bool, bool> broadcast, SubmitAction submit, out string error)
+    {
+        if (IsTakenOver(id)) return submit(out error);
+        error = "无法同步代管状态，请检查连接。";
+        if (!SetTakeover(id, true)) return false;
+        bool submitted = false;
+        try
+        {
+            if (!broadcast(id, true)) return false;
+            submitted = submit(out error);
+            return submitted;
+        }
+        finally
+        {
+            if (!submitted && ClearPlayer(id)) broadcast(id, false);
+        }
+    }
 
     // Clears local takeover before sending ReclaimControl and rolls it back if
     // the network send fails so local UI/fences never split-brain from the host.

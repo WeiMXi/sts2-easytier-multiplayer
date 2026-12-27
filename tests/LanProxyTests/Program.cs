@@ -19,15 +19,34 @@ Check(book.SetPolicy(new LanProxyPolicy(true)), "enabling policy updates book");
 Check(!book.SetPolicy(new LanProxyPolicy(true)), "idempotent policy set returns false");
 Check(book.SetTakeover(200, true) && book.IsTakenOver(200), "takeover activates for teammate");
 Check(!book.SetTakeover(200, true), "duplicate takeover is idempotent");
-Check(book.SetTakeover(300, true) && book.SnapshotTakenOver().SequenceEqual([200UL, 300UL]),
+var takenIds = new List<ulong> { 999UL };
+Check(book.SetTakeover(300, true), "second teammate takeover");
+book.CopyTakeovers(takenIds);
+Check(takenIds.Order().SequenceEqual([200UL, 300UL]),
     "multiple teammates can be taken over independently");
 
 // Reclaiming / clearing one teammate leaves the other intact.
 Check(book.ClearPlayer(200) && !book.IsTakenOver(200) && book.IsTakenOver(300),
     "clearing one player preserves other taken-over players");
 
+var transitions = new List<bool>();
+bool Publish(ulong id, bool active) { transitions.Add(active); return true; }
+bool Decline(out string error) { error = "queue unavailable"; return false; }
+Check(!book.TryWithTakeover(200, Publish, Decline, out var reason) && reason == "queue unavailable" &&
+    !book.IsTakenOver(200) && transitions.SequenceEqual([true, false]), "failed action releases its temporary takeover");
+transitions.Clear();
+Check(!book.TryWithTakeover(300, Publish, Decline, out _) && book.IsTakenOver(300) && transitions.Count == 0,
+    "failed action preserves a prior takeover");
+Check(!book.TryWithTakeover(200, (_, _) => false, (out string _) => throw new Exception("unexpected action"), out _) &&
+    !book.IsTakenOver(200), "failed takeover broadcast stops submission");
+try { book.TryWithTakeover(200, Publish, (out string _) => throw new InvalidOperationException("queue"), out _); }
+catch (InvalidOperationException e) when (e.Message == "queue") { }
+Check(!book.IsTakenOver(200) && transitions.SequenceEqual([true, false]), "exception also releases temporary takeover");
+
 // Disabling policy clears all active takeovers.
-Check(book.SetPolicy(new LanProxyPolicy(false)) && !book.IsTakenOver(300) && book.SnapshotTakenOver().Length == 0,
+Check(book.SetPolicy(new LanProxyPolicy(false)), "disable policy");
+book.CopyTakeovers(takenIds);
+Check(!book.IsTakenOver(300) && takenIds.Count == 0,
     "disabling policy clears all takeovers");
 
 // Generation bumps on reset and notices stay bounded.

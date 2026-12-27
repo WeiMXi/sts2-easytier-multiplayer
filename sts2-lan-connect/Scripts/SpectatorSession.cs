@@ -52,9 +52,9 @@ internal static class SpectatorSession
         // A zero attempt reserves an unready connection until its first request.
         internal readonly ulong Attempt = attempt;
         internal readonly long RequestDeadline = Now + RequestWindowMs;
-        internal long SnapshotDeadline;
+        internal long SnapshotDeadline, NextCapture;
         internal bool SnapshotSent;
-        internal bool Active;
+        internal bool Active, Closing;
         internal LiveRejoinNativeGuest.Cursor Cursor;
         internal byte[] Fingerprint = [];
     }
@@ -75,17 +75,26 @@ internal static class SpectatorSession
     internal static bool IsWaiting => Volatile.Read(ref _waiting);
     internal static bool IsLeaving => Volatile.Read(ref _leaving) != 0;
     internal static bool IsCancelRequested => Volatile.Read(ref _cancelRequested) != 0;
-    internal static bool IsBusy => Volatile.Read(ref _connecting) || IsWaiting || IsSpectating || IsLeaving;
+    internal static bool IsConnecting => Volatile.Read(ref _connecting);
+    internal static bool IsBusy => IsConnecting || IsWaiting || IsSpectating || IsLeaving;
     internal static ulong WatchedSeat => Volatile.Read(ref _watchedSeat);
     internal static int ActiveHostSpectatorCount => HostSpectators.Values.Count(s => s.Active);
     internal static bool IsHostSpectator(ulong peerId) => HostSpectators.ContainsKey(peerId);
 
+    internal static bool IsWaitingPeer(NetHostGameService host, ulong id) =>
+        ReferenceEquals(_host, host) && HostSpectators.TryGetValue(id, out var peer) &&
+        peer.Attempt != 0 && !peer.Active && !peer.Closing;
+
     private static long Now => System.Environment.TickCount64;
+
+    // Admission and snapshot delivery must agree on the supported room modes.
+    private static bool SupportsRun(RunState state) =>
+        !state.IsCustomGame && state.GameMode is GameMode.Standard or GameMode.Dread;
 
     internal static NetHostGameService? ActiveHost =>
         _installed && LanConnectConfig.ExperimentalSpectator &&
         RunManager.Instance is { IsInProgress: true, HasRunEnded: false } run &&
-        run.DebugOnlyGetState() is { GameMode: GameMode.Standard, IsCustomGame: false } &&
+        run.DebugOnlyGetState() is { } state && SupportsRun(state) &&
         run.NetService is NetHostGameService { IsConnected: true } h &&
         EasyTierSession.GetRoomForService(h, true) is not null ? h : null;
 
@@ -176,6 +185,7 @@ internal static class SpectatorSession
             !host.ConnectedPeers.Any(p => p.peerId == __0 && !p.readyForBroadcasting) ||
             HostSpectators.Count >= MaxSpectators) return true;
 
+        Log.Info($"SpireLink spectator handshake opened in {state.GameMode}.");
         HostSpectators[__0] = new HostSpectator(__0, 0);
         return false;
     }
@@ -207,7 +217,7 @@ internal static class SpectatorSession
 
     // Intercepts packets from known spectators (active or waiting) AND SpectatorFrame requests
     // from newly connected non-player peers. Spectators may only send SpectatorFrame, chat,
-    // profile sync, or Steam backup hello—never native gameplay actions or votes.
+    // or profile sync. Never forward native gameplay actions or votes.
     private static bool BeforeHostPacket(NetHostGameService __instance, ulong __0, byte[] __1, NetTransferMode __2)
     {
         bool knownSpectator = ReferenceEquals(_host, __instance) && HostSpectators.ContainsKey(__0);
@@ -230,7 +240,7 @@ internal static class SpectatorSession
                 return false;
             }
             if (knownSpectator)
-                return HostSpectators[__0].Attempt != 0 && message is (LanChatMessage or LanPlayerProfileMessage);
+                return HostSpectators[__0] is { Attempt: not 0, Closing: false } && message is (LanChatMessage or LanPlayerProfileMessage);
         }
         catch (Exception ex)
         {
@@ -252,35 +262,37 @@ internal static class SpectatorSession
             return;
         }
 
+        if (!HostSpectators.TryGetValue(sender, out var peer) || peer.Closing) return;
         if (frame.Step == SpectatorStep.Request)
         {
-            if (!HostSpectators.TryGetValue(sender, out var pending) || pending.Attempt != 0) return;
-            if (Now >= pending.RequestDeadline)
+            if (peer.Attempt != 0) return;
+            if (Now >= peer.RequestDeadline)
             {
                 RejectHostSpectator(h, sender, frame.Attempt);
                 return;
             }
             HostSpectators[sender] = new HostSpectator(sender, frame.Attempt);
+            Log.Info($"SpireLink spectator accepted in {state.GameMode}, waiting for a safe map.");
             SendHost(h, sender, SpectatorStep.Waiting, frame.Attempt);
             return;
         }
 
         if (frame.Step == SpectatorStep.Ready &&
-            HostSpectators.TryGetValue(sender, out var work) &&
-            work.SnapshotSent && !work.Active && work.Attempt == frame.Attempt)
+            peer.SnapshotSent && !peer.Active && peer.Attempt == frame.Attempt)
         {
+            var work = peer;
             var manager = RunManager.Instance;
-            if (Now >= work.SnapshotDeadline || manager is null || !SafeMap() ||
+            if (!state.Players.Any(p => p.NetId == frame.WatchedSeat) ||
+                Now >= work.SnapshotDeadline || manager is null || !SafeMap() ||
                 !LiveRejoinNativeGuest.TryReadSpectatorCursor(manager, out var cursor) ||
                 !SameCursor(work.Cursor, cursor) || !StillMatchesSnapshot(manager, work))
             {
-                // Return to automatic waiting for the next safe map checkpoint rather than disconnecting.
-                work.SnapshotSent = false;
-                work.SnapshotDeadline = 0;
-                work.Fingerprint = [];
-                SendHost(h, sender, SpectatorStep.Waiting, work.Attempt);
+                // Ready identifies an attempt, not a particular snapshot. Never
+                // replace a snapshot in flight under the same attempt ID.
+                RejectHostSpectator(h, sender, work.Attempt);
                 return;
             }
+            Log.Info($"SpireLink spectator activated in {state.GameMode}.");
             work.Active = true;
             h.SetPeerReadyForBroadcasting(sender);
             SendHost(h, sender, SpectatorStep.Active, work.Attempt);
@@ -292,7 +304,7 @@ internal static class SpectatorSession
         if (!_installed || !RefreshHost() || _host is not { IsConnected: true } h || HostSpectators.Count == 0) return;
         foreach (var work in HostSpectators.Values)
         {
-            if (work.Attempt == 0 || work.Active || work.Peer == senderId) continue;
+            if (work.Attempt == 0 || work.Active || work.Closing || work.Peer == senderId) continue;
             try { h.SendMessage(new LanChatMessage { text = text }, work.Peer); }
             catch { }
         }
@@ -300,9 +312,18 @@ internal static class SpectatorSession
 
     private static void RejectHostSpectator(NetHostGameService h, ulong peer, ulong attempt)
     {
-        HostSpectators.Remove(peer);
+        if (!HostSpectators.TryGetValue(peer, out var work) || work.Closing) return;
+        work.Closing = true;
+        // Retain the read-only filter until the transport confirms departure.
         try { SendHost(h, peer, SpectatorStep.Rejected, attempt); } catch { }
         try { h.DisconnectClient(peer, NetError.InvalidJoin, false, "Spectator handshake failed or expired."); } catch { }
+    }
+
+    private static bool HasPeer(NetHostGameService host, ulong id)
+    {
+        foreach (var peer in host.ConnectedPeers)
+            if (peer.peerId == id) return true;
+        return false;
     }
 
     internal static void Tick()
@@ -326,43 +347,51 @@ internal static class SpectatorSession
 
         if (!RefreshHost() || _host is not { } h || HostSpectators.Count == 0) return;
 
-        var connectedIds = h.ConnectedPeers.Select(p => p.peerId).ToHashSet();
-        foreach (var peerId in HostSpectators.Keys.ToArray())
+        // A disconnect callback can remove another peer inside this loop.
+        Span<ulong> ids = stackalloc ulong[MaxSpectators];
+        int count = 0;
+        foreach (var id in HostSpectators.Keys) ids[count++] = id;
+        foreach (var peerId in ids[..count])
         {
-            var work = HostSpectators[peerId];
-            if (!connectedIds.Contains(peerId))
+            if (!HostSpectators.TryGetValue(peerId, out var work)) continue;
+            if (!HasPeer(h, peerId))
             {
                 HostSpectators.Remove(peerId);
                 continue;
             }
+            if (work.Active || work.Closing) continue;
             if (work.Attempt == 0)
             {
                 if (Now >= work.RequestDeadline)
                     h.DisconnectClient(peerId, NetError.RunInProgress, false, "Spectator request timed out.");
                 continue;
             }
-            if (work.Active) continue;
             if (work.SnapshotSent)
             {
                 if (Now >= work.SnapshotDeadline || !SafeMap())
-                {
-                    work.SnapshotSent = false;
-                    work.SnapshotDeadline = 0;
-                    work.Fingerprint = [];
-                    SendHost(h, peerId, SpectatorStep.Waiting, work.Attempt);
-                }
+                    RejectHostSpectator(h, peerId, work.Attempt);
                 continue;
             }
 
-            var manager = RunManager.Instance;
-            if (manager is not null && SafeMap() && LiveRejoinNativeGuest.TryCaptureForSpectator(manager, out var save, out var cursor))
+            if (Now < work.NextCapture) continue;
+            work.NextCapture = Now + 200;
+            try
             {
+                var manager = RunManager.Instance;
+                if (manager is null || !SafeMap() ||
+                    !LiveRejoinNativeGuest.TryCaptureForSpectator(manager, out var save, out var cursor)) continue;
                 work.Cursor = cursor;
                 work.Fingerprint = Fingerprint(save);
                 work.SnapshotDeadline = Now + CommitWindowMs;
+                Log.Info("SpireLink spectator map snapshot ready.");
                 work.SnapshotSent = true;
                 SendHost(h, peerId, SpectatorStep.Snapshot, work.Attempt, PackCursor(cursor));
                 h.SendMessage(new ClientRejoinResponseMessage { serializableRun = save }, peerId);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("SpireLink spectator snapshot failed: " + ex.GetType().Name);
+                RejectHostSpectator(h, peerId, work.Attempt);
             }
         }
     }
@@ -428,7 +457,9 @@ internal static class SpectatorSession
                         activated.TrySetResult();
                         break;
                     case SpectatorStep.Rejected:
-                        rejected.TrySetResult("房主未开启实验性观战、观战人数已满，或对局已结束。");
+                        rejected.TrySetResult(snapshotCursor.Task.IsCompleted
+                            ? "观战快照已失效，请在房主停留在选路地图时重新加入。"
+                            : "房主未开启实验性观战、观战人数已满，或对局已结束。");
                         break;
                 }
             }
@@ -488,31 +519,46 @@ internal static class SpectatorSession
 
                 // Wait automatically with no arbitrary timeout: the spectator is already in the room
                 // and can chat while waiting for the host's next safe map checkpoint.
-                var bothSnapshots = Task.WhenAll(snapshotCursor.Task, snapshotRun.Task);
-                var first = await Task.WhenAny(bothSnapshots, rejected.Task, Task.Delay(Timeout.Infinite, combined.Token));
+                await Task.WhenAny(snapshotCursor.Task, rejected.Task, Task.Delay(Timeout.Infinite, combined.Token));
                 combined.Token.ThrowIfCancellationRequested();
-                if (first == rejected.Task)
-                    throw new InvalidOperationException(await rejected.Task);
-
+                if (rejected.Task.IsCompleted) throw new InvalidOperationException(await rejected.Task);
                 var cursor = await snapshotCursor.Task;
-                var save = await snapshotRun.Task;
-                if (save.Players is not { Count: > 0 })
-                    throw new InvalidOperationException("房主快照中没有可观战的玩家角色。");
 
-                ulong watched = save.Players[0].NetId;
-                Volatile.Write(ref _waiting, false);
-                Volatile.Write(ref _watchedSeat, watched);
-                Volatile.Write(ref _spectating, true);
+                // Bound the snapshot body, native preload and activation together.
+                // During preload the manager owns the service before NRun pumps it.
+                var game = NGame.Instance;
+                var load = new LiveRejoinLoad(Now + CommitWindowMs,
+                    () => ReferenceEquals(_client, client) && ReferenceEquals(game, NGame.Instance) &&
+                        client.IsConnected && !combined.IsCancellationRequested && !rejected.Task.IsCompleted &&
+                        (RunManager.Instance.NetService is not { } current || ReferenceEquals(current, client)),
+                    () => client.Update());
+                try
+                {
+                    await load.WaitAsync(snapshotRun.Task);
+                    var save = await snapshotRun.Task;
+                    if (save.Players is not { Count: > 0 })
+                        throw new InvalidOperationException("房主快照中没有可观战的玩家角色。");
 
-                await LiveRejoinNativeGuest.RestoreForSpectator(client, save, cursor, watched);
-                SendClient(client, SpectatorStep.Ready, attempt, watched);
+                    ulong watched = save.Players[0].NetId;
+                    Volatile.Write(ref _waiting, false);
+                    Volatile.Write(ref _watchedSeat, watched);
+                    Volatile.Write(ref _spectating, true);
 
-                var activeDone = await Task.WhenAny(activated.Task, rejected.Task, Task.Delay(CommitWindowMs, combined.Token));
-                combined.Token.ThrowIfCancellationRequested();
-                if (activeDone == rejected.Task)
-                    throw new InvalidOperationException(await rejected.Task);
-                if (activeDone != activated.Task)
-                    throw new InvalidOperationException("房主已离开地图安全点，未能完成观战接入，请重试。");
+                    await LiveRejoinNativeGuest.RestoreForSpectator(client, save, cursor, watched, load);
+                    load.Check();
+                    SendClient(client, SpectatorStep.Ready, attempt, watched);
+
+                    await load.WaitAsync(activated.Task);
+                }
+                catch (OperationCanceledException) when (!combined.IsCancellationRequested)
+                {
+                    throw new InvalidOperationException(rejected.Task.IsCompleted
+                        ? await rejected.Task : "观战连接或对局已变更，请重新加入。");
+                }
+                catch (TimeoutException)
+                {
+                    throw new TimeoutException("观战快照载入超时，请在房主停留在选路地图时重试。");
+                }
 
                 progress.FinishJoin(true);
             }
@@ -528,13 +574,16 @@ internal static class SpectatorSession
         {
             if (ex is OperationCanceledException) progress.FinishCancelled();
             else progress.FinishJoin(false);
-            bool mountedRun = client is not null && ReferenceEquals(RunManager.Instance?.NetService, client);
+            var mounted = RunManager.Instance?.NetService;
             DisarmClient();
             try { client?.Disconnect(NetError.Quit); } catch { }
             if (lease is not null) EasyTierSession.DisconnectAndStop(lease);
-            if (mountedRun && NGame.Instance is { } game && GodotObject.IsInstanceValid(game))
+            if (client is not null && ReferenceEquals(mounted, client) &&
+                RunManager.Instance is { IsCleaningUp: false } manager &&
+                (manager.NetService is null || ReferenceEquals(manager.NetService, client)) &&
+                NGame.Instance is { } game && GodotObject.IsInstanceValid(game))
             {
-                try { await game.ReturnToMainMenu(); }
+                try { await LiveRejoinLoad.ReturnToMenuAsync(game.ReturnToMainMenu()); }
                 catch (Exception leaveEx) { Log.Warn("SpireLink spectator recovery return failed: " + leaveEx.GetType().Name); }
             }
             throw;
@@ -576,6 +625,11 @@ internal static class SpectatorSession
 
     internal static async Task LeaveSpectateAsync()
     {
+        if (IsConnecting)
+        {
+            CancelWaiting();
+            return;
+        }
         if (Interlocked.Exchange(ref _leaving, 1) != 0) return;
         try
         {
@@ -598,6 +652,7 @@ internal static class SpectatorSession
 
     internal static void Shutdown()
     {
+        CancelWaiting();
         DisarmClient();
         if (_host is not null) _host.ClientDisconnected -= OnPeerLeft;
         HostSpectators.Clear();
@@ -618,7 +673,7 @@ internal static class SpectatorSession
     private static bool SafeMap()
     {
         var r = RunManager.Instance;
-        return r is not null && _hostState is { } run && run.GameMode == GameMode.Standard && !run.IsCustomGame &&
+        return r is not null && _hostState is { } run && SupportsRun(run) &&
             !r.IsChangingRooms && !r.IsCleaningUp && !r.ActionExecutor.IsRunning && r.ActionQueueSet.IsEmpty &&
             NMapScreen.Instance is { IsOpen: true, IsTravelEnabled: true, IsTraveling: false } &&
             run.Players.All(p => r.MapSelectionSynchronizer.GetVote(p) is null);

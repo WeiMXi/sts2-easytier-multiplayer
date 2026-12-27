@@ -283,15 +283,20 @@ internal static class LanProxySync
         }
     }
 
+    private static readonly List<ulong> TakenIds = new(16);
+
     private static void PruneDisconnectedTakeovers()
     {
         if (_service is not NetHostGameService host) return;
-        ulong[] taken = Book.SnapshotTakenOver();
-        if (taken.Length == 0) return;
-        var live = host.ConnectedPeers.Where(p => p.readyForBroadcasting).Select(p => p.peerId).ToHashSet();
-        foreach (ulong id in taken)
+        Book.CopyTakeovers(TakenIds);
+        if (TakenIds.Count == 0) return;
+        var peers = host.ConnectedPeers;
+        foreach (ulong id in TakenIds)
         {
-            if (!live.Contains(id) && Book.ClearPlayer(id))
+            bool live = false;
+            for (int i = 0; i < peers.Count; i++)
+                if (peers[i].peerId == id && peers[i].readyForBroadcasting) { live = true; break; }
+            if (!live && Book.ClearPlayer(id))
             {
                 BroadcastTakeover(id, false);
                 Book.AddNotice($"{ResolveName(id)} 已断开连接，自动解除代管。");
@@ -630,7 +635,12 @@ internal static class LanProxySync
             error = string.Empty;
             return true;
         }
-        BroadcastTakeover(targetId, active);
+        if (!BroadcastTakeover(targetId, active))
+        {
+            Book.SetTakeover(targetId, !active);
+            error = "无法同步代管状态，请检查连接。";
+            return false;
+        }
         string name = ResolveName(targetId);
         Book.AddNotice(active ? $"已开始代管 {name}。" : $"已结束代管 {name}。");
         return true;
@@ -734,8 +744,8 @@ internal static class LanProxySync
         }
 
         // Auto-enable takeover when actively playing cards so any triggered PlayerChoice routes to host cleanly.
-        EnsureTakeoverActive(targetId);
-        if (!TryEnqueueHostAction(new PlayCardAction(card, target), player.NetId, out error))
+        if (!Book.TryWithTakeover(targetId, BroadcastTakeover,
+            (out string reason) => TryEnqueueHostAction(new PlayCardAction(card, target), player.NetId, out reason), out error))
             return false;
         string targetSuffix = target != null ? $" → {target.Name}" : "";
         Book.AddNotice($"已提交 {ResolveName(targetId)} 的出牌请求 「{card.Title}」{targetSuffix}。");
@@ -762,8 +772,8 @@ internal static class LanProxySync
         if (!TryResolveTarget(potion.TargetType, player, cs, preferredTarget, out var target, out error))
             return false;
 
-        EnsureTakeoverActive(targetId);
-        if (!TryEnqueueHostAction(new UsePotionAction(potion, target, inCombat), player.NetId, out error))
+        if (!Book.TryWithTakeover(targetId, BroadcastTakeover,
+            (out string reason) => TryEnqueueHostAction(new UsePotionAction(potion, target, inCombat), player.NetId, out reason), out error))
             return false;
         Book.AddNotice($"已代 {ResolveName(targetId)} 使用药水「{FormatLoc(potion.Title, potion.Id.Entry)}」。");
         return true;
@@ -929,7 +939,6 @@ internal static class LanProxySync
         }
 
         // Auto-enable takeover before sending so any follow-up card selection (e.g. Smith) routes to host cleanly.
-        EnsureTakeoverActive(targetId);
         var msg = new LanProxyMessage
         {
             Op = LanProxyOp.ProxyRestSiteOption,
@@ -937,7 +946,8 @@ internal static class LanProxySync
             OptionIndex = optionIndex ?? -1,
             Flags = optionIndex.HasValue ? (byte)0 : LanProxyMessage.FlagPrimary
         };
-        if (!BroadcastFromHost(msg, out error)) return false;
+        if (!Book.TryWithTakeover(targetId, BroadcastTakeover,
+            (out string reason) => BroadcastFromHost(msg, out reason), out error)) return false;
         ApplyProxyRestSiteLocal(player, optionIndex);
         Book.AddNotice($"已代 {ResolveName(targetId)} 执行篝火：{label}。");
         return true;
@@ -961,7 +971,6 @@ internal static class LanProxySync
         }
         uint pageIndex = EventPageIndexField?.GetValue(sync) is uint p ? p : 0;
         // Auto-enable takeover before sending so any event-triggered card selection routes to host cleanly.
-        EnsureTakeoverActive(targetId);
         var msg = new LanProxyMessage
         {
             Op = LanProxyOp.ProxyEventOption,
@@ -970,9 +979,11 @@ internal static class LanProxySync
             PageIndex = pageIndex,
             Flags = sync.IsShared ? LanProxyMessage.FlagPrimary : (byte)0
         };
-        if (!BroadcastFromHost(msg, out error)) return false;
-        ApplyProxyEventLocal(player, optionIndex, pageIndex, sync.IsShared);
+        if (!Book.TryWithTakeover(targetId, BroadcastTakeover,
+            (out string reason) => BroadcastFromHost(msg, out reason), out error)) return false;
+        // Applying an option can synchronously replace the current page.
         string title = FormatLoc(ev.CurrentOptions[optionIndex].Title, ev.CurrentOptions[optionIndex].TextKey);
+        ApplyProxyEventLocal(player, optionIndex, pageIndex, sync.IsShared);
         Book.AddNotice($"已代 {ResolveName(targetId)} 选择事件「{title}」。");
         return true;
     }
@@ -1002,23 +1013,13 @@ internal static class LanProxySync
         }
     }
 
-    private static void BroadcastTakeover(ulong targetId, bool active)
-    {
-        if (_service is not NetHostGameService { IsConnected: true } host) return;
-        try
+    private static bool BroadcastTakeover(ulong targetId, bool active) =>
+        BroadcastFromHost(new LanProxyMessage
         {
-            host.SendMessage(new LanProxyMessage
-            {
-                Op = LanProxyOp.SetTakeover,
-                TargetPlayerId = targetId,
-                Flags = active ? LanProxyMessage.FlagPrimary : (byte)0
-            });
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("SpireLink proxy takeover broadcast failed: " + ex.GetType().Name);
-        }
-    }
+            Op = LanProxyOp.SetTakeover,
+            TargetPlayerId = targetId,
+            Flags = active ? LanProxyMessage.FlagPrimary : (byte)0
+        }, out _);
 
     private static bool BroadcastFromHost(LanProxyMessage msg, out string error)
     {
@@ -1198,12 +1199,6 @@ internal static class LanProxySync
             return false;
         }
         return true;
-    }
-
-    private static void EnsureTakeoverActive(ulong targetId)
-    {
-        if (Book.SetTakeover(targetId, true))
-            BroadcastTakeover(targetId, true);
     }
 
     private static bool TryEnqueueHostAction(GameAction action, ulong ownerId, out string error)

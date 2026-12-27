@@ -100,20 +100,19 @@ internal static class LiveRejoinNativeGuest
     internal static Task Restore(INetClientGameService client,SerializableRun save,Cursor cursor,LiveRejoinLoad load) =>
         RestoreCore(client,save,cursor,spectatorWatchedSeat:null,load);
 
-    internal static Task RestoreForSpectator(INetClientGameService client,SerializableRun save,Cursor cursor,ulong watchedSeat) =>
-        RestoreCore(client,save,cursor,spectatorWatchedSeat:watchedSeat,load:null);
+    internal static Task RestoreForSpectator(INetClientGameService client,SerializableRun save,Cursor cursor,ulong watchedSeat,LiveRejoinLoad load) =>
+        RestoreCore(client,save,cursor,spectatorWatchedSeat:watchedSeat,load);
 
     private static async Task RestoreCore(INetClientGameService client,SerializableRun save,Cursor cursor,
-        ulong? spectatorWatchedSeat,LiveRejoinLoad? load)
+        ulong? spectatorWatchedSeat,LiveRejoinLoad load)
     {
         var game=NGame.Instance ?? throw new InvalidOperationException("No game scene is available for live rejoin.");
         var manager=RunManager.Instance;
 
-        Task WaitFor(Task step) => load?.WaitAsync(step) ?? step;
         void EnsureConnected(RunState? expected = null)
         {
-            load?.Check();
-            if(!client.IsConnected || (load is not null && expected is not null &&
+            load.Check();
+            if(!client.IsConnected || (expected is not null &&
                 (!ReferenceEquals(manager.NetService,client) ||
                  !ReferenceEquals(manager.DebugOnlyGetState(),expected) || manager.IsCleaningUp)))
                 throw new OperationCanceledException("The live rejoin connection or run changed during load.");
@@ -134,23 +133,23 @@ internal static class LiveRejoinNativeGuest
             // players therefore belong in the active roster after commit.
             foreach(var player in save.Players)
                 lobby.Players.Add(new LoadRunLobbyPlayer { id=player.NetId,isModded=true });
-            await WaitFor(manager.SetUpSavedMultiplayer(state,lobby));
+            await load.WaitAsync(manager.SetUpSavedMultiplayer(state,lobby));
             EnsureConnected(state);
             manager.ActionQueueSet.FastForwardNextActionId(cursor.NextActionId);
             manager.ActionQueueSynchronizer.FastForwardHookId(cursor.NextHookId);
             manager.PlayerChoiceSynchronizer.FastForwardChoiceIds(cursor.ChoiceIds.ToList());
             setChecksumId!.Invoke(manager.ChecksumTracker,[cursor.NextChecksumId]);
 
-            await WaitFor(PreloadManager.LoadRunAssets(state.Players.Select(p=>p.Character)));
+            await load.WaitAsync(PreloadManager.LoadRunAssets(state.Players.Select(p=>p.Character)));
             EnsureConnected(state);
-            await WaitFor(PreloadManager.LoadActAssets(state.Act));
+            await load.WaitAsync(PreloadManager.LoadActAssets(state.Act));
             EnsureConnected(state);
 
             game.RemoteCursorContainer.Initialize(lobby.InputSynchronizer,lobby.PlayerIds);
             game.ReactionContainer.InitializeNetworking(lobby.NetService);
             game.RootSceneContainer.SetCurrentScene(NRun.Create(manager.Launch()));
 
-            await WaitFor(manager.GenerateMap());
+            await load.WaitAsync(manager.GenerateMap());
             EnsureConnected(state);
             setMapGeneration!.Invoke(manager.MapSelectionSynchronizer,[cursor.MapGeneration]);
             // A presentation-only map room stands in for the old, completed
@@ -159,7 +158,7 @@ internal static class LiveRejoinNativeGuest
             var mapRoom=new MapRoom();
             setNextRoomId!.Invoke(state,[cursor.CurrentRoomId]);
             state.PushRoom(mapRoom);
-            await WaitFor(mapRoom.Enter(state,false));
+            await load.WaitAsync(mapRoom.Enter(state,false));
             EnsureConnected(state);
             setNextRoomId.Invoke(state,[cursor.NextRoomId]);
             if(mapRoom.Id!=cursor.CurrentRoomId)

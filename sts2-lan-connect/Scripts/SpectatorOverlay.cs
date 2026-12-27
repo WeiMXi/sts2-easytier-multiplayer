@@ -32,11 +32,11 @@ internal static class SpectatorOverlay
         if (!GodotObject.IsInstanceValid(_panel) || !GodotObject.IsInstanceValid(_label)) return;
         RefreshLabel();
         FitWidth();
-        if (GodotObject.IsInstanceValid(_switchBtn)) _switchBtn!.Visible = spectating;
+        if (GodotObject.IsInstanceValid(_switchBtn)) _switchBtn!.Visible = spectating && !SpectatorSession.IsConnecting;
         if (GodotObject.IsInstanceValid(_exitBtn))
         {
             _exitBtn!.Text = waiting ? "取消等待" : "退出观战";
-            _exitBtn.Disabled = SpectatorSession.IsLeaving || (waiting && SpectatorSession.IsCancelRequested);
+            _exitBtn.Disabled = SpectatorSession.IsLeaving || SpectatorSession.IsCancelRequested;
         }
         if (waiting)
         {

@@ -1,0 +1,12 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../sts2-lan-connect/Scripts/RuntimeUiIndex.cs" Link="RuntimeUiIndex.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/HudInitialText.cs" Link="HudInitialText.cs"/>
+  </ItemGroup>
+</Project>

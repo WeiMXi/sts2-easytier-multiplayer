@@ -38,7 +38,9 @@ internal static class LiveRejoinSession
     private static readonly HashSet<ulong> manuallyRemoved=new();
     private static HostWork? pending;
     private static HostWork? committing;
-    private static bool joining, installed, combatExperiment, pendingChoiceExperiment;
+    private static bool joining, installed;
+    // Battle replay is opt-in only in STS2_DIRECT_LAB builds.
+    private static bool combatExperiment = false, pendingChoiceExperiment = false;
     private static GuestWork? restoring;
 
     private sealed class HostWork(ulong peer,ulong attempt,long until)
@@ -193,13 +195,16 @@ internal static class LiveRejoinSession
         // metadata. Staging has its own allowlist keyed to the actual link.
         if(!__instance.ConnectedPeers.Any(p=>p.peerId==__0 && !p.readyForBroadcasting) ||
             !ReferenceEquals(__instance,ActiveHost))return true;
-        // Native ENet reports None here; reliability is a sender-side property.
-        if(__1.Length is <1 or >192)return false;
+        // Waiting observers share the unready transport state with rejoining
+        // players. Allow their chat/profile messages only, never rejoin actions.
+        bool waiting=SpectatorSession.IsWaitingPeer(__instance,__0);
+        if(__1.Length < 1 || __1.Length > (waiting ? 4096 : 192))return false;
         try
         {
             if(HostBus?.GetValue(__instance) is not NetMessageBus bus ||
                 !bus.TryDeserializeMessage(__1,out var message,out var routed) ||
                 (routed.HasValue && routed.Value!=__0))return false;
+            if(waiting)return message is LanChatMessage or LanPlayerProfileMessage;
             if(message is LiveRejoinFrame frame)ReceiveHost(frame,__0);
             else if(message is ClientRejoinRequestMessage request)StageNativeRequest(__0,request);
         }

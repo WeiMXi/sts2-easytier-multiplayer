@@ -77,7 +77,8 @@ internal static class EasyTierDiagnostics
     // A generation header distinguishes stale pages after a slot is reused.
     private static readonly string generation=DateTime.UtcNow.Ticks.ToString();
     private static int slot=-1,page;
-    private static string pendingPage="";
+    private static readonly System.Text.StringBuilder pendingPage = new();
+    private static int pendingBytes;
     private static long lastCheckpoint;
     private static void Archive(string batch)
     {
@@ -91,17 +92,18 @@ internal static class EasyTierDiagnostics
                 WorkshopStorage.Data.WriteText("trace-index.txt",next.ToString());
                 slot=next;
             }
-            pendingPage+=batch+"\n";
+            pendingPage.Append(batch).Append('\n');
+            pendingBytes += System.Text.Encoding.UTF8.GetByteCount(batch) + 1;
             var now=Clock.ElapsedMilliseconds;
-            bool full=System.Text.Encoding.UTF8.GetByteCount(pendingPage)>=48000;
+            bool full=pendingBytes>=48000;
             if(!full && lastCheckpoint!=0 &&
                now-lastCheckpoint<15000 && !batch.Contains("easy.stop"))return;
             WorkshopStorage.Data.WriteText($"trace-{slot}-{page:D2}.txt",
                 $"trace.v3 generation={generation} page={page}\n"+pendingPage);
             lastCheckpoint=now;
-            if(full){page++;pendingPage="";}
+            if(full){page++;pendingPage.Clear();pendingBytes=0;}
         }
-        catch(Exception){pendingPage="";} // Archiving must not replay a successful game log write.
+        catch(Exception){pendingPage.Clear();pendingBytes=0;} // Archiving must not replay a successful game log write.
     }
 
     internal static void Trace(string stage)
@@ -206,10 +208,12 @@ internal static class EasyTierDiagnostics
             Snapshot(attempt);
     }
 
-    internal static void FrameGap(int ms, bool network, bool chat)
+    internal static void FrameCost(bool gap, int ms, bool network, bool chat, long totalUs,
+        string phase, long longestUs, int collections)
     {
         if (Volatile.Read(ref _active) is { } attempt)
-            Note(attempt, $"ui.frame_gap ms={ms} network={network} chat={chat}");
+            Note(attempt, $"ui.{(gap ? "frame_gap" : "slow_tick")} ms={ms} network={network} chat={chat}" +
+                $" monitored_us={totalUs} peak={phase} peak_us={longestUs} gc0={collections}");
     }
 
     internal static void Boundary(string stage)

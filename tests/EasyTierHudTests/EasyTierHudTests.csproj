@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../sts2-lan-connect/Scripts/RuntimeCadence.cs" Link="RuntimeCadence.cs"/>
     <Using Include="System" />
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierHudIdentity.cs" Link="EasyTierHudIdentity.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierGraphCamera.cs" Link="EasyTierGraphCamera.cs"/>

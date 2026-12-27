@@ -29,8 +29,11 @@ run() {
             if [[ -n ${GODOT:-} ]]; then
                 scratch=$(mktemp -d "$PWD/dist/choice-XXXXXXXX")
                 bash tests/CombatJoinPendingChoiceTests/run.sh "$data" "$GODOT" "$scratch"
+                dotnet build tests/RuntimeUiFixture/Probe.csproj -c Debug
+                XDG_DATA_HOME="$scratch/data" XDG_CONFIG_HOME="$scratch/config" \
+                    "$GODOT" --headless --path tests/RuntimeUiFixture --max-fps 120
             else
-                echo 'SKIP Godot choice fixture (GODOT unset)'
+                echo 'SKIP Godot choice and UI fixtures (GODOT unset)'
             fi ;;
         *) echo 'Usage: test-all.sh quick|stress|overnight|full [data dll]' >&2; exit 2 ;;
     esac

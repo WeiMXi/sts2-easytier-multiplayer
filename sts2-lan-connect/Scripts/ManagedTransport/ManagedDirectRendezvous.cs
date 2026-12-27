@@ -200,8 +200,11 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         Encoding.ASCII.GetBytes(isHost?"confirm-host-v1":"confirm-guest-v1"));
     private void Gather()
     {
-        pendingSocket=ManagedStun.Bind();
-        discovery=ManagedStun.Discover(pendingSocket,discoveryLife.Token,tryUpnp:true);
+        // Discover enumerates interfaces and may start UPnP synchronously.
+        // Keep that work and its continuations off Godot's synchronization context.
+        var socket = pendingSocket = ManagedStun.Bind();
+        var token = discoveryLife.Token;
+        discovery = Task.Run(() => ManagedStun.Discover(socket, token, tryUpnp:true), token);
     }
     private void ReleasePendingUpnp()
     {

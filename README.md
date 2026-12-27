@@ -19,7 +19,7 @@ SpireLink（原名 STS2 LAN Connect · EasyTier）是《杀戮尖塔 2》的非�
 
 在队内聊天里商量路线——战斗中发出的消息还会直接以**人物语音气泡**浮现在对应角色头顶；切到战斗日志可查看队友出牌、伤害与格挡；对局结束时展示融合赛博朋克与尖塔风格的**网络结算勋章**。续局时，经房主确认，Steam 好友可以接手尚未绑定的空席位。房主还可在高级设置中开启**实验性原生 3D 只读观战**，观战者随时连入聊天室并自动等待房主进入选路地图安全点后切入画面。
 
-**v0.2.59** 修复退出游戏时 Steam 备用链路触发 IPC 断言导致 Steam 无法检测退出的问题，优化 F9 网络面板主线程刷新卡顿，并修复原地快速 SL 后队友鼠标同步空引用；完整包含房主可选的**实验性队友借钱**（非战斗时经房主校验全队同步转账）与可选 **`[税务]` 诅咒牌**（总税额 5% 向 10 上取整、回合末手牌扣 10 金、专属「永恒 · 没人可以逃税。」悬停说明、收齐后永久删除）。工坊订阅和 GitHub 手动安装使用同一套游戏文件。你和队友可以各选一种安装方式，只要游戏和 Mod 版本一致，就能一起爬塔。
+**v0.2.62** 优化了 F9 网络面板和节点设置的中文显示，修复代队友出牌、结束回合和原地快速 SL 的问题。房主可在高级设置中开启实验性代操或观战。标准和恐惧模式都支持只读观战，观战者会在全队回到尚未投票的选路地图后进入。工坊和 GitHub 安装包使用相同的游戏文件，请全队和观战者统一游戏及 Mod 版本。
 
 <details>
 <summary>工坊审核记录与测试范围 · Workshop review & test coverage</summary>
@@ -108,7 +108,7 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 
 SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for Slay the Spire 2, for up to 16 players including the host. Join over LAN, via Steam friends or with a private room code—including cross-platform play between PC and non-Steam / community mobile runtimes using the same ModStorage-enabled game build. Use matching game and mod builds. Choose either the [Workshop subscription](https://steamcommunity.com/sharedfiles/filedetails/?id=3852874770) or the [GitHub ZIP](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases). Extract the ZIP's entire `sts2_lan_connect` folder into `mods/`. Remote play uses community relays and optional P2P. Relay operators and direct peers may see your IP address.
 
-**v0.2.59** fixes Steam exit detection hangs caused by SteamNetworkingMessages IPC assertions on shutdown, offloads F9 HUD snapshots off the main thread to eliminate periodic stutters, and fixes `PeerInputMessage` null-reference spam after in-place Quick SL, while preserving opt-in experimental non-combat teammate gold loans and the optional `[Tax]` curse card. Steam and GitHub players use identical game files.
+**v0.2.62** reduces stutter in the F9 panel and network settings, and fixes proxy play, end-of-turn handling and in-place Quick Reload. Hosts can enable experimental proxy play or spectating in advanced settings. In standard and Dread runs, spectators enter a read-only view at the next map before voting starts. Steam and GitHub installs use identical game files. All players and spectators should use matching game and mod versions.
 
 ### Install and play
 

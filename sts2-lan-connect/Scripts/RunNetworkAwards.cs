@@ -199,7 +199,7 @@ internal static class RunNetworkAwards
         _final = RunNetworkAwardRanking.Rank(rows, Name);
         if (host is not { IsConnected:true }) return;
         var packet = new RunNetworkAwardsMessage { Key = _wireKey, Serial = ++_serial, Rows = rows };
-        foreach (ulong id in host.ConnectedPeers.Where(p=>p.readyForBroadcasting).Select(p=>p.peerId).Distinct().Take(RunNetworkAwardsMessage.MaxRows))
+        foreach (ulong id in host.ConnectedPeers.Where(p=>p.readyForBroadcasting && Members.ContainsKey(p.peerId)).Select(p=>p.peerId).Distinct().Take(RunNetworkAwardsMessage.MaxRows))
         {
             try { host.SendMessage(packet,id); }
             catch (InvalidOperationException) { }
