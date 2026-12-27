@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 using MegaCrit.Sts2.Core.Multiplayer.Transport;
@@ -33,6 +34,7 @@ namespace Sts2LanConnect.Scripts;
 internal static class SpectatorSession
 {
     internal const int MaxSpectators = 4;
+    private const int RequestWindowMs = 10_000;
     private const int CommitWindowMs = 20_000;
     private const string PatchId = "sts2_lan_connect.experimental_spectator";
 
@@ -47,7 +49,9 @@ internal static class SpectatorSession
     private sealed class HostSpectator(ulong peer, ulong attempt)
     {
         internal readonly ulong Peer = peer;
+        // A zero attempt reserves an unready connection until its first request.
         internal readonly ulong Attempt = attempt;
+        internal readonly long RequestDeadline = Now + RequestWindowMs;
         internal long SnapshotDeadline;
         internal bool SnapshotSent;
         internal bool Active;
@@ -88,6 +92,7 @@ internal static class SpectatorSession
     internal static void Install()
     {
         if (_installed) return;
+        var runConnected = AccessTools.DeclaredMethod(typeof(RunLobby), "OnConnectedToClientAsHost", [typeof(ulong)]);
         var hostPacket = AccessTools.DeclaredMethod(typeof(NetHostGameService), nameof(NetHostGameService.OnPacketReceived),
             [typeof(ulong), typeof(byte[]), typeof(NetTransferMode), typeof(int)]);
         var localNetId = AccessTools.PropertyGetter(typeof(LocalContext), nameof(LocalContext.NetId));
@@ -102,11 +107,12 @@ internal static class SpectatorSession
         var mapClick = AccessTools.DeclaredMethod(typeof(NMapScreen), nameof(NMapScreen.OnMapPointSelectedLocally),
             [typeof(NMapPoint)]);
         var cardSelect = AccessTools.DeclaredMethod(typeof(CardSelectCmd), "ShouldSelectLocalCard", [typeof(Player)]);
-        if (hostPacket is null || localNetId is null || clientSend is null || HostBus is null) return;
+        if (runConnected is null || hostPacket is null || localNetId is null || clientSend is null || HostBus is null) return;
 
         var harmony = new Harmony(PatchId);
         try
         {
+            harmony.Patch(runConnected, prefix: new HarmonyMethod(typeof(SpectatorSession), nameof(BeforeRunConnected)));
             harmony.Patch(hostPacket, prefix: new HarmonyMethod(typeof(SpectatorSession), nameof(BeforeHostPacket))
             {
                 priority = Priority.First,
@@ -159,6 +165,23 @@ internal static class SpectatorSession
         if (IsSpectating) __result = false;
     }
 
+    // The native lobby rejects non-roster peers immediately after the version
+    // handshake, before their first application message can arrive. Hold only
+    // such peers, without adding them to the roster or enabling broadcasts.
+    private static bool BeforeRunConnected(RunLobby __instance, ulong __0)
+    {
+        if (!ReferenceEquals(RunManager.Instance?.RunLobby, __instance) || !RefreshHost() ||
+            _host is not { } host || _hostState is not { } state || __0 == 0 || __0 == host.NetId ||
+            state.Players.Any(p => p.NetId == __0) ||
+            !host.ConnectedPeers.Any(p => p.peerId == __0 && !p.readyForBroadcasting) ||
+            HostSpectators.Count >= MaxSpectators) return true;
+
+        HostSpectators[__0] = new HostSpectator(__0, 0);
+        return false;
+    }
+
+    private static void OnPeerLeft(ulong peer, NetErrorInfo _) => HostSpectators.Remove(peer);
+
     private static bool RefreshHost()
     {
         var next = ActiveHost;
@@ -174,8 +197,10 @@ internal static class SpectatorSession
                     catch { }
                 }
             }
+            if (_host is not null) _host.ClientDisconnected -= OnPeerLeft;
             HostSpectators.Clear();
             (_host, _hostState) = (next, nextState);
+            if (_host is not null) _host.ClientDisconnected += OnPeerLeft;
         }
         return _host is not null && _hostState is not null;
     }
@@ -185,7 +210,7 @@ internal static class SpectatorSession
     // profile sync, or Steam backup hello—never native gameplay actions or votes.
     private static bool BeforeHostPacket(NetHostGameService __instance, ulong __0, byte[] __1, NetTransferMode __2)
     {
-        bool knownSpectator = HostSpectators.ContainsKey(__0);
+        bool knownSpectator = ReferenceEquals(_host, __instance) && HostSpectators.ContainsKey(__0);
         bool unreadyPeer = !knownSpectator && __instance.ConnectedPeers.Any(p => p.peerId == __0 && !p.readyForBroadcasting);
         if (!knownSpectator && !unreadyPeer) return true;
         if (!ReferenceEquals(__instance, ActiveHost)) return !knownSpectator;
@@ -205,7 +230,7 @@ internal static class SpectatorSession
                 return false;
             }
             if (knownSpectator)
-                return message is LanChatMessage or LanPlayerProfileMessage;
+                return HostSpectators[__0].Attempt != 0 && message is (LanChatMessage or LanPlayerProfileMessage);
         }
         catch (Exception ex)
         {
@@ -229,10 +254,10 @@ internal static class SpectatorSession
 
         if (frame.Step == SpectatorStep.Request)
         {
-            if (HostSpectators.ContainsKey(sender)) return;
-            if (HostSpectators.Count >= MaxSpectators)
+            if (!HostSpectators.TryGetValue(sender, out var pending) || pending.Attempt != 0) return;
+            if (Now >= pending.RequestDeadline)
             {
-                SendHost(h, sender, SpectatorStep.Rejected, frame.Attempt);
+                RejectHostSpectator(h, sender, frame.Attempt);
                 return;
             }
             HostSpectators[sender] = new HostSpectator(sender, frame.Attempt);
@@ -267,7 +292,7 @@ internal static class SpectatorSession
         if (!_installed || !RefreshHost() || _host is not { IsConnected: true } h || HostSpectators.Count == 0) return;
         foreach (var work in HostSpectators.Values)
         {
-            if (work.Active || work.Peer == senderId) continue;
+            if (work.Attempt == 0 || work.Active || work.Peer == senderId) continue;
             try { h.SendMessage(new LanChatMessage { text = text }, work.Peer); }
             catch { }
         }
@@ -308,6 +333,12 @@ internal static class SpectatorSession
             if (!connectedIds.Contains(peerId))
             {
                 HostSpectators.Remove(peerId);
+                continue;
+            }
+            if (work.Attempt == 0)
+            {
+                if (Now >= work.RequestDeadline)
+                    h.DisconnectClient(peerId, NetError.RunInProgress, false, "Spectator request timed out.");
                 continue;
             }
             if (work.Active) continue;
@@ -361,16 +392,31 @@ internal static class SpectatorSession
             var initializer = new EasyTierClientInitializer(LanConnectConfig.ClientNetId, lease);
             var snapshotCursor = new TaskCompletionSource<LiveRejoinNativeGuest.Cursor>(TaskCreationOptions.RunContinuationsAsynchronously);
             var snapshotRun = new TaskCompletionSource<SerializableRun>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var activated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var rejected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             ulong attempt = BitConverter.ToUInt64(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)) | 1;
 
-            void OnSpectatorFrame(SpectatorFrame frame, ulong _)
+            // A native lobby (including a host without spectator support) may
+            // send its decision before the transport disconnect arrives.
+            void OnInitialInfo(InitialGameInfoMessage info, ulong sender)
             {
-                if (!frame.Valid || frame.Attempt != attempt) return;
+                if (sender != client.HostNetId) return;
+                if (info.connectionFailureReason is { } reason)
+                    rejected.TrySetResult($"房主拒绝了观战（{reason}）。请确认房主开启了观战且双方使用相同内测包。");
+                else if (info.sessionState != RunSessionState.Running)
+                    rejected.TrySetResult("房主尚未进入对局，请在开局后再观战。");
+                else
+                    rejected.TrySetResult("当前连接进入了普通重连流程，请确认观战账号不占用原玩家席位。");
+            }
+
+            void OnSpectatorFrame(SpectatorFrame frame, ulong sender)
+            {
+                if (sender != client.HostNetId || !frame.Valid || frame.Attempt != attempt) return;
                 switch (frame.Step)
                 {
                     case SpectatorStep.Waiting:
+                        accepted.TrySetResult();
                         Volatile.Write(ref _waiting, true);
                         progress.FinishCancelled();
                         break;
@@ -387,16 +433,22 @@ internal static class SpectatorSession
                 }
             }
 
-            void OnRunSnapshot(ClientRejoinResponseMessage msg, ulong _)
+            void OnRunSnapshot(ClientRejoinResponseMessage msg, ulong sender)
             {
-                if (msg.serializableRun is { } run) snapshotRun.TrySetResult(run);
+                if (sender == client.HostNetId && msg.serializableRun is { } run) snapshotRun.TrySetResult(run);
             }
 
-            void OnDisconnected(NetErrorInfo _)
+            void OnDisconnected(NetErrorInfo reason)
             {
-                rejected.TrySetResult("与房主的观战连接已断开。");
+                rejected.TrySetResult(reason.GetReason() switch
+                {
+                    NetError.ModMismatch => "观战需要与房主使用相同版本的联机模组和玩法模组。",
+                    NetError.RunInProgress => "房主未接受观战，请确认已开启允许观战、使用相同内测包且观战人数未满。",
+                    _ => $"与房主的观战连接已断开（{reason.GetReason()}）。"
+                });
             }
 
+            client.RegisterMessageHandler<InitialGameInfoMessage>(OnInitialInfo);
             client.RegisterMessageHandler<SpectatorFrame>(OnSpectatorFrame);
             client.RegisterMessageHandler<ClientRejoinResponseMessage>(OnRunSnapshot);
             client.Disconnected += OnDisconnected;
@@ -428,6 +480,11 @@ internal static class SpectatorSession
                     throw new InvalidOperationException(await rejected.Task);
 
                 SendClient(client, SpectatorStep.Request, attempt);
+
+                var response = await Task.WhenAny(accepted.Task, rejected.Task, Task.Delay(RequestWindowMs, combined.Token));
+                combined.Token.ThrowIfCancellationRequested();
+                if (response == rejected.Task) throw new InvalidOperationException(await rejected.Task);
+                if (response != accepted.Task) throw new TimeoutException("未收到房主观战确认，请检查双方版本和观战设置。");
 
                 // Wait automatically with no arbitrary timeout: the spectator is already in the room
                 // and can chat while waiting for the host's next safe map checkpoint.
@@ -461,6 +518,7 @@ internal static class SpectatorSession
             }
             finally
             {
+                client.UnregisterMessageHandler<InitialGameInfoMessage>(OnInitialInfo);
                 client.UnregisterMessageHandler<SpectatorFrame>(OnSpectatorFrame);
                 client.UnregisterMessageHandler<ClientRejoinResponseMessage>(OnRunSnapshot);
                 client.Disconnected -= OnDisconnected;
@@ -541,6 +599,7 @@ internal static class SpectatorSession
     internal static void Shutdown()
     {
         DisarmClient();
+        if (_host is not null) _host.ClientDisconnected -= OnPeerLeft;
         HostSpectators.Clear();
         _host = null;
         _hostState = null;

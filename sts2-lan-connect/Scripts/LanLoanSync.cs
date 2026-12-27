@@ -109,6 +109,7 @@ internal static class LanLoanSync
                 if (ReferenceEquals(_service, service)) Reset();
             };
             service.RegisterMessageHandler(LoanHandler);
+            if (LanClientPolicies.LoanFor(service) is { } policy) Book.SetPolicy(policy);
             EasyTierDiagnostics.Trace("loan.handler_attached");
             service.Disconnected += _onDisconnected;
             LanTaxCurseCard.Install();

@@ -31,6 +31,21 @@ public partial class Probe : Node
     private const string Loopback = "127.0.0.1";
     private static readonly ulong[] Seats = [1, 2, 3, 4, 5, 6];
     private static bool bound;
+    private static void WatchReply<T>(NetClientGameService client, Action<string> observe)
+        where T : INetMessage, new() =>
+        client.RegisterMessageHandler<T>((frame, sender) =>
+        {
+            if (sender == client.HostNetId && (ulong)typeof(T).GetField("Attempt", Fields)!.GetValue(frame)! == 42UL)
+                observe(typeof(T).GetField("Step", Fields)!.GetValue(frame)!.ToString()!);
+        });
+
+    // This process has no EasyTier lease. Substitute just the opted-in host
+    // lookup, leaving RunLobby, version negotiation and packet dispatch native.
+    private static bool FixtureHost(ref NetHostGameService? __result)
+    {
+        __result = RunManager.Instance.NetService as NetHostGameService;
+        return false;
+    }
 
     private static void BindLoopback(ref string __0)
     {
@@ -75,6 +90,13 @@ public partial class Probe : Node
     private async Task RunSuite(Assembly mod, string[] cases)
     {
         typeof(ModManager).GetField("<State>k__BackingField", Fields)!.SetValue(null, ModManagerState.Initialized);
+        if (cases.Contains("spectator"))
+        {
+            var mods = (List<Mod>)typeof(ModManager).GetField("_mods", Fields)!.GetValue(null)!;
+            mods.Add(new Mod { path = RequiredPath("FIX_MOD"), state = ModLoadState.Loaded, assemblies = [mod],
+                manifest = new ModManifest { id = "sts2_lan_connect", name = "SpireLink", author = "fixture",
+                    version = "0.2.61", affectsGameplay = true } });
+        }
         AssemblyInfo.Init();
         ModelDb.Init(ModelDb.AllAbstractModelSubtypes);
         ModelIdSerializationCache.Init();
@@ -88,6 +110,14 @@ public partial class Probe : Node
         foreach (string type in new[] { "CombatSyncRecovery", "EasyTierRunRecovery", "LanHostSendGuard", "LanExpandedLobby" })
             ModType(type).GetMethod("Install", Fields)!.Invoke(null, null);
 
+        if (cases.Contains("spectator"))
+        {
+            var spectators = ModType("SpectatorSession");
+            harmony.Patch(AccessTools.PropertyGetter(spectators, "ActiveHost"),
+                prefix: new HarmonyMethod(typeof(Probe), nameof(FixtureHost)));
+            foreach (var name in new[] { "LiveRejoinSession", "SpectatorSession" })
+                ModType(name).GetMethod("Install", Fields)!.Invoke(null, null);
+        }
         var recovery = ModType("EasyTierRunRecovery");
         foreach (string mode in cases)
             await RunCase(recovery, mode);
@@ -102,7 +132,7 @@ public partial class Probe : Node
         Check(host.StartENetHost(0, Seats.Length) == null && bound, "game ENet host on loopback");
         var connection = (ENetConnection)AccessTools.Field(typeof(ENetHost), "_connection").GetValue(host.NetHost)!;
         ushort port = (ushort)connection.GetLocalPort();
-        using var wire = new Impairment(port, mode);
+        using var wire = new Impairment(port, mode == "spectator" ? "loss" : mode);
         Action? monitor = null;
 
         async Task Pump(Func<bool> done, int timeoutMs = 7_000)
@@ -142,12 +172,40 @@ public partial class Probe : Node
             Check((bool)recovery.GetMethod("ApplyGuestGrace", Fields)!.Invoke(null, [guest])!,
                 "extended guest ENet for matching host");
 
+            if (mode == "spectator")
+            {
+                // Reproduce policies arriving before the guest has a RunState.
+                var policies = recovery.Assembly.GetType("Sts2LanConnect.Scripts.LanClientPolicies", true)!;
+                var attach = policies.GetMethod("Attach", Fields)!;
+                object? Read(string key, NetClientGameService peer) =>
+                    policies.GetMethod(key + "For", Fields)!.Invoke(null, [peer]);
+                var sendPolicy = typeof(NetHostGameService).GetMethods().Single(m =>
+                    m.Name == "SendMessage" && m.IsGenericMethod && m.GetParameters().Length == 2);
+                attach.Invoke(null, [guest]);
+                foreach (string key in new[] { "Proxy", "Loan" })
+                {
+                    var type = recovery.Assembly.GetType($"Sts2LanConnect.Scripts.Lan{key}Message", true)!;
+                    var msg = Activator.CreateInstance(type)!;
+                    var op = type.GetField("Op")!;
+                    op.SetValue(msg, Enum.Parse(op.FieldType, "Policy"));
+                    type.GetField("Flags")!.SetValue(msg, (byte)1);
+                    sendPolicy.MakeGenericMethod(type).Invoke(host, [msg, guest.NetId]);
+                    await Pump(() => Read(key, guest) != null);
+                    var policy = Read(key, guest)!;
+                    Check((bool)policy.GetType().GetProperty("Enabled")!.GetValue(policy)! &&
+                        Read(key, clients[0]) == null, key + " policy survives loading for its connection only");
+                }
+                attach.Invoke(null, new object?[] { null });
+                Check(Read("Proxy", guest) == null && Read("Loan", guest) == null,
+                    "disconnected session leaves no cached policy");
+            }
+
             LocalContext.NetId = 1;
             var unlock = new UnlockState([], [], 0, 0);
             var state = RunState.CreateForTest(Seats.Select(id =>
                 Player.CreateForNewRun(ModelDb.Character<Ironclad>(), unlock, id)).ToList(), seed: "NATIVE");
-            var load = new LoadRunLobby(host, new ClosedLoadScreen(), new SerializableRun());
-            foreach (ulong id in Seats) load.Players.Add(new LoadRunLobbyPlayer { id = id });
+            var load = mode == "spectator" ? null : new LoadRunLobby(host, new ClosedLoadScreen(), new SerializableRun());
+            if (load is not null) foreach (ulong id in Seats) load.Players.Add(new LoadRunLobbyPlayer { id = id });
             var lobby = new RunLobby(GameMode.Standard, host, null!, state, Seats.Select(id => new RunLobbyPlayer { id = id }));
             var sync = new CombatStateSynchronizer(host, lobby, state);
             try
@@ -156,6 +214,35 @@ public partial class Probe : Node
                 SetManager("NetService", host);
                 SetManager("RunLobby", lobby);
                 SetManager("CombatStateSynchronizer", sync);
+
+                if (mode == "spectator")
+                {
+                    var spec = recovery.Assembly.GetType("Sts2LanConnect.Scripts.SpectatorSession", true)!;
+                    var dict = (System.Collections.IDictionary)spec.GetField("HostSpectators", Fields)!.GetValue(null)!;
+                    var observer = new NetClientGameService(PeerVersionInfo.LocalDefault());
+                    var connect = new ENetClientConnectionInitializer(7, Loopback, port).Connect(observer, CancellationToken.None);
+                    await Pump(() => connect.IsCompleted);
+                    Check(await connect is null, "spectator ENet transport connected");
+                    clients.Add(observer);
+                    await Pump(() => observer.IsConnected && dict.Contains(7UL));
+                    Check(host.ConnectedPeers.Any(p => p.peerId == 7 && !p.readyForBroadcasting)
+                        && !lobby.PlayerIds.Contains(7UL), "native RunLobby defers non-seat without granting gameplay");
+                    string? response = null;
+                    typeof(Probe).GetMethod(nameof(WatchReply), Fields)!
+                        .MakeGenericMethod(recovery.Assembly.GetType("Sts2LanConnect.Scripts.SpectatorFrame", true)!)
+                        .Invoke(null, [observer, (Action<string>)(value => response = value)]);
+                    var send = spec.GetMethod("SendClient", Fields)!;
+                    var step = send.GetParameters()[1].ParameterType;
+                    send.Invoke(null, [observer, Enum.Parse(step, "Request"), 42UL, 0UL, null]);
+                    await Pump(() => response == "Waiting" && dict[7UL] is { } work &&
+                        (ulong)work.GetType().GetField("Attempt", Fields)!.GetValue(work)! == 42UL);
+                    Check(observer.IsConnected && !host.ConnectedPeers.Single(p => p.peerId == 7).readyForBroadcasting,
+                        "spectator request accepted before live rejoin filter, waits for safe map");
+                    observer.Disconnect(NetError.Quit, true);
+                    await Pump(() => !dict.Contains(7UL));
+                    Check(lobby.PlayerIds.Count() == 6, "spectator departure preserves original six seats");
+                    return;
+                }
 
                 int[] rng = new int[5], left = new int[5];
                 foreach (var client in clients)
@@ -215,7 +302,7 @@ public partial class Probe : Node
             {
                 sync.Dispose();
                 lobby.Dispose();
-                load.CleanUp(false, NetError.Quit);
+                load?.CleanUp(false, NetError.Quit);
             }
         }
         finally

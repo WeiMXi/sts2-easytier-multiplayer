@@ -127,6 +127,11 @@ internal static class LanQuickReload
         save.StartTime == start && save.SerializableRng?.Seed == seed
         && save.Players.Select(player => player.NetId).Order().SequenceEqual(playerIds.Order());
 
+    // SetUpNewMultiplayer timestamps each machine independently. Only the
+    // host can compare its local start time to the authoritative save.
+    internal static bool MatchesGuestCheckpoint(SerializableRun save, string seed, IEnumerable<ulong> seats) =>
+        save.SerializableRng?.Seed == seed && save.Players.Select(p => p.NetId).SequenceEqual(seats);
+
     internal static bool HasSameActiveCheckpoint(SerializableRun save,RunManager manager,RunState run)
         => StartTime?.GetValue(manager) is long start &&
             IsCurrentCheckpoint(save,start,run.Rng.StringSeed,run.Players.Select(p=>p.NetId));

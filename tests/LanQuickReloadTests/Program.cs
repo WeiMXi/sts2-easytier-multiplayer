@@ -208,6 +208,11 @@ static void Run(Assembly mod, string[] paths)
                 ExtraFields = new(), UnlockState = new SerializableUnlockState { UnlockedEpochs = [], EncountersSeen = [] }
             }).ToList()
         };
+        var guestCheck = reload.GetMethod("MatchesGuestCheckpoint", s)!;
+        bool GuestMatch(string seed, ulong[] peers) => (bool)guestCheck.Invoke(null, [save, seed, peers])!;
+        Check(GuestMatch("ABC123", ids) && !GuestMatch("ABC124", ids) &&
+            !GuestMatch("ABC123", ids.Reverse().ToArray()) && !GuestMatch("ABC123", ids[..^1]),
+            $"{n} players: guest uses host checkpoint independent of local clock but rejects changed seed or seats");
         bool Match(long start, string seed, IEnumerable<ulong> peers) =>
             (bool)method.Invoke(null, new object[] { save, start, seed, peers })!;
         Check(Match(117, "ABC123", ids.Reverse()) &&
@@ -292,7 +297,9 @@ static void Run(Assembly mod, string[] paths)
     Check((bool)steamBackup.GetField("shuttingDown", s)!.GetValue(null)!, "SteamBackupSession.Shutdown marks session shuttingDown safely");
 
     var startChild = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
-    foreach (string a in new[] { Assembly.GetExecutingAssembly().Location, paths[0], paths[1], "--read-rooms", "workshop" })
+    if (string.Equals(Path.GetFileNameWithoutExtension(startChild.FileName), "dotnet", StringComparison.OrdinalIgnoreCase))
+        startChild.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+    foreach (string a in new[] { paths[0], paths[1], "--read-rooms", "workshop" })
         startChild.ArgumentList.Add(a);
     using var child = Process.Start(startChild)!;
     Check(child.WaitForExit(15000) && child.ExitCode == 0, "fresh process has no remembered rooms");

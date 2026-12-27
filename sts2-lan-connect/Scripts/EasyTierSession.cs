@@ -191,6 +191,7 @@ internal static class EasyTierSession
             RunNetworkAwards.Attach(service, lease.Room);
             SteamBackupSession.Attach(service, _process?.Bond);
             InPlaceReloadSession.Attach(service);
+            LanClientPolicies.Attach(service as NetClientGameService);
             if (service is NetHostGameService hosted) LanHostSendGuard.Track(hosted);
             // Register before either peer starts probing. Early hellos are retried by the
             // sender. Only a locally verified pair can process a control message.
@@ -352,6 +353,7 @@ internal static class EasyTierSession
         RoomTopologySession.Attach(null);
         RunNetworkAwards.Attach(null, null);
         InPlaceReloadSession.Attach(null);
+        LanClientPolicies.Attach(null);
         if (drainDirect) SteamBackupSession.DrainGuestQuit();
         else SteamBackupSession.Attach(null, null);
         _hudService = null;

@@ -1,4 +1,3 @@
-using System;
 using Godot;
 
 namespace Sts2LanConnect.Scripts;
@@ -11,9 +10,6 @@ internal static class LanProxyBanner
     private const float BannerTopOffset = 74f;
     private static CanvasLayer? _layer;
     private static PanelContainer? _panel;
-    private static Viewport? _viewport;
-    private static Action? _resizeHandler;
-
     internal static void Tick()
     {
         if (!LanProxySync.IsLocallyTakenOver)
@@ -89,28 +85,9 @@ internal static class LanProxyBanner
         layer.AddChild(panel);
         tree.Root.AddChild(layer);
 
-        Viewport? viewport = panel.GetViewport();
-        Action? onResize = null;
-        if (viewport is not null && GodotObject.IsInstanceValid(viewport))
-        {
-            onResize = () => FitWidth(panel);
-            viewport.SizeChanged += onResize;
-        }
-        layer.TreeExiting += () =>
-        {
-            if (onResize is not null && viewport is not null && GodotObject.IsInstanceValid(viewport))
-                viewport.SizeChanged -= onResize;
-            if (ReferenceEquals(_resizeHandler, onResize))
-            {
-                _resizeHandler = null;
-                _viewport = null;
-            }
-        };
-
+        // Tick already measures the visible panel, including after a resize.
         _layer = layer;
         _panel = panel;
-        _viewport = viewport;
-        _resizeHandler = onResize;
         FitWidth(panel);
     }
 
@@ -125,10 +102,6 @@ internal static class LanProxyBanner
 
     internal static void Clear()
     {
-        if (_resizeHandler is not null && _viewport is not null && GodotObject.IsInstanceValid(_viewport))
-            _viewport.SizeChanged -= _resizeHandler;
-        _resizeHandler = null;
-        _viewport = null;
         if (GodotObject.IsInstanceValid(_layer))
             _layer!.QueueFree();
         _layer = null;

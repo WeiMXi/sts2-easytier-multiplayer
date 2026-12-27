@@ -100,6 +100,9 @@ internal static class InPlaceReloadSession
             SaveManager.Instance.CurrentRunSaveTask is { IsCompletedSuccessfully:false } ||
             run.DebugOnlyGetState() is not { } state || run.ActionExecutor.IsRunning) return false;
         if(save is null)return true;
+        if(live is NetClientGameService)
+            return LanQuickReload.MatchesGuestCheckpoint(save,state.Rng.StringSeed,state.Players.Select(p=>p.NetId)) &&
+                save.Players.Zip(state.Players).All(pair=>pair.First.CharacterId==pair.Second.Character.Id);
         return LanQuickReload.HasSameActiveCheckpoint(save,run,state);
     }
 
@@ -158,7 +161,8 @@ internal static class InPlaceReloadSession
             if(condition())return;
             await Task.Delay(25);
         }
-        throw new TimeoutException("An in-place Quick SL barrier timed out or lost a member.");
+        if(work.Broken)throw new OperationCanceledException($"Quick SL aborted during {work.Phase}.");
+        throw new TimeoutException($"Quick SL {work.Phase} expired or lost a member, acknowledged={work.Ack.Count}/{work.Peers.Length}.");
     }
 
     private static void OwnScene(Work work)
@@ -286,7 +290,11 @@ internal static class InPlaceReloadSession
         if(service is NetHostGameService)
         {
             if(active is not { } w || !ReferenceEquals(w.Service,service) || w.Token!=frame.Ticket || !w.Peers.Contains(sender))return;
-            if(frame.Step==InPlaceReloadStep.Abort) w.Broken=true;
+            if(frame.Step==InPlaceReloadStep.Abort)
+            {
+                Log.Warn($"SpireLink Quick SL peer declined during {w.Phase}, acknowledged={w.Ack.Count}/{w.Peers.Length}.");
+                w.Broken=true;
+            }
             else if(frame.Step==w.Phase) w.Ack.Add(sender);
             return;
         }
@@ -296,12 +304,12 @@ internal static class InPlaceReloadSession
             if(frame.Step==InPlaceReloadStep.Offer)
             {
                 if(active?.Token==frame.Ticket || lastFinished==frame.Ticket)return;
-                if(active is not null || !InPlaceNativeReload.Available || !Stable(guest))
+                if(active is not null || !InPlaceNativeReload.Available || RunManager.Instance.DebugOnlyGetState() is not { } before)
                 {
                     AbortPeers(new Work(guest,frame.Ticket,[sender]));
                     return;
                 }
-                active=new Work(guest,frame.Ticket,[sender]) { Input=new(frame.OffsetOrSize,frame.Bytes) };
+                active=new Work(guest,frame.Ticket,[sender]) { Before=before, Input=new(frame.OffsetOrSize,frame.Bytes) };
                 return;
             }
             if(active is not { } work || work.Token!=frame.Ticket || !ReferenceEquals(work.Service,guest))return;
@@ -324,6 +332,8 @@ internal static class InPlaceReloadSession
             }
             if(frame.Step==InPlaceReloadStep.Commit && !work.Committed && work.Save is not null && !work.Running)
             {
+                if(!ReferenceEquals(work.Before,RunManager.Instance.DebugOnlyGetState()) || Now>=work.Until)
+                    throw new InvalidOperationException("Quick SL offer expired or run changed.");
                 OwnScene(work);
                 work.Committed=true;
                 work.Running=true;
@@ -357,7 +367,16 @@ internal static class InPlaceReloadSession
             if(!Present(work))throw new InvalidOperationException();
             var reader=new PacketReader(); reader.Reset(input.Checkpoint());
             var save=new SerializableRun(); save.Deserialize(reader);
-            if(!Stable(work.Service,save))throw new InvalidDataException("Wrong checkpoint or busy scene.");
+            // A peer can still be finishing an animation or writing its local save.
+            // Never accept a different run while waiting for it to settle.
+            while(Present(work) && ReferenceEquals(work.Before,RunManager.Instance.DebugOnlyGetState()) &&
+                Now < work.Until - 1000 && !Stable(work.Service)) await Task.Delay(25);
+            if(!Present(work))throw new OperationCanceledException("Connection changed during preparation.");
+            if(!ReferenceEquals(work.Before,RunManager.Instance.DebugOnlyGetState()))
+                throw new InvalidDataException("Run changed during preparation.");
+            if(Now>=work.Until)throw new TimeoutException("Checkpoint preparation expired.");
+            if(!Stable(work.Service))throw new InvalidOperationException("Scene, action queue or save still busy.");
+            if(!Stable(work.Service,save))throw new InvalidDataException("Checkpoint seed, roster or characters differ.");
             work.Restored=RunState.FromSerializable(save);
             work.Save=save;
             work.Running=false;
@@ -407,6 +426,7 @@ internal static class InPlaceReloadSession
         ReleaseCurtain(work);
         if(current is not null && !ReferenceEquals(current,work.Service))return;
         Notify(work.Committed ? "原地读档未能同步完成，可从多人菜单继续原存档。"
+                              : e is OperationCanceledException ? "队友未能确认存档。请等操作和保存结束后重试，或使用普通快速 SL。"
                               : "原地读档未开始：未能在时限内确认全队存档，当前对局未退出。");
     }
 

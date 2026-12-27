@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -92,6 +93,14 @@ static void Run(Assembly mod)
         map.Contains("战斗中可查看手牌"), "localized potion and original slot positions outside combat");
 
     var combat = new CombatState(null!, run, [], [], [], null);
+    var proxy = mod.GetType("Sts2LanConnect.Scripts.LanProxySync", true)!;
+    var resolveCard = proxy.GetMethod("TryResolveCardTarget", Any)!;
+    object?[] selfArgs = [TargetType.Self, ally, combat, ally.Creature, null, null];
+    var defend = Blank<DefendSilent>();
+    Field(defend, "<TargetType>k__BackingField", TargetType.Self, typeof(CardModel));
+    Check((bool)resolveCard.Invoke(null, selfArgs)! && selfArgs[4] == null &&
+          defend.IsValidTarget((Creature?)selfArgs[4]) && !defend.IsValidTarget(ally.Creature),
+        "proxy Defend uses the implicit target accepted by native CardModel");
     var turnType = typeof(CombatManager).Assembly.GetType("MegaCrit.Sts2.Core.Combat.CombatTurnState", true)!;
     var turn = Activator.CreateInstance(turnType, Any, null, [combat], null)!;
     Set(turn, "IsInProgress", true);
@@ -131,6 +140,16 @@ static void Run(Assembly mod)
     Field(client, "<NetClient>k__BackingField", connection);
     Field(client, "<IsConnected>k__BackingField", true);
     Set(game, "NetService", client);
+    var book = proxy.GetField("Book", Any)!.GetValue(null)!;
+    var policy = mod.GetType("Sts2LanConnect.Scripts.LanProxyPolicy", true)!;
+    book.GetType().GetMethod("SetPolicy", Any)!.Invoke(book, [Activator.CreateInstance(policy, [true])]);
+    book.GetType().GetMethod("SetTakeover", Any)!.Invoke(book, [2UL, true]);
+    proxy.GetField("_service", Any)!.SetValue(null, client);
+    bool Pass(GameAction action) => (bool)proxy.GetMethod("BeforeRequestEnqueue", Any)!.Invoke(null, [action])!;
+    Check(Pass(Blank<ReadyToBeginEnemyTurnAction>()) && !Pass(Blank<PlayCardAction>()) &&
+          !Pass(Blank<EndPlayerTurnAction>()), "takeover allows native enemy-turn acknowledgement only, not duplicate inputs");
+    book.GetType().GetMethod("SetTakeover", Any)!.Invoke(book, [2UL, false]);
+    Check(Pass(Blank<PlayCardAction>()), "reclaim restores local card input");
     Set(loc, "Language", "eng");
     Check(Roster().SequenceEqual([1UL, 3UL, 4UL, 5UL, 6UL]) && !Read(2).Contains("打击") && Read(1).Contains("Potions"),
         "client sees host, English labels, and cannot select itself");
