@@ -77,6 +77,15 @@ internal static partial class EasyTierSteamInvites
         if (_recovery is { Plan.Joining: true } pending) pending.AttemptClient = client;
     }
 
+    internal static void StopUnfinishedJoin(NetClientGameService client)
+    {
+        // A late native task belongs to this attempt alone. Never race it
+        // with an automatic retry or cancel a newer recovery plan.
+        if (!ReferenceEquals(_recovery?.AttemptClient, client)) return;
+        EasyTierDiagnostics.Note(null, "game.auto_rejoin.load_aborted");
+        FinishRecovery("归队加载未完成，已停止自动重试。回到主菜单后可尝试「重进上次远程房间」。");
+    }
+
     internal static void CancelAuto() => FinishRecovery(null);
 
     internal static void ClearMapRequest(NetHostGameService host)

@@ -46,7 +46,7 @@ Check(wait.ShouldCheck(35_000) && wait.ElapsedSeconds(35_000) is null,
     "re-binding or Quick SL discards the old polling and cancellation eligibility");
 
 var barrier = new TaskCompletionSource();
-var combat = new CombatSyncWait(barrier.Task, 100_000);
+var combat = new CombatSyncWait(barrier.Task, 100_000, recoveryGrace: false);
 ulong[] seats = [1, 2, 3, 4, 5, 6];
 var received = seats[..5].ToHashSet();
 combat.Observe(100_000, seats, received.Contains);
@@ -71,12 +71,38 @@ Check(combat.Target(167_000, 2, false) is null && combat.Target(167_001, 2, fals
 barrier.SetResult();
 Check(!combat.Visible(180_000) && combat.Target(180_000, 2, false) is null,
     "completed combat cannot be cancelled by a stale button");
-var next = new CombatSyncWait(new TaskCompletionSource().Task, 200_000);
+var next = new CombatSyncWait(new TaskCompletionSource().Task, 200_000, recoveryGrace: false);
 next.Observe(200_000, seats, id => id < 5);
 Check(next.Target(260_000, 1, true) is null, "no ambiguous disconnect when multiple players are pending");
 next.Observe(260_000, seats[..5], id => id < 5);
 Check(next.Target(260_001, 1, true) is null && next.Target(290_000, 1, true) == 5,
     "departure changes the live roster and grants the remaining peer a fresh grace period");
+
+var protectedBarrier = new TaskCompletionSource();
+var guarded = new CombatSyncWait(protectedBarrier.Task, 0, recoveryGrace: true);
+guarded.Observe(0, seats, id => id != 6);
+Check(guarded.Target(29_999, 2, false) is null && guarded.Target(30_000, 2, false) == 2 &&
+    guarded.Target(30_000, 1, true) is null,
+    "a guest may leave after 30 seconds while the host still protects the missing peer");
+Check(State.GuestTimeoutMaxMs >= 95_000 && guarded.Target(94_999, 1, true) is null &&
+    !guarded.Confirm(94_999, 1, true, 6) && !guarded.Confirming(95_000, 6) &&
+    guarded.Target(95_000, 1, true) == 6,
+    "host removal cannot be armed before the full ENet recovery window");
+Check(!guarded.Confirm(95_000, 1, true, 6) && guarded.Confirming(95_001, 6),
+    "reaching the extended deadline only permits the first click");
+guarded.CancelConfirmation();
+Check(!guarded.Confirming(95_002, 6) && !guarded.Confirm(95_003, 1, true, 6) &&
+    guarded.Confirm(95_004, 1, true, 6),
+    "losing eligibility revokes the first click even when the same seat returns");
+guarded.Confirm(95_005, 1, true, 6);
+guarded.Observe(95_006, seats[..5].Append(7UL), id => id < 6);
+Check(!guarded.Confirming(95_007, 6) && !guarded.Confirm(95_008, 1, true, 6) &&
+    guarded.Target(190_005, 1, true) is null && guarded.Target(190_006, 1, true) == 7,
+    "a roster change cancels the original confirmation and gives the new target a full recovery window");
+guarded.Confirm(190_006, 1, true, 7);
+protectedBarrier.SetResult();
+Check(!guarded.Confirming(190_007, 7) && !guarded.Confirm(190_007, 1, true, 7),
+    "completion between clicks prevents manual removal");
 
 static void Check(bool pass, string text)
 {

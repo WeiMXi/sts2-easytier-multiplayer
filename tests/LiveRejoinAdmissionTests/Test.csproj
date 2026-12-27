@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../sts2-lan-connect/Scripts/LiveRejoinAdmission.cs" />
+    <Compile Include="../../sts2-lan-connect/Scripts/LiveRejoinLoad.cs" />
     <Compile Include="../../sts2-lan-connect/Scripts/AutoRejoinPlan.cs" />
   </ItemGroup>
 </Project>

@@ -59,7 +59,12 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 
 ## 出现卡顿时怎么选
 
-进入战斗时，等待超过 2.5 秒会显示同步人数（含自己）、等待时间和还未同步的队友。所有人到齐后，仍需等房主确认战斗状态。连续 30 秒没有进展且只差一人时，房主可以点击两次确认断开该队友，其他人可以继续等待。加入者只能选择自己离开。收到迟到的数据或名单变化时会撤销确认，系统不会自动踢人。
+进入战斗时，同步等待满 2.5 秒会显示人数（含自己）、等待时间和未同步的队友。所有人到齐后仍需等房主确认。面板不会自动踢人。
+
+- **房主**已同步且只差一人时，开启远程断流保护须等 **95 秒**才可手动移除该玩家，其他情况等 **30 秒**。
+- **加入者**已同步后，连续 **30 秒**无进展可自行离开。
+
+两种操作都要在 **6 秒内再次点击**确认。同步有进展或名单变化时会撤销确认并重新计时。目标不再符合条件时也会撤销确认。
 
 先按 **F9** 查看延迟、丢包和线路变化。加入者可在「多人 → 四海联机设置」展开高级选项，保存后重新入房。以下策略用于支持多路径的远程房间。
 
@@ -76,9 +81,13 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 
 ### 断流和自动归队
 
-请全队使用同一构建。高级设置中的「断流时保留连接，掉线后尝试自动归队」默认开启，下次入房生效。短时断流时请先等原连接恢复。已入房双方的 ENet 超时参数为 80–95 秒，永久断网会等更久。心跳恢复后，之前的战斗数据可能还在等重传。
+请全队使用同一构建。高级设置中的「断流时保留连接，掉线后尝试自动归队」默认开启，下次建房或入房生效。房主和加入者分别设置。在兼容的游戏版本中，开启保护会将远程大厅和对局中已建立的 ENet 连接的最小、最大超时参数分别设为 **80 秒和 95 秒**。实际断开时间取决于重传时机等因素。入房握手时限不变。心跳恢复后，战斗数据可能仍在重传。
 
-标准对局中，若一个客机意外超时或收到未知网络错误，客机返回主菜单后会尝试联系 Steam 好友房主。房主留在原局，战斗结束后请在可选路地图等候，全队先别投票。只缺这一名玩家、原 Steam 席位可核验且地图可恢复时，客机会加载房主的当前进度。房主无需重开或回档。自动查找最多持续 4 分钟，最多发起 3 次实际连接，可在等待时取消。主动退出、被踢或快速 SL 不触发该流程。
+标准远程对局中，开启保护的加入者意外掉线后会在主菜单尝试联系原 Steam 好友房主。**房主留在原局，战斗结算后停在可选路地图，全队先别投票。** 仅缺这一人、原房间和席位核验通过且地图可恢复时，加入者会加载房主的当前进度，无需全队重开。
+
+从掉线起 **4 分钟**内最多发起 **3 次**连接，等待时可取消。每次收到快照后，恢复进度与等待房主确认共用 **25 秒**。若失败后需要返回主菜单，最多另等 **5 秒**。仍有加载任务未结束或返回菜单失败时，本次自动重试会停止。
+
+主动退出、房主手动移除玩家和快速 SL 都不会触发自动归队，也不计入意外掉线。退出或被移除后再加入，仍不获全勤。
 
 若房主已退出、无法核验身份、同时缺少多人或长时间无法回到可恢复的地图，请按提示尝试「重进上次远程房间」或由房主从存档续局。
 
@@ -112,7 +121,12 @@ SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for
 
 ### Connection settings
 
-After 2.5 seconds of combat loading, the status panel shows who is still syncing. The count includes you. Once everyone has synced, clients wait for the host's confirmation. After 30 seconds without progress, the host can confirm twice to disconnect a single pending peer. Guests can only leave their own session. New data or a roster change cancels confirmation. Nobody gets disconnected automatically by this panel.
+After 2.5 seconds of combat sync, the panel shows who is still loading. The count includes you. Once everyone has synced, clients wait for host confirmation. The panel never kicks anyone automatically.
+
+- **Hosts** who have synced can remove the sole pending player after **95 seconds** without progress if remote recovery is enabled, or **30 seconds** otherwise.
+- **Guests** who have synced can leave their own session after **30 seconds** without progress.
+
+Both actions require a second click within **6 seconds**. Sync progress or a roster change cancels confirmation and restarts the timer. Confirmation also expires if the selected player is no longer eligible.
 
 Press **F9** to inspect latency, packet loss and route changes. Before joining a multipath room, choose a packet policy in the advanced SpireLink settings (四海联机设置). Save and rejoin to apply it.
 
@@ -129,9 +143,13 @@ Copies and parity consume additional data. If a relay is congested, try another 
 
 ### Recovering from an outage
 
-Use the same build on every machine. The recovery setting is on by default and takes effect on the next connection. The host and guests give established ENet peers more time to retransmit. The 80–95 second timeout settings can delay detection of a permanent outage. Combat data may arrive after heartbeats resume.
+Use the same build on every machine. Recovery is on by default in advanced settings. Each player controls their own setting, which takes effect the next time they host or join. On compatible game builds, recovery sets ENet's minimum and maximum timeouts to **80 and 95 seconds** for established connections in remote lobbies and runs. Actual disconnect times depend on retransmission timing. Initial join deadlines stay unchanged. Combat data may arrive after heartbeats resume.
 
-In a standard run, a guest disconnected by a timeout or unknown network error will try to contact the original Steam friend hosting the run. Keep the run open. After combat, wait on the route map before voting. Once the host verifies the original seat, only one player is missing and a consistent snapshot is available, the guest loads the host's current progress. The search lasts up to four minutes with up to three actual connection attempts. Guests may cancel while waiting. Quitting, being kicked and Quick Reload do not start this search.
+If a guest with recovery enabled loses connection in a standard remote run, the mod tries to reach the original host through Steam Friends after returning to the main menu. **Keep the run open and wait on the route map after combat. Hold off on voting.** The guest loads the host's current progress once only one player is missing, the room and original seat are verified and a consistent snapshot is available.
+
+Up to **three** connection attempts can start within **four minutes** of the disconnect. Guests may cancel while waiting. Restoring a snapshot and waiting for host confirmation share a **25-second** deadline. After a failure, the mod waits up to **5 more seconds** for the main menu. An unfinished load or failed menu transition stops automatic retries for this disconnect.
+
+Quitting, being kicked by the host and Quick Reload never trigger automatic rejoin or count as accidental disconnects. Players who quit or are kicked lose eligibility for perfect attendance even if they return.
 
 If the host leaves, multiple seats are missing or verification fails, try the last-room button when conditions permit or resume from the host's save.
 

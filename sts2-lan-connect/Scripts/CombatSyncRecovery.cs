@@ -89,7 +89,9 @@ internal static class CombatSyncRecovery
         {
             Clear();
             _service = service;
-            _wait = new CombatSyncWait(source.Task, now);
+            bool recoveryGrace = service is NetHostGameService &&
+                EasyTierSession.GetRecoveryEndpointForService(service)?.RecoveryGrace == true;
+            _wait = new CombatSyncWait(source.Task, now, recoveryGrace);
         }
         var wait = _wait;
         bool changed = wait.Observe(now, lobby.PlayerIds, received.ContainsKey);
@@ -112,12 +114,13 @@ internal static class CombatSyncRecovery
 
         // Re-read the same native barrier, roster, received data and transport
         // on every click. A late packet must invalidate even the second click.
+        if (target != _offered) wait.CancelConfirmation();
         if (clicked && target is ulong id && _offered == id &&
             wait.Confirm(now, service.NetId, host, id))
         {
             Clear();
             if (service is NetHostGameService owner)
-                owner.DisconnectClient(id, NetError.Timeout, false, "Combat sync timed out.");
+                RemoveDelayedPeer(owner, id);
             else
                 service.Disconnect(NetError.Quit, now: true);
             return;
@@ -135,11 +138,19 @@ internal static class CombatSyncRecovery
         _action!.Visible = target.HasValue;
         if (target is ulong selected)
         {
-            string action = host ? (zh ? $"断开 {names} 的连接" : $"Disconnect {names}") :
+            string action = host ? (zh ? $"移除玩家 {names}" : $"Kick {names}") :
                 (zh ? "断开并返回主菜单" : "Disconnect and return to menu");
             _action.Text = wait.Confirming(now, selected)
                 ? (zh ? $"再次点击确认 · {action}" : $"Click again to confirm · {action}") : action;
         }
+    }
+
+    private static void RemoveDelayedPeer(INetHostGameService host, ulong id)
+    {
+        // Flush the reason before disconnecting. Also remember it on the
+        // host in case the link is already too broken to deliver it.
+        host.DisconnectClient(id, NetError.Kicked, false, "Removed by host during combat sync.");
+        LiveRejoinSession.NoteManualRemoval(host, id);
     }
 
     private static void Build(SceneTree tree)
