@@ -393,4 +393,3 @@ Check(EasyTierHudText.ResolvePositiveSize(160, 140, 80, 80, 128, 128) == (160f, 
     && EasyTierHudText.ResolvePositiveSize(0, -1, 90, 0, 128, 128) == (90f, 128f)
     && EasyTierHudText.ResolvePositiveSize(float.NaN, float.PositiveInfinity, 0, -2, 128, 128) == (128f, 128f),
     "relic template size resolution falls back cleanly from invalid/zero sizes");
-

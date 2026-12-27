@@ -166,6 +166,14 @@ Check(!guarded.Confirming(190_007, 7) && !guarded.Confirm(190_007, 1, true, 7),
           Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
         "node save failure restores experimental options in memory and on disk");
 
+    Check(!Sts2LanConnect.Scripts.LanConnectConfig.TrySaveSettings(true, false, false, false,
+            () => { storage.RejectWrite = true; throw new IOException(); }, out err)
+          && err.Contains("仅在内存中恢复")
+          && !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalSpectator
+          && storage.ReadText("config.json") != beforeNodes,
+        "failed compensating write reports the disk mismatch and restores in-memory options");
+    storage.RejectWrite = false;
+
     // Failed Load() (_loadFailed == true) blocks TrySaveExperimentalOptions without clobbering disk or mutating _data.
     storage.RawSet("config.json", "{corrupt-json");
     int writesBeforeFailedLoad = storage.WriteCount;
@@ -180,6 +188,11 @@ Check(!guarded.Confirming(190_007, 7) && !guarded.Confirm(190_007, 1, true, 7),
           Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalLoanTaxCurse &&
           Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
         "TrySaveExperimentalOptions leaves _data untouched when _loadFailed");
+    bool nodesSaved = false;
+    Check(Sts2LanConnect.Scripts.LanConnectConfig.TrySaveSettings(false, true, true, true,
+            () => nodesSaved = true, out err) && nodesSaved && storage.WriteCount == writesBeforeFailedLoad
+          && storage.ReadText("config.json") == "{corrupt-json",
+        "node-only save leaves an unreadable identity file untouched");
 }
 
 static void Check(bool pass, string text)
