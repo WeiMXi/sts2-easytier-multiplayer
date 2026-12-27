@@ -8,5 +8,9 @@
   <ItemGroup>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierRunRecoveryState.cs" Link="EasyTierRunRecoveryState.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/CombatSyncWait.cs" Link="CombatSyncWait.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanConnectConfig.cs" Link="LanConnectConfig.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/WorkshopStorage.cs" Link="WorkshopStorage.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanConnectConstants.cs" Link="LanConnectConstants.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/LanConnectNetUtil.cs" Link="LanConnectNetUtil.cs"/>
   </ItemGroup>
 </Project>

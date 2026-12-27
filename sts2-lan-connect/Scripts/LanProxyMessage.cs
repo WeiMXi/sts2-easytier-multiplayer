@@ -75,7 +75,8 @@ internal sealed class LanProxyMessage : INetMessage
                 return;
             if (hasChoice > 1)
                 return;
-            if (OptionIndex < -1 || OptionIndex > LanProxyBook.MaxOptionIndex)
+            bool allowSkipSentinel = Op == LanProxyOp.ProxyRestSiteOption && (Flags & FlagPrimary) != 0;
+            if (OptionIndex < (allowSkipSentinel ? -1 : 0) || OptionIndex > LanProxyBook.MaxOptionIndex)
                 return;
             if (Op != LanProxyOp.Policy && TargetPlayerId == 0)
                 return;

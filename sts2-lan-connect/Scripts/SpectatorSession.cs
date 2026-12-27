@@ -60,6 +60,7 @@ internal static class SpectatorSession
     private static bool _waiting;
     private static bool _connecting;
     private static int _leaving;
+    private static int _cancelRequested;
     private static ulong _watchedSeat;
     private static NetClientGameService? _client;
     private static EasyTierSession.Lease? _lease;
@@ -68,7 +69,9 @@ internal static class SpectatorSession
 
     internal static bool IsSpectating => Volatile.Read(ref _spectating);
     internal static bool IsWaiting => Volatile.Read(ref _waiting);
-    internal static bool IsBusy => Volatile.Read(ref _connecting) || IsWaiting || IsSpectating;
+    internal static bool IsLeaving => Volatile.Read(ref _leaving) != 0;
+    internal static bool IsCancelRequested => Volatile.Read(ref _cancelRequested) != 0;
+    internal static bool IsBusy => Volatile.Read(ref _connecting) || IsWaiting || IsSpectating || IsLeaving;
     internal static ulong WatchedSeat => Volatile.Read(ref _watchedSeat);
     internal static int ActiveHostSpectatorCount => HostSpectators.Values.Count(s => s.Active);
     internal static bool IsHostSpectator(ulong peerId) => HostSpectators.ContainsKey(peerId);
@@ -341,6 +344,7 @@ internal static class SpectatorSession
         if (RunManager.Instance is { IsInProgress: true })
             throw new InvalidOperationException("请先返回主菜单再进入观战。");
 
+        Volatile.Write(ref _cancelRequested, 0);
         Volatile.Write(ref _connecting, true);
         EasyTierSession.Lease? lease = null;
         NetClientGameService? client = null;
@@ -407,11 +411,18 @@ internal static class SpectatorSession
                 // Pump until the native version handshake finishes and client.IsConnected becomes true.
                 using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(combined.Token);
                 handshakeCts.CancelAfter(10_000);
-                while (!client.IsConnected && !rejected.Task.IsCompleted)
+                try
                 {
-                    handshakeCts.Token.ThrowIfCancellationRequested();
-                    client.Update();
-                    await Task.Delay(16, handshakeCts.Token);
+                    while (!client.IsConnected && !rejected.Task.IsCompleted)
+                    {
+                        handshakeCts.Token.ThrowIfCancellationRequested();
+                        client.Update();
+                        await Task.Delay(16, handshakeCts.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (!combined.Token.IsCancellationRequested)
+                {
+                    throw new TimeoutException("连接房主进行观战超时，请确认房主仍在进行对局并已开启「允许观战」。");
                 }
                 if (rejected.Task.IsCompleted)
                     throw new InvalidOperationException(await rejected.Task);
@@ -473,6 +484,7 @@ internal static class SpectatorSession
         finally
         {
             if (ReferenceEquals(_waitCancel, waitCancel)) _waitCancel = null;
+            Volatile.Write(ref _cancelRequested, 0);
             Volatile.Write(ref _waiting, false);
             Volatile.Write(ref _connecting, false);
         }
@@ -480,6 +492,7 @@ internal static class SpectatorSession
 
     internal static void CancelWaiting()
     {
+        Volatile.Write(ref _cancelRequested, 1);
         try { _waitCancel?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
@@ -535,6 +548,7 @@ internal static class SpectatorSession
 
     private static void DisarmClient()
     {
+        Volatile.Write(ref _cancelRequested, 0);
         Volatile.Write(ref _waiting, false);
         Volatile.Write(ref _spectating, false);
         Volatile.Write(ref _watchedSeat, 0);

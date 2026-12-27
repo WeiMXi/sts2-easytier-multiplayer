@@ -130,7 +130,7 @@ internal static class HostSubmenuPatches
         var title = button.GetNodeOrNull<MegaLabel>("%Title");
         var description = button.GetNodeOrNull<MegaRichTextLabel>("%Description");
         if (title == null || description == null) return false;
-        title.SetTextAutoSize("Host LAN");
+        title.SetTextAutoSize("创建局域网房间");
         description.Text = "创建一个局域网房间（标准模式），好友可通过 IP 直连。";
         return true;
     }

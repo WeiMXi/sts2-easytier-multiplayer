@@ -27,10 +27,28 @@ internal static class EasyTierUi
         catch (Exception) { return string.Empty; }
     }
 
-    internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false,
-        bool dread = false, bool renewed = false, bool revealCode = false)
+    private static Window? _roomCodeDialog;
+    private static AcceptDialog? _steamFriendsDialog;
+
+    internal static void RestoreFocusDeferred(Control? target)
     {
-        if (Engine.GetMainLoop() is not SceneTree tree) return;
+        if (target is null) return;
+        Callable.From(() =>
+        {
+            if (GodotObject.IsInstanceValid(target) && target.IsInsideTree() && target.IsVisibleInTree()
+                && target.FocusMode != Control.FocusModeEnum.None
+                && target is not BaseButton { Disabled: true })
+                target.GrabFocus();
+        }).CallDeferred();
+    }
+
+    internal static void ShowRoomCode(EasyTierRoom room, bool continuing = false, bool sameCode = false, bool dread = false, bool renewed = false, bool revealCode = false)
+    {
+        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root)) return;
+        if (GodotObject.IsInstanceValid(_roomCodeDialog) && !_roomCodeDialog!.IsQueuedForDeletion()) return;
+
+        Control? previousFocus = tree.Root.GuiGetFocusOwner();
+        bool openingFriends = false;
         bool steamReady = SteamInitializer.Initialized;
         string title = continuing ? "远程续局大厅已启动" : dread ? "远程恐惧房间已启动" : "远程房间已启动";
         string description = continuing
@@ -52,6 +70,7 @@ internal static class EasyTierUi
             Title = title, Borderless = true, TransparentBg = true, Unresizable = true,
             Transient = true, Exclusive = true, WrapControls = false, Theme = EasyTierOverlayStyle.Controls
         };
+        _roomCodeDialog = dialog;
         var stone = new PanelContainer();
         stone.AddThemeStyleboxOverride("panel", EasyTierOverlayStyle.StonePanel(24));
         dialog.AddChild(stone);
@@ -100,13 +119,24 @@ internal static class EasyTierUi
                 ShowFullCode();
         });
         if (!continuing && EasyTierSteamInvites.CanInvite)
-            Add("邀请 Steam 好友", () => { dialog.Hide(); dialog.QueueFree(); Callable.From(ShowSteamFriends).CallDeferred(); });
+            Add("邀请 Steam 好友", () =>
+            {
+                openingFriends = true;
+                dialog.Hide();
+                dialog.QueueFree();
+                Callable.From(() => ShowSteamFriends(previousFocus)).CallDeferred();
+            });
         Button close = Add("关闭", dialog.QueueFree);
         dialog.CloseRequested += dialog.QueueFree;
         dialog.WindowInput += input =>
         {
             if (input is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
                 dialog.QueueFree();
+        };
+        dialog.TreeExiting += () =>
+        {
+            if (ReferenceEquals(_roomCodeDialog, dialog)) _roomCodeDialog = null;
+            if (!openingFriends) RestoreFocusDeferred(previousFocus);
         };
         dialog.Hide();
         tree.Root.AddChild(dialog);
@@ -120,14 +150,18 @@ internal static class EasyTierUi
         else close.GrabFocus();
     }
 
-    internal static void ShowSteamFriends()
+    internal static void ShowSteamFriends() => ShowSteamFriends(null);
+
+    private static void ShowSteamFriends(Control? returnFocus)
     {
-        if (!EasyTierSteamInvites.CanInvite || Engine.GetMainLoop() is not SceneTree tree)
+        if (!EasyTierSteamInvites.CanInvite || Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root))
         {
             LanConnectPopupUtil.ShowInfo("Steam 或远程房间未就绪，可以用手动房间码。");
             return;
         }
+        if (GodotObject.IsInstanceValid(_steamFriendsDialog) && !_steamFriendsDialog!.IsQueuedForDeletion()) return;
 
+        Control? previousFocus = returnFocus ?? tree.Root.GuiGetFocusOwner();
         const EFriendFlags flags = EFriendFlags.k_EFriendFlagImmediate;
         var friends = new List<CSteamID>();
         OptionButton chooser = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -149,6 +183,7 @@ internal static class EasyTierUi
         {
             Title = "邀请 Steam 好友", OkButtonText = "关闭", DialogAutowrap = true
         };
+        _steamFriendsDialog = picker;
         VBoxContainer body = new() { CustomMinimumSize = new Vector2(380, 0) };
         Label result = new() { Text = "选择好友后再发送邀请。", AutowrapMode = TextServer.AutowrapMode.WordSmart };
         Button send = new() { Text = "发送 Steam 邀请" };
@@ -172,8 +207,18 @@ internal static class EasyTierUi
         picker.Confirmed += picker.QueueFree;
         picker.CloseRequested += picker.QueueFree;
         picker.Canceled += picker.QueueFree;
+        picker.TreeExiting += () =>
+        {
+            if (ReferenceEquals(_steamFriendsDialog, picker)) _steamFriendsDialog = null;
+            RestoreFocusDeferred(previousFocus);
+        };
         tree.Root.AddChild(picker);
         EasyTierOverlayFont.Apply(picker);
+        if (chooser.GetPopup() is { } popup)
+        {
+            popup.AddThemeFontOverride("font", EasyTierOverlayFont.Regular);
+            popup.AddThemeFontOverride("font_separator", EasyTierOverlayFont.Regular);
+        }
         picker.PopupCentered();
     }
 
@@ -196,9 +241,21 @@ internal static class EasyTierUi
             => "无法解析节点地址。请检查网络或在节点设置中恢复推荐设置。",
         System.Net.Sockets.SocketException => "网络暂时不可用。请检查网络连接，再从节点设置打开联机体检。",
         System.Text.Json.JsonException => "无法读取节点配置。请打开节点设置，核对自定义节点或恢复推荐设置后保存。",
+        TimeoutException when HasLocalizedMessage(error.Message) => error.Message,
         TimeoutException => "连接超时。请确认房主仍在大厅，双方至少启用一个共同可达节点，再用当前房间码重试。",
         InvalidOperationException => error.Message,
         _ => "远程联机失败。请确认全队版本一致，在节点设置中运行联机体检。"
     };
+
+    private static bool HasLocalizedMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return false;
+        foreach (char c in message)
+        {
+            if (c is >= '\u4e00' and <= '\u9fff')
+                return true;
+        }
+        return false;
+    }
 
 }

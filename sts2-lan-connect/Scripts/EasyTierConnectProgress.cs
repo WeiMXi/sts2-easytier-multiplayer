@@ -10,22 +10,23 @@ internal static partial class EasyTierConnectProgress
     private static PanelContainer? _panel;
     private static Label? _message;
     private static Button? _cancelButton;
+    private static readonly ProgressOverlayFaultGuard FaultGuard = new();
     private static bool _unavailable;
 
     internal static void Tick()
     {
-        if (_unavailable) return;
+        long now = System.Environment.TickCount64;
+        if (_unavailable || !FaultGuard.CanRun(now)) return;
         try
         {
-            long now = System.Environment.TickCount64;
             if (Volatile.Read(ref _current) is { } op)
             {
                 op.CheckSource();
                 if (op.IsVisible(now))
                 {
-                    if (!GodotObject.IsInstanceValid(_panel))
+                    if (!GodotObject.IsInstanceValid(_panel) || !GodotObject.IsInstanceValid(_message) || !GodotObject.IsInstanceValid(_cancelButton))
                     {
-                        if (Engine.GetMainLoop() is not SceneTree tree) return;
+                        if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root)) return;
                         Build(tree);
                     }
                     string status = op.Text(now);
@@ -35,19 +36,24 @@ internal static partial class EasyTierConnectProgress
                     _panel.OffsetLeft = -width / 2;
                     _panel.OffsetRight = width / 2;
                     _panel.Show();
+                    FaultGuard.RecordHealthy();
                     return;
                 }
                 if (!op.CanCancel) Interlocked.CompareExchange(ref _current, null, op);
             }
             if (GodotObject.IsInstanceValid(_panel)) _panel!.Hide();
+            FaultGuard.RecordHealthy();
         }
-        catch { _unavailable = true; }
+        catch
+        {
+            FaultGuard.RecordFault(now);
+            _unavailable = FaultGuard.IsDisabled;
+        }
     }
 
     private static void Build(SceneTree tree)
     {
         var layer = new CanvasLayer { Name = "Sts2EasyTierConnectLayer", Layer = 60 };
-        tree.Root.AddChild(layer);
         var panel = new PanelContainer
         {
             Name = "Sts2EasyTierConnectStatus", AnchorLeft = .5f, AnchorRight = .5f, OffsetTop = 24,
@@ -68,6 +74,7 @@ internal static partial class EasyTierConnectProgress
         panel.AddChild(row);
         layer.AddChild(panel);
         EasyTierOverlayFont.Apply(panel);
+        tree.Root.AddChild(layer);
         _panel = panel;
         _message = message;
         _cancelButton = cancel;

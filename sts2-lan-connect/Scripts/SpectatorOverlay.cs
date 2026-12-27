@@ -36,7 +36,7 @@ internal static class SpectatorOverlay
         if (GodotObject.IsInstanceValid(_exitBtn))
         {
             _exitBtn!.Text = waiting ? "取消等待" : "退出观战";
-            _exitBtn.Disabled = false;
+            _exitBtn.Disabled = SpectatorSession.IsLeaving || (waiting && SpectatorSession.IsCancelRequested);
         }
         if (waiting)
         {
@@ -55,7 +55,11 @@ internal static class SpectatorOverlay
 
     private static void ClearWaitingChat()
     {
-        if (GodotObject.IsInstanceValid(_waitingChat)) _waitingChat!.QueueFree();
+        if (GodotObject.IsInstanceValid(_waitingChat))
+        {
+            _waitingChat!.Hide();
+            _waitingChat.QueueFree();
+        }
         _waitingChat = null;
     }
 
@@ -94,6 +98,7 @@ internal static class SpectatorOverlay
         var panel = new PanelContainer
         {
             Name = "SpireLinkSpectatorBanner",
+            Theme = EasyTierOverlayStyle.Controls,
             AnchorLeft = 0.5f,
             AnchorRight = 0.5f,
             OffsetLeft = -300,
