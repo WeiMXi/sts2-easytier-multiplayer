@@ -97,20 +97,26 @@ internal static class LiveRejoinNativeGuest
             acts[save.CurrentActIndex].SavedMap is not null;
     }
 
-    internal static Task Restore(INetClientGameService client,SerializableRun save,Cursor cursor) =>
-        RestoreCore(client,save,cursor,spectatorWatchedSeat:null);
+    internal static Task Restore(INetClientGameService client,SerializableRun save,Cursor cursor,LiveRejoinLoad load) =>
+        RestoreCore(client,save,cursor,spectatorWatchedSeat:null,load);
 
     internal static Task RestoreForSpectator(INetClientGameService client,SerializableRun save,Cursor cursor,ulong watchedSeat) =>
-        RestoreCore(client,save,cursor,spectatorWatchedSeat:watchedSeat);
+        RestoreCore(client,save,cursor,spectatorWatchedSeat:watchedSeat,load:null);
 
-    private static async Task RestoreCore(INetClientGameService client,SerializableRun save,Cursor cursor,ulong? spectatorWatchedSeat)
+    private static async Task RestoreCore(INetClientGameService client,SerializableRun save,Cursor cursor,
+        ulong? spectatorWatchedSeat,LiveRejoinLoad? load)
     {
         var game=NGame.Instance ?? throw new InvalidOperationException("No game scene is available for live rejoin.");
         var manager=RunManager.Instance;
 
-        void EnsureConnected()
+        Task WaitFor(Task step) => load?.WaitAsync(step) ?? step;
+        void EnsureConnected(RunState? expected = null)
         {
-            if(!client.IsConnected)throw new OperationCanceledException("The live rejoin connection closed during load.");
+            load?.Check();
+            if(!client.IsConnected || (load is not null && expected is not null &&
+                (!ReferenceEquals(manager.NetService,client) ||
+                 !ReferenceEquals(manager.DebugOnlyGetState(),expected) || manager.IsCleaningUp)))
+                throw new OperationCanceledException("The live rejoin connection or run changed during load.");
         }
 
         ulong expectedLocalSeat = spectatorWatchedSeat ?? client.NetId;
@@ -128,24 +134,24 @@ internal static class LiveRejoinNativeGuest
             // players therefore belong in the active roster after commit.
             foreach(var player in save.Players)
                 lobby.Players.Add(new LoadRunLobbyPlayer { id=player.NetId,isModded=true });
-            await manager.SetUpSavedMultiplayer(state,lobby);
-            EnsureConnected();
+            await WaitFor(manager.SetUpSavedMultiplayer(state,lobby));
+            EnsureConnected(state);
             manager.ActionQueueSet.FastForwardNextActionId(cursor.NextActionId);
             manager.ActionQueueSynchronizer.FastForwardHookId(cursor.NextHookId);
             manager.PlayerChoiceSynchronizer.FastForwardChoiceIds(cursor.ChoiceIds.ToList());
             setChecksumId!.Invoke(manager.ChecksumTracker,[cursor.NextChecksumId]);
 
-            await PreloadManager.LoadRunAssets(state.Players.Select(p=>p.Character));
-            EnsureConnected();
-            await PreloadManager.LoadActAssets(state.Act);
-            EnsureConnected();
+            await WaitFor(PreloadManager.LoadRunAssets(state.Players.Select(p=>p.Character)));
+            EnsureConnected(state);
+            await WaitFor(PreloadManager.LoadActAssets(state.Act));
+            EnsureConnected(state);
 
             game.RemoteCursorContainer.Initialize(lobby.InputSynchronizer,lobby.PlayerIds);
             game.ReactionContainer.InitializeNetworking(lobby.NetService);
             game.RootSceneContainer.SetCurrentScene(NRun.Create(manager.Launch()));
 
-            await manager.GenerateMap();
-            EnsureConnected();
+            await WaitFor(manager.GenerateMap());
+            EnsureConnected(state);
             setMapGeneration!.Invoke(manager.MapSelectionSynchronizer,[cursor.MapGeneration]);
             // A presentation-only map room stands in for the old, completed
             // combat room. Preserve the native live room ID without executing
@@ -153,11 +159,11 @@ internal static class LiveRejoinNativeGuest
             var mapRoom=new MapRoom();
             setNextRoomId!.Invoke(state,[cursor.CurrentRoomId]);
             state.PushRoom(mapRoom);
-            await mapRoom.Enter(state,false);
+            await WaitFor(mapRoom.Enter(state,false));
+            EnsureConnected(state);
             setNextRoomId.Invoke(state,[cursor.NextRoomId]);
             if(mapRoom.Id!=cursor.CurrentRoomId)
                 throw new InvalidOperationException("The rebuilt room has the wrong live route epoch.");
-            EnsureConnected();
 
             updateLocation!.Invoke(manager,null);
             var view=NRun.Instance ?? throw new InvalidOperationException("The rebuilt run scene was not mounted.");

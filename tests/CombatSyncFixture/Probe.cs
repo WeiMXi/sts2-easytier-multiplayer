@@ -78,6 +78,7 @@ public partial class Probe : Godot.Node
 
         var recovery = context.LoadFromAssemblyPath(path).GetType("Sts2LanConnect.Scripts.CombatSyncRecovery", true)!;
         recovery.GetMethod("Install", Fields)!.Invoke(null, null);
+        CheckManualRemoval(recovery);
         foreach (bool host in new[] { true, false })
         {
             string side = host ? "host" : "guest";
@@ -129,6 +130,50 @@ public partial class Probe : Godot.Node
             if (!host) early.ReceiveRng();
             Check(early.Complete, side + " early departure also recovers");
         }
+    }
+
+    static void CheckManualRemoval(Type recovery)
+    {
+        var removed = new Scenario(host: true);
+        removed.ReceiveFour();
+        recovery.GetMethod("RemoveDelayedPeer", Fields)!.Invoke(null, [removed.Wire, 6UL]);
+        Check(removed.Wire.Removal is (6, NetError.Kicked, false) && removed.Complete &&
+            removed.Wire.Sent is [PlayerLeftMessage { playerId: 6 }, SyncRngMessage],
+            "manual removal delivers the kick reason before closing and releases combat exactly once");
+
+        // The native host and guest both report SelfInitiated=false on this path.
+        var kicked = new NetErrorInfo(removed.Wire.Removal!.Value.Reason, false);
+        var timeout = new NetErrorInfo(NetError.Timeout, false);
+        Type ModType(string name) => recovery.Assembly.GetType("Sts2LanConnect.Scripts." + name, true)!;
+        var unexpected = ModType("EasyTierSteamInvites").GetMethod("Unexpected", Fields)!;
+        Check(!(bool)unexpected.Invoke(null, [kicked])! && (bool)unexpected.Invoke(null, [timeout])!,
+            "a kick cannot arm automatic rejoin, a real timeout still can");
+
+        // Give the real award callback one member with enough samples to
+        // qualify for full attendance, then simulate that member returning.
+        var awards = ModType("RunNetworkAwards");
+        var members = (System.Collections.IDictionary)awards.GetField("Members", Fields)!.GetValue(null)!;
+        var counterType = ModType("RunNetworkAwardCounter");
+        var counter = Activator.CreateInstance(counterType, Fields, null, [true], null)!;
+        for (int i = 0; i < 3; ++i) counterType.GetMethod("Sample", Fields)!.Invoke(counter, [20d, 0d]);
+        uint Count()
+        {
+            var row = counterType.GetMethod("Result", Fields)!.Invoke(counter, [6UL, true])!;
+            return (uint)row.GetType().GetProperty("Disconnects")!.GetValue(row)!;
+        }
+        var callback = awards.GetMethod("OnClientDisconnected", Fields)!;
+        var member = Activator.CreateInstance(members.GetType().GetGenericArguments()[1], [counter, "Player"]);
+        members.Add(6UL, member);
+        awards.GetField("_attached", Fields)!.SetValue(null, new NetHostGameService(PeerVersionInfo.LocalDefault()));
+        awards.GetField("_run", Fields)!.SetValue(null, RunManager.Instance.DebugOnlyGetState());
+        Check(Count() == 0, "admitted player starts eligible for full attendance");
+        callback.Invoke(null, [6UL, kicked]);
+        Check(Count() == uint.MaxValue, "kicked player earns neither full attendance nor a disconnect");
+        callback.Invoke(null, [6UL, timeout]);
+        Check(Count() == 1, "a subsequent true timeout still counts exactly once");
+        members.Clear();
+        awards.GetField("_attached", Fields)!.SetValue(null, null);
+        awards.GetField("_run", Fields)!.SetValue(null, null);
     }
 
     static void SetManager(string name, object? value) =>
@@ -198,6 +243,7 @@ public interface IHostWire : INetGameService, INetHostGameService { }
 public class WireProxy : DispatchProxy
 {
     public bool Host;
+    public (ulong Id, NetError Reason, bool Now)? Removal;
     public ulong LocalId => Host ? 1UL : 2UL;
     public Action<ulong, NetErrorInfo>? Left;
     public readonly List<object> Sent = [];
@@ -215,6 +261,10 @@ public class WireProxy : DispatchProxy
             case "get_NetId": return LocalId;
             case "get_Type": return Host ? NetGameType.Host : NetGameType.Client;
             case "get_IsConnected": return true;
+            case "DisconnectClient":
+                Removal = ((ulong)args![0]!, (NetError)args[1]!, (bool)args[2]!);
+                Left!(Removal.Value.Id, new NetErrorInfo(Removal.Value.Reason, false));
+                return null;
             case "add_ClientDisconnected": Left += (Action<ulong, NetErrorInfo>)args![0]!; return null;
             case "RegisterMessageHandler":
                 var type = method.GetGenericArguments()[0];

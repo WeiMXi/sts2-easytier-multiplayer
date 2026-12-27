@@ -131,8 +131,8 @@ internal static class RunNetworkAwards
             || manager.HasRunEnded || !Members.TryGetValue(id, out var current)) return;
         bool network = !reason.SelfInitiated && reason.GetReason() is NetError.Timeout or NetError.UnknownNetworkError;
         if (network) { current.Counter.Left(true); Present.Remove(id); }
-        else if (reason.GetReason() == NetError.Quit && manager.IsInProgress &&
-            !EasyTierSession.AwardsQuickReloadHeld)
+        else if (reason.GetReason() == NetError.Kicked ||
+            (reason.GetReason() == NetError.Quit && manager.IsInProgress && !EasyTierSession.AwardsQuickReloadHeld))
         {
             current.Counter.Left(false);
             Present.Remove(id);
