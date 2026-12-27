@@ -181,39 +181,25 @@ internal static class LanLargeRoomLayout
 
     internal static Seat[] RelicSeats(int count, Vector2 size)
     {
-        var seats = new Seat[count];
-        if (count == 0) return seats;
+        if (count <= 0) return [];
         size = DesignViewport(size);
-        int rows = (count + 5) / 6;
-        int columns = (count + rows - 1) / rows;
-        float cellWidth = size.X * .94f / columns;
-        float cellHeight = size.Y * .82f / rows;
-        for (int row = 0, index = 0; row < rows; row++)
-        {
-            int occupied = RowCount(count, rows, row);
-            float width = cellWidth * occupied;
-            for (int column = 0; column < occupied; column++)
-            {
-                seats[index++] = Cell((size.X - width) / 2, size.Y * .08f + row * cellHeight,
-                    width, cellHeight, occupied, column, row);
-            }
-        }
+        var cells = EasyTierHudText.ComputeRelicSeats(count, size.X, size.Y);
+        var seats = new Seat[cells.Length];
+        for (int i = 0; i < cells.Length; i++)
+            seats[i] = new Seat(new Rect2(cells[i].X, cells[i].Y, cells[i].Width, cells[i].Height), cells[i].Row);
         return seats;
     }
 
     private static int RowCount(int total, int rows, int row) =>
         total / rows + (row < total % rows ? 1 : 0);
 
-    private static Seat Cell(float x, float y, float width, float height, int columns, int column, int row)
-    {
-        width /= columns;
-        return new Seat(new Rect2(x + column * width, y, width, height), row);
-    }
-
     internal static void LayoutRest(NRestSiteRoom room, List<Control> slots)
     {
         int count = room.Characters.Count;
-        if (count <= VanillaParty || slots.Count < count || slots[0].GetParent() is not Control background) return;
+        if (count <= VanillaParty || slots.Count < count ||
+            !GodotObject.IsInstanceValid(slots[0]) || !GodotObject.IsInstanceValid(slots[1]) ||
+            !GodotObject.IsInstanceValid(slots[2]) || !GodotObject.IsInstanceValid(slots[3]) ||
+            slots[0].GetParent() is not Control background || !GodotObject.IsInstanceValid(background)) return;
 
         // Capture native Character_1..4 positions and scale before any adjustment.
         float nativeScale = slots[0].Scale.X > 0f ? slots[0].Scale.X : 0.5f;
@@ -226,7 +212,7 @@ internal static class LanLargeRoomLayout
         for (int i = 0; i < seats.Length; i++)
         {
             var slot = slots[i];
-            if (slot.GetParent() != background) continue;
+            if (!GodotObject.IsInstanceValid(slot) || slot.GetParent() != background) continue;
             slot.Position = seats[i].Position;
             slot.Scale = Vector2.One * seats[i].Scale;
         }
@@ -238,7 +224,7 @@ internal static class LanLargeRoomLayout
         for (int i = 0; i < drawOrder.Length; i++)
         {
             var slot = slots[drawOrder[i]];
-            if (slot.GetParent() == background)
+            if (GodotObject.IsInstanceValid(slot) && slot.GetParent() == background)
                 background.MoveChild(slot, background.GetChildCount() - 1);
         }
     }
@@ -254,7 +240,7 @@ internal static class LanLargeRoomLayout
             actBackground = candidate;
             break;
         }
-        if (actBackground is null || actBackground.HasMeta(ExtraLogsMeta)) return;
+        if (actBackground is null || !GodotObject.IsInstanceValid(actBackground) || actBackground.HasMeta(ExtraLogsMeta)) return;
         actBackground.SetMeta(ExtraLogsMeta, true);
 
         ReadOnlySpan<float> extensions = playerCount > VanillaParty * 2
@@ -274,10 +260,12 @@ internal static class LanLargeRoomLayout
     private static void DuplicateShiftedLog(Node root, string nodePath, Vector2 offset, string suffix)
     {
         Node? original = root.GetNodeOrNull<Node>(nodePath);
-        Node? parent = original?.GetParent();
-        if (original is null || parent is null) return;
+        Node? parent = original is not null && GodotObject.IsInstanceValid(original) ? original.GetParent() : null;
+        if (original is null || parent is null || !GodotObject.IsInstanceValid(parent)) return;
 
-        Node copy = original.Duplicate();
+        // DuplicateWithoutSignals (Groups | Scripts | UseInstantiation = 14).
+        Node copy = original.Duplicate(14);
+        if (copy is null || !GodotObject.IsInstanceValid(copy)) return;
         copy.Name = $"{original.Name}_{suffix}";
         int insertIndex = original.GetIndex();
         parent.AddChild(copy);
@@ -299,8 +287,9 @@ internal static class LanLargeRoomLayout
             var visual = visuals[i];
             if (!GodotObject.IsInstanceValid(visual)) continue;
             var seat = seats[i];
+            Vector2 baseScale = i < baseScales.Count ? baseScales[i] : Vector2.One;
             visual.Position = seat.Position;
-            visual.Scale = baseScales[i] * seat.Scale;
+            visual.Scale = baseScale * seat.Scale;
             visual.Modulate = new Color(seat.Brightness, seat.Brightness, seat.Brightness, visual.Modulate.A);
         }
 
@@ -310,7 +299,7 @@ internal static class LanLargeRoomLayout
         {
             var visual = visuals[i];
             if (!GodotObject.IsInstanceValid(visual)) continue;
-            if (visual.GetParent() is Node parent)
+            if (visual.GetParent() is Node parent && GodotObject.IsInstanceValid(parent))
                 parent.MoveChild(visual, parent.GetChildCount() - 1);
         }
     }

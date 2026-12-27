@@ -278,9 +278,10 @@ internal static class LanExpandedLobby
     private static void LayoutMerchantRoom(NMerchantRoom __instance)
     {
         var visuals = __instance.PlayerVisuals;
-        if (visuals.Count <= LanLargeRoomLayout.VanillaParty) return;
-        var baseScales = visuals.Select(visual =>
-            MerchantScales.GetValue(visual, key => new MerchantOriginalScale(key.Scale)).Value).ToArray();
+        if (visuals is null || visuals.Count <= LanLargeRoomLayout.VanillaParty) return;
+        var baseScales = visuals.Select(visual => GodotObject.IsInstanceValid(visual)
+            ? MerchantScales.GetValue(visual, key => new MerchantOriginalScale(key.Scale)).Value
+            : Vector2.One).ToArray();
         LanLargeRoomLayout.LayoutMerchant(visuals, baseScales);
     }
 
@@ -351,7 +352,10 @@ internal static class LanExpandedLobby
         parent.AddChild(layout);
         layout.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 
-        Vector2 templateSize = template.Size;
+        Vector2 rawSize = GodotObject.IsInstanceValid(template) ? template.Size : Vector2.Zero;
+        Vector2 minSize = GodotObject.IsInstanceValid(template) ? template.GetCombinedMinimumSize() : Vector2.Zero;
+        var resolved = EasyTierHudText.ResolvePositiveSize(rawSize.X, rawSize.Y, minSize.X, minSize.Y, 128f, 128f);
+        Vector2 templateSize = new(resolved.Width, resolved.Height);
         var holders = new List<NTreasureRoomRelicHolder>(count);
         for (int i = 0; i < count; i++)
         {
@@ -365,12 +369,14 @@ internal static class LanExpandedLobby
 
         void Layout()
         {
+            if (!GodotObject.IsInstanceValid(layout)) return;
             Vector2 size = layout.Size;
             if (size.X <= 0 || size.Y <= 0) size = new Vector2(900, 580);
             var seats = LanLargeRoomLayout.RelicSeats(count, size);
-            for (int i = 0; i < seats.Length; i++)
+            for (int i = 0; i < seats.Length && i < holders.Count; i++)
             {
                 var holder = holders[i];
+                if (!GodotObject.IsInstanceValid(holder)) continue;
                 var cell = seats[i].Bounds;
                 holder.Size = templateSize;
                 holder.PivotOffset = holder.Size / 2f;
@@ -387,7 +393,8 @@ internal static class LanExpandedLobby
     private static void LinkExpandedRelicRows(NTreasureRoomRelicCollection __instance)
     {
         var holders = __instance.HoldersInUse;
-        if (holders.Count == 0 || holders[0].GetParent() is not Control layout
+        if (holders.Count == 0 || !GodotObject.IsInstanceValid(holders[0]) || holders[0].GetParent() is not Control layout
+            || !GodotObject.IsInstanceValid(layout)
             || !layout.Name.ToString().StartsWith("LanConnectRelics", StringComparison.Ordinal))
             return;
 
@@ -395,12 +402,13 @@ internal static class LanExpandedLobby
         for (int i = 0; i < seats.Length; i++)
         {
             var holder = holders[i];
+            if (!GodotObject.IsInstanceValid(holder)) continue;
             int up = LanLargeRoomLayout.Neighbor(seats, i, -1);
             int down = LanLargeRoomLayout.Neighbor(seats, i, 1);
-            holder.FocusNeighborTop = up != i ? holders[up].GetPath() : new NodePath();
-            holder.FocusNeighborBottom = down != i ? holders[down].GetPath() : new NodePath();
-            holder.FocusNeighborLeft = i > 0 && seats[i - 1].Row == seats[i].Row ? holders[i - 1].GetPath() : new NodePath();
-            holder.FocusNeighborRight = i + 1 < seats.Length && seats[i + 1].Row == seats[i].Row ? holders[i + 1].GetPath() : new NodePath();
+            holder.FocusNeighborTop = up != i && GodotObject.IsInstanceValid(holders[up]) ? holders[up].GetPath() : new NodePath();
+            holder.FocusNeighborBottom = down != i && GodotObject.IsInstanceValid(holders[down]) ? holders[down].GetPath() : new NodePath();
+            holder.FocusNeighborLeft = i > 0 && seats[i - 1].Row == seats[i].Row && GodotObject.IsInstanceValid(holders[i - 1]) ? holders[i - 1].GetPath() : new NodePath();
+            holder.FocusNeighborRight = i + 1 < seats.Length && seats[i + 1].Row == seats[i].Row && GodotObject.IsInstanceValid(holders[i + 1]) ? holders[i + 1].GetPath() : new NodePath();
         }
     }
 }

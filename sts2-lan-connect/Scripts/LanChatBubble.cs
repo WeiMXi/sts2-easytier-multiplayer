@@ -86,7 +86,11 @@ internal static class LanChatBubble
         {
             foreach (var bubble in ActiveBubbles.Values)
             {
-                if (GodotObject.IsInstanceValid(bubble)) bubble.QueueFree();
+                if (GodotObject.IsInstanceValid(bubble))
+                {
+                    bubble.Hide();
+                    bubble.QueueFree();
+                }
             }
         }
         catch { }
@@ -105,7 +109,10 @@ internal static class LanChatBubble
             if (speaker is null) return;
 
             if (ActiveBubbles.TryGetValue(senderNetId, out var existing) && GodotObject.IsInstanceValid(existing))
+            {
+                existing.Hide();
                 existing.QueueFree();
+            }
             ActiveBubbles.Remove(senderNetId);
 
             NSpeechBubbleVfx? bubble = NSpeechBubbleVfx.Create(formatted, speaker, duration, VfxColor.White);

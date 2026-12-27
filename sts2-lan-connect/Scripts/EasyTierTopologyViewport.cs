@@ -108,6 +108,7 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
     internal void SetGraph(EasyTierTopologyView next)
     {
         if (_frame is null) return;
+        if (_drag != MouseButton.None) EndDrag();
         if (_graph is not null)
         {
             _frame.RemoveChild(_graph);
@@ -133,6 +134,17 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         return b;
     }
 
+    private static bool TryToGraphPoint(Vector2 screenPoint, EasyTierTopologyView graph, out Vector2 graphPoint)
+    {
+        if (EasyTierGraphCamera.TryScreenToGraph(ToCamera(screenPoint), ToCamera(graph.Position), ToCamera(graph.Scale), out var mapped))
+        {
+            graphPoint = new Vector2(mapped.X, mapped.Y);
+            return true;
+        }
+        graphPoint = Vector2.Zero;
+        return false;
+    }
+
     private void CanvasInput(InputEvent input)
     {
         if (input is InputEventMouseButton button)
@@ -150,8 +162,9 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
                         _drag = button.ButtonIndex;
                         _previous = _pressed = button.Position;
                         _moved = false;
-                        _dragNodeId = button.ButtonIndex == MouseButton.Left && _graph is { } g
-                            ? g.NodeAt((button.Position - g.Position) / g.Scale)
+                        _dragNodeId = button.ButtonIndex == MouseButton.Left && _graph is { } g &&
+                            TryToGraphPoint(button.Position, g, out var pressPoint)
+                            ? g.NodeAt(pressPoint)
                             : null;
                         _frame.MouseDefaultCursorShape = CursorShape.Move;
                     }
@@ -160,8 +173,10 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
                         uint? clickedNode = _dragNodeId;
                         EndDrag();
                         if (!_moved && button.ButtonIndex == MouseButton.Left && _graph is { } graph &&
-                            clickedNode is not null &&
-                            graph.PlayerAt((button.Position - graph.Position) / graph.Scale) is { } player)
+                            clickedNode is uint nodeId &&
+                            TryToGraphPoint(button.Position, graph, out var releasePoint) &&
+                            graph.NodeAt(releasePoint) == nodeId &&
+                            graph.PlayerAt(releasePoint) is { } player && player.Id == nodeId)
                             PlayerClicked?.Invoke(player);
                     }
                     _frame.AcceptEvent();
@@ -172,18 +187,17 @@ internal sealed partial class EasyTierTopologyViewport : VBoxContainer
         {
             var mask = _drag == MouseButton.Left ? MouseButtonMask.Left : MouseButtonMask.Middle;
             if ((motion.ButtonMask & mask) == 0) EndDrag();
-            else
+            else if (EasyTierGraphCamera.TryConsumeDragDelta(
+                ToCamera(_pressed), ToCamera(_previous), ToCamera(motion.Position), ref _moved, out var delta))
             {
-                _moved |= motion.Position.DistanceTo(_pressed) > 5;
-                var delta = motion.Position - _previous;
                 if (_dragNodeId is uint nodeId && _graph is { } graph)
                 {
-                    var graphDelta = delta / graph.Scale;
-                    graph.MoveNode(nodeId, graphDelta);
+                    if (EasyTierGraphCamera.TryScreenDeltaToGraph(delta, ToCamera(graph.Scale), out var graphDelta))
+                        graph.MoveNode(nodeId, new Vector2(graphDelta.X, graphDelta.Y));
                 }
                 else
                 {
-                    _camera.Pan(ToCamera(delta));
+                    _camera.Pan(delta);
                 }
                 _previous = motion.Position;
                 Present();
