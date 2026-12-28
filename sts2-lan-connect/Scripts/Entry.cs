@@ -15,6 +15,7 @@ public static class Entry
         LanHostSendGuard.Install();
         LanQuickReloadRejoin.Install();
         InPlaceNativeReload.Install();
+        NetworkViewGuards.Install();
         LiveRejoinSession.Install();
         SpectatorSession.Install();
         LanConnectConfig.Load();

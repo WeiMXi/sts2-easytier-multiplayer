@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using MegaCrit.Sts2.Core.Multiplayer.Game.PeerInput;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Game.Flavor;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using System.Reflection;
 using System.Runtime.Loader;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -286,6 +289,30 @@ static void Run(Assembly mod, string[] paths)
     Check(inPlace.GetField("CursorGetMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NRemoteMouseCursorContainer.GetCursor");
     Check(inPlace.GetField("CursorDeinitMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NRemoteMouseCursorContainer.Deinitialize");
     Check(inPlace.GetField("ReactionDeinitMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NReactionContainer.DeinitializeNetworking");
+    var guards=mod.GetType("Sts2LanConnect.Scripts.NetworkViewGuards",true)!;
+    Check((int)guards.GetMethod("Install",s)!.Invoke(null,null)! == 2, "intent and drawing guards resolves and installs");
+    var orphan=guards.GetMethod("Orphan",s)!;
+    var mode=orphan.GetParameters()[1].ParameterType;
+    object none=Enum.Parse(mode,"None"), pen=Enum.Parse(mode,"Drawing"), erase=Enum.Parse(mode,"Erasing");
+    bool IsOrphan(bool active,object current,object? message,object? line) =>
+        (bool)orphan.Invoke(null,[active,current,message,line])!;
+    Check(IsOrphan(false,none,null,null) && IsOrphan(false,pen,none,null),
+        "orphaned drawing continuations have no usable mode");
+    Check(!IsOrphan(true,none,null,null) && !IsOrphan(false,pen,null,null) &&
+        !IsOrphan(false,none,pen,null) && !IsOrphan(false,none,null,erase),
+        "active lines, valid message modes and erase overrides survive");
+    var mixed = new MapDrawingMessage();
+    mixed.TryAddEvent(new NetMapDrawingEvent { type = MapDrawingEventType.ContinueLine });
+    mixed.TryAddEvent(new NetMapDrawingEvent { type = MapDrawingEventType.BeginLine, overrideDrawingMode = DrawingMode.Erasing });
+    mixed.TryAddEvent(new NetMapDrawingEvent { type = MapDrawingEventType.ContinueLine });
+    mixed.TryAddEvent(new NetMapDrawingEvent { type = MapDrawingEventType.EndLine });
+    mixed.TryAddEvent(new NetMapDrawingEvent { type = MapDrawingEventType.ContinueLine });
+    var filter = guards.GetMethod("Filter",s)!;
+    var valid = (MapDrawingMessage)filter.Invoke(null,[mixed,false,none])!;
+    Check(mixed.Events.Count==5 && valid.Events.Count==3 && valid.Events[0].overrideDrawingMode==DrawingMode.Erasing
+        && valid.Events[2].type==MapDrawingEventType.EndLine, "invalid continuations do not erase a valid stroke in the same packet");
+    Check(ReferenceEquals(filter.Invoke(null,[mixed,true,pen]),mixed), "valid drawings need no replacement");
+    Check(!(bool)guards.GetMethod("AllowIntent",s)!.Invoke(null,[null,null])!, "missing player skips a retired intent frame");
     var cursorGuard = inPlace.GetMethod("GuardRemoteCursorInputStateChanged", s)!;
     Check(!(bool)cursorGuard.Invoke(null, [null, 1UL])!, "GuardRemoteCursorInputStateChanged rejects null cursor container");
 
