@@ -54,13 +54,21 @@ internal sealed class EasyTierGameQuality(
             ReferenceEquals(service, current.Service) && now < _nextSampleAt) return;
 
         var peers = new Dictionary<ulong, EasyTierNetworkHud.Quality>();
+        long heartbeatAge = -1, packetAge = -1;
+        int missing = 0;
         double? worstRtt = null, worstLoss = null;
         void Read(ulong id)
         {
-            var quality = EasyTierNetworkHud.SampleGame(service, id, now);
+            var quality = EasyTierNetworkHud.ReadGameStats(service, id, now, out long age);
+            if (quality.Loss is null) missing++;
             peers[id] = quality;
             if (quality.Rtt is double rtt && (worstRtt is null || rtt > worstRtt.Value)) worstRtt = rtt;
-            if (quality.Loss is double loss && (worstLoss is null || loss > worstLoss.Value)) worstLoss = loss;
+            if (quality.Loss is double loss && (worstLoss is null || loss > worstLoss.Value))
+            {
+                worstLoss = loss;
+                heartbeatAge = age;
+                packetAge = EasyTierRunRecovery.PacketAge(service,id,now);
+            }
         }
         if (service is NetHostGameService host)
         {
@@ -74,6 +82,6 @@ internal sealed class EasyTierGameQuality(
 
         Current = new(endpoint, service, peers, worstRtt, worstLoss);
         _nextSampleAt = now + EasyTierHudPollCadence.RefreshMs;
-        EasyTierDiagnostics.ObserveGameQuality(endpoint, peers.Count, worstRtt, worstLoss);
+        EasyTierDiagnostics.ObserveGameQuality(endpoint, peers.Count, worstRtt, worstLoss, heartbeatAge, packetAge, missing);
     }
 }

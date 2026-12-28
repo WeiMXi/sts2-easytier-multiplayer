@@ -132,6 +132,8 @@ Check(EasyTierDiagnostics.ClassifyNative("ENetHost", "Acknowledging handshake fo
     == "game.enet.host_ack_attempt", "native host ACK classified");
 Check(EasyTierDiagnostics.ClassifyNative("UnrelatedMod", "Sending handshake with net ID " + sensitive) is null,
     "unrelated log ignored");
+Check(EasyTierDiagnostics.ClassifyNative("NetMessageBus","MapDrawingMessage: Player "+sensitive+" is not currently in a drawing mode")=="game.map.invalid_drawing_mode",
+    "map diagnostics discard player details");
 var quality = new EasyTierDiagnostics.QualityWindow();
 Check(quality.Add(0, 1, null, null) is null && quality.Add(500, 1, 51.1, 0) is null,
     "unknown and initial game quality are not reported as latency");
@@ -488,6 +490,7 @@ for(int i=0;i<130;i++) pages[EasyTierDiagnostics.PageName(3,i)]=EasyTierDiagnost
 Check(pages.Count==64 && Enumerable.Range(66,64).All(i=>Unpack(pages[EasyTierDiagnostics.PageName(3,i)])==$"trace.v4 generation=123 page={i}\n队友 {i}\n"),"two wraps retain latest 64 pages with UTF-8 and absolute sequence");
 Check(written.Contains("easy.config") && written.Contains("easy.stop"), "ModStorage receives diagnostic session boundaries");
 
+Check(written.Contains("game.digest") && EasyTierDiagnostics.Summary().Contains("诊断归纳"), "session summary retained after stop");
 Check(written.Contains("diagnostic.queue_overflow dropped=21"), "ModStorage reports the exact overflow without losing the first events");
 
 var reportText = WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)!;
@@ -503,6 +506,13 @@ finally { WorkshopStorage.Data.OnWrite = null; }
 Check(writes.Count == 3 && writes.All(id => id == owner),
     "batch, GZip checkpoint and report all write on the game context");
 Check(!WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)!.Contains("health summary"), "latest report replaces old summary");
+var surge = new DiagnosticQueue<int>();
+for (int i = 0; i < 600; ++i) surge.Note(i, bulk:true);
+for (int i = 0; i < 64; ++i) surge.Note(1000 + i);
+Check(surge.Reader.Count==512 && surge.TakeDropped()==152, "a route burst leaves space for critical events");
+for(int i=0; i<512; ++i)
+    if (!surge.Reader.TryRead(out int sample) || sample != (i < 448 ? i : i-448+1000))
+        throw new Exception("critical event was lost or reordered");
 var pressure = new DiagnosticQueue<int>();
 for (int i = 0; i < 512; i++) pressure.Note(i);
 Parallel.For(0, 4096, i => pressure.Note(i));

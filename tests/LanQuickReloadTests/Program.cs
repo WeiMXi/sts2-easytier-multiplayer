@@ -289,6 +289,11 @@ static void Run(Assembly mod, string[] paths)
     Check(inPlace.GetField("CursorGetMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NRemoteMouseCursorContainer.GetCursor");
     Check(inPlace.GetField("CursorDeinitMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NRemoteMouseCursorContainer.Deinitialize");
     Check(inPlace.GetField("ReactionDeinitMethod", s)!.GetValue(null) is MethodInfo, "InPlaceNativeReload resolves NReactionContainer.DeinitializeNetworking");
+    var diagnosticHooks=mod.GetType("Sts2LanConnect.Scripts.EasyTierNativeDiagnostics",true)!;
+    diagnosticHooks.GetMethod("InstallHeartbeatObservers",s)!.Invoke(null,null);
+    var diagnosticsType=mod.GetType("Sts2LanConnect.Scripts.EasyTierDiagnostics",true)!;
+    Check((int)diagnosticsType.GetField("HeartbeatHooks",s)!.GetValue(null)! == 3,
+        "native heartbeat generation, receipt and loss observations installed");
     var guards=mod.GetType("Sts2LanConnect.Scripts.NetworkViewGuards",true)!;
     Check((int)guards.GetMethod("Install",s)!.Invoke(null,null)! == 2, "intent and drawing guards resolves and installs");
     var orphan=guards.GetMethod("Orphan",s)!;

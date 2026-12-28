@@ -945,6 +945,7 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
         if (peer is null) return (hostRoute ?? "链路未知") + steamSuffix;
         string link;
         if (peer.Tunnel is "P2P UDP/IPv6") link = "IPv6 直连";
+        else if (peer.Tunnel is "P2P TCP") link = "TCP 直连";
         else if (peer.Tunnel is "P2P UDP") link = "IPv4 直连";
         else if (peer.NextHop != 0 && (peer.ManagedFirstHop || peer.Hops > 1))
         {
@@ -1027,11 +1028,18 @@ internal sealed partial class EasyTierNetworkHud : CanvasLayer
             : Rtt is > 90 || Loss is > 0.02 ? Amber : Teal;
     }
 
-    internal static Quality SampleGame(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service, ulong id, long now)
+    internal static Quality SampleGame(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service, ulong id, long now) =>
+        ReadGameStats(service,id,now,out _);
+
+    internal static Quality ReadGameStats(MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService service,
+        ulong id,long now,out long heartbeatAge)
     {
+        heartbeatAge = -1;
         try
         {
             var sample = service.GetStatsForPeer(id);
+            if (sample?.LastReceivedTime is ulong at && at <= (ulong)now)
+                heartbeatAge = now-(long)at;
             // Heartbeat receive timestamps use Godot's monotonic clock, as in recovery.
             if (sample?.LastReceivedTime is ulong when && when <= (ulong)now &&
                 now - (long)when < EasyTierRunRecoveryState.HeartbeatSilenceMs)

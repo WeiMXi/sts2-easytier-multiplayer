@@ -29,6 +29,9 @@ internal static class EasyTierDiagnostics
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
     private static int _run;
     private static Attempt? _active;
+    private static NetworkDigest? _lastDigest;
+    internal static string Summary() =>
+        (Volatile.Read(ref _active)?.Digest ?? Volatile.Read(ref _lastDigest))?.Report() ?? "尚无联机记录";
     private static long _nextFlush;
 
     private static string? retry;
@@ -104,7 +107,9 @@ internal static class EasyTierDiagnostics
             if(Volatile.Read(ref _run)>0) archive.Append(saved);
             if(stop) await archive.FlushAsync(Clock.ElapsedMilliseconds,force:true);
             if (stop)
+            {
                 ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Clock.ElapsedMilliseconds,true);
+            }
         }
         catch (Exception) { /* Retry this batch before consuming any more events. */ }
     }
@@ -192,9 +197,13 @@ internal static class EasyTierDiagnostics
         internal ConcurrentDictionary<string, int> Counts { get; } = new();
         internal EasyTierHudEndpoint? Endpoint;
         internal int SnapshotRunning;
+        internal long Generated, Responses, Lost, Packets;
+        internal string Traffic() =>
+            $"hb_hooks={Volatile.Read(ref HeartbeatHooks)} hb_generated={Interlocked.Read(ref Generated)} hb_response_calls={Interlocked.Read(ref Responses)} hb_marked_lost={Interlocked.Read(ref Lost)} app_receive_calls={Interlocked.Read(ref Packets)}";
         internal int SnapshotCount;
         internal long LastSnapshot = -3000;
         internal readonly QualityWindow Quality = new();
+        internal readonly NetworkDigest Digest = new();
         internal long LastQualityRouteSnapshot = -30_000;
         internal int LastRelayCount = -1;
         internal int LastHostHops = -1;
@@ -202,6 +211,23 @@ internal static class EasyTierDiagnostics
         internal LastQualitySample? RecentQuality;
         // Accessed only by the serialized snapshot worker; never log keys/next-hop IDs.
         internal readonly Dictionary<uint, (uint Next, int Hops, string Link)> ObservedRoutes = new();
+    }
+
+    internal static int HeartbeatHooks=0;
+    internal static void HeartbeatCall(string method)
+    {
+        if (Volatile.Read(ref _active) is not { } a) return;
+        switch (method)
+        {
+            case "GenerateHeartbeat": Interlocked.Increment(ref a.Generated); break;
+            case "OnHeartbeatReceived": Interlocked.Increment(ref a.Responses); break;
+            case "OnPacketLost": Interlocked.Increment(ref a.Lost); break;
+        }
+    }
+
+    internal static void PacketCall()
+    {
+        if (Volatile.Read(ref _active) is { } a) Interlocked.Increment(ref a.Packets);
     }
 
     internal sealed record LastQualitySample(long At, int Players, int Rtt, int LossBp);
@@ -242,7 +268,10 @@ internal static class EasyTierDiagnostics
         if (Volatile.Read(ref _active) is not { } attempt) return;
         int sequence = CombatCancellationIndex(message);
         if (sequence >= 0)
-            Deferred(attempt, $"game.combat.action_cancelled type=play_card sequence={sequence} frame={frame} round={Volatile.Read(ref attempt.CombatRound)}");
+        {
+            var quality=Volatile.Read(ref attempt.RecentQuality);
+            Deferred(attempt, $"game.combat.action_cancelled type=play_card sequence={sequence} frame={frame} round={Volatile.Read(ref attempt.CombatRound)} sample_age_ms={(quality is null?-1:attempt.Age.ElapsedMilliseconds-quality.At)} sampled_loss_bp={quality?.LossBp??-1}");
+        }
     }
 
     internal static Attempt Begin(bool host)
@@ -255,6 +284,7 @@ internal static class EasyTierDiagnostics
     internal static void Attach(Attempt a, EasyTierHudEndpoint endpoint)
     {
         a.Endpoint = endpoint;
+        Volatile.Write(ref _lastDigest, a.Digest);
         Volatile.Write(ref _active, a);
         Deferred(a, $"easy.config peer_count={endpoint.ConfiguredPeerCount} enabled_sources={endpoint.EnabledSourceCount} resolved_relays={endpoint.ResolvedRelayCount} room_relays={endpoint.RoomRelayCount}");
     }
@@ -262,7 +292,7 @@ internal static class EasyTierDiagnostics
     internal static void End(Attempt a, int exitCode)
     {
         Interlocked.CompareExchange(ref _active, null, a);
-        Deferred(a, $"easy.stop exit={exitCode}");
+        Deferred(a, $"easy.stop exit={exitCode} game.digest {a.Digest.Report().Replace('\n', ' ')}");
     }
 
     internal static void Native(string context, string message)
@@ -293,6 +323,9 @@ internal static class EasyTierDiagnostics
 
     internal static string? ClassifyNative(string context, string message)
     {
+        if (context=="NetMessageBus" && message.Contains("MapDrawingMessage:",StringComparison.Ordinal)
+            && message.Contains("not currently in a drawing mode",StringComparison.Ordinal))
+            return "game.map.invalid_drawing_mode";
         if (context is not ("ENetClient" or "ENetHost" or "HandshakeManager" or "JoinFlow")) return null;
         bool Has(string value) => message.Contains(value, StringComparison.OrdinalIgnoreCase);
         return context switch
@@ -353,7 +386,11 @@ internal static class EasyTierDiagnostics
 
     // Invoked on the game thread from the HUD's existing heartbeat view, even while
     // collapsed. We do not send a probe or collect peer addresses or IDs.
-    internal static void ObserveGameQuality(EasyTierHudEndpoint endpoint, int players, double? rtt, double? loss)
+    internal static bool UnderPressure(double? rtt, double? loss) =>
+        rtt is >= 250 and <= 60000 || loss is >= 0.10 and <= 1;
+
+    internal static void ObserveGameQuality(EasyTierHudEndpoint endpoint, int players, double? rtt, double? loss,
+        long heartbeatAge=-1, long packetAge=-1, int missing=0)
     {
         if (Volatile.Read(ref _active) is not { } a || !ReferenceEquals(a.Endpoint, endpoint))
             return;
@@ -367,20 +404,24 @@ internal static class EasyTierDiagnostics
             if (recentRtt >= 0 || recentLoss >= 0)
                 Volatile.Write(ref a.RecentQuality, new LastQualitySample(now, players, recentRtt, recentLoss));
         }
-        if (a.Quality.Add(now, players, rtt, loss) is not { } row) return;
-        Deferred(a, $"game.quality players={row.Players} observations={row.Observations} min_rtt_ms={row.MinRtt} max_rtt_ms={row.MaxRtt} max_loss_bp={row.MaxLossBp}");
-        if (row.MaxRtt >= 250 && now - a.LastQualityRouteSnapshot >= 30_000)
+        if (players > 0 && UnderPressure(rtt,loss) && now - a.LastQualityRouteSnapshot >= 15000)
         {
             a.LastQualityRouteSnapshot = now;
+            Deferred(a,$"game.quality_alert players={players} missing_loss={missing} max_rtt_ms={a.RecentQuality?.Rtt} max_loss_bp={a.RecentQuality?.LossBp} loss_peer_heartbeat_age_ms={heartbeatAge} loss_peer_packet_age_ms={packetAge} {a.Traffic()}");
             Snapshot(a);
         }
+        if (a.Quality.Add(now, players, rtt, loss) is not { } row) return;
+        a.Digest.Quality(row);
+        Deferred(a, $"game.quality players={row.Players} observations={row.Observations} min_rtt_ms={row.MinRtt} max_rtt_ms={row.MaxRtt} max_loss_bp={row.MaxLossBp} loss_samples={row.LossCount} mean_sample_max_loss_bp={row.MeanLossBp} high_loss_samples={row.HighLoss} {a.Traffic()}");
     }
 
-    internal readonly record struct QualityRecord(int Players, int Observations, int MinRtt, int MaxRtt, int MaxLossBp);
+    internal readonly record struct QualityRecord(int Players, int Observations, int MinRtt, int MaxRtt, int MaxLossBp, int LossCount, int MeanLossBp, int HighLoss);
 
     internal sealed class QualityWindow
     {
         private long _start = -1;
+        private int _lossCount, _highLoss;
+        private long _sum;
         private int _observations, _min = -1, _max = -1, _loss = -1;
 
         internal QualityRecord? Add(long now, int players, double? rtt, double? loss)
@@ -397,13 +438,17 @@ internal static class EasyTierDiagnostics
             }
             if (loss is double fraction && double.IsFinite(fraction) && fraction >= 0 && fraction <= 1)
             {
-                _loss = Math.Max(_loss, (int)Math.Round(fraction * 10000));
+                int bp = (int)Math.Round(fraction * 10000);
+                _loss = Math.Max(_loss, bp);
+                _sum += bp;
+                _lossCount++;
+                if (UnderPressure(null, fraction)) _highLoss++;
                 valid = true;
             }
             if (valid) _observations++;
             if (now - _start < 10_000) return null;
 
-            QualityRecord? row = _observations > 0 ? new(players, _observations, _min, _max, _loss) : null;
+            QualityRecord? row = _observations > 0 ? new(players, _observations, _min, _max, _loss, _lossCount, _lossCount==0?-1:(int)(_sum/_lossCount), _highLoss) : null;
             Reset();
             return row;
         }
@@ -411,7 +456,8 @@ internal static class EasyTierDiagnostics
         private void Reset()
         {
             _start = -1;
-            _observations = 0;
+            _lossCount = _highLoss = _observations = 0;
+            _sum = 0;
             _min = _max = _loss = -1;
         }
     }
@@ -419,7 +465,7 @@ internal static class EasyTierDiagnostics
     internal static void RecoveryEvent(EasyTierHudEndpoint endpoint, string safeEvent)
     {
         if (Volatile.Read(ref _active) is { } attempt && ReferenceEquals(attempt.Endpoint, endpoint))
-            Note(attempt, "game.recovery." + safeEvent);
+            Note(attempt, "game.recovery." + safeEvent + " " + attempt.Traffic());
     }
 
     internal static bool RecoverySnapshot(EasyTierHudEndpoint endpoint) =>
@@ -500,6 +546,7 @@ internal static class EasyTierDiagnostics
 
     private static string Protocol(string? raw)
     {
+        if (raw == "P2P TCP") return "p2p-tcp";
         if (raw == "P2P UDP") return "p2p-udp";
         if (raw == "P2P UDP/IPv6") return "p2p-udp6";
         if (raw is null || raw.Length > 32) return "unknown";
@@ -509,10 +556,14 @@ internal static class EasyTierDiagnostics
     }
 
     // Called only with fixed event names, primitive numeric/boolean data, or enum names.
-    internal static void Note(Attempt? a, string stage) => Capture(a, stage);
+    internal static void Note(Attempt? a, string stage)
+    {
+        a?.Digest.Observe(stage);
+        Capture(a, stage, stage.StartsWith("route.", StringComparison.Ordinal));
+    }
     private static void Deferred(Attempt? a, FormattableString stage) => Capture(a, stage);
 
-    private static void Capture(Attempt? a, object stage) =>
+    private static void Capture(Attempt? a, object stage, bool bulk = false) =>
         Pending.Note(new Entry(DateTime.UtcNow, Clock.ElapsedMilliseconds, a?.Number ?? 0,
-            a?.Host ?? false, a?.Age.ElapsedMilliseconds ?? 0, stage));
+            a?.Host ?? false, a?.Age.ElapsedMilliseconds ?? 0, stage), bulk);
 }

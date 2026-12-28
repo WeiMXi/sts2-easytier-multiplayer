@@ -12,9 +12,11 @@ internal sealed class DiagnosticQueue<T>
     private long _dropped;
     internal ChannelReader<T> Reader => _channel.Reader;
 
-    internal void Note(T entry)
+    internal void Note(T entry, bool bulk = false)
     {
-        if (!_channel.Writer.TryWrite(entry)) Interlocked.Increment(ref _dropped);
+        // Shed repetitive route snapshots before bursts crowd out disconnect and stop events.
+        if ((bulk && _channel.Reader.Count >= 448) || !_channel.Writer.TryWrite(entry))
+            Interlocked.Increment(ref _dropped);
     }
 
     internal ValueTask BarrierAsync(T entry, CancellationToken token) =>

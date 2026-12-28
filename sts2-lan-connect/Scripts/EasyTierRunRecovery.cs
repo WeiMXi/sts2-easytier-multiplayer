@@ -134,10 +134,14 @@ internal static class EasyTierRunRecovery
             code[at - 1].LoadsConstant(EasyTierRunRecoveryState.NativeHostTimeoutMs);
     }
 
+    internal static long PacketAge(object service, ulong id, long now) =>
+        ReferenceEquals(_active,service) && Peers.TryGetValue(id,out var peer) ? peer.GamePacketAge(now) : -1;
+
     private static void ObservePacket(object __instance, ulong __0)
     {
-        if (ReferenceEquals(_active, __instance) && Peers.TryGetValue(__0, out var peer))
-            peer.ObserveGamePacket(Now);
+        if (!ReferenceEquals(_active, __instance)) return;
+        EasyTierDiagnostics.PacketCall();
+        if (Peers.TryGetValue(__0, out var peer)) peer.ObserveGamePacket(Now);
     }
 
     internal static void Tick()

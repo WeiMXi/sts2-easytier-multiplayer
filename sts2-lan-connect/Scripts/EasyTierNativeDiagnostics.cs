@@ -63,12 +63,45 @@ internal static class EasyTierNativeDiagnostics
 
             _installed = true;
             EasyTierDiagnostics.Note(null, $"diagnostic.native_boundaries hooks={count}/11");
+            InstallHeartbeatObservers();
         }
         catch (Exception)
         {
             EasyTierDiagnostics.Note(null, "diagnostic.native_hook.unavailable");
         }
     }
+
+    private static void InstallHeartbeatObservers()
+    {
+        var harmony=new Harmony("sts2_lan_connect.heartbeat_observers");
+        var observer=new HarmonyMethod(typeof(EasyTierNativeDiagnostics),nameof(ObserveHeartbeat));
+        void TryPatch(MethodInfo? method)
+        {
+            if (method is null) return;
+            try
+            {
+                harmony.Patch(method,prefix:observer);
+                EasyTierDiagnostics.HeartbeatHooks++;
+            }
+            catch (Exception) { /* Older games can omit individual observations. */ }
+        }
+        try
+        {
+            if (typeof(NetHostGameService).Assembly.GetType("MegaCrit.Sts2.Core.Multiplayer.Quality.ConnectionStats") is { } stats)
+            {
+                TryPatch(AccessTools.DeclaredMethod(stats,"OnPacketLost",Type.EmptyTypes));
+                TryPatch(AccessTools.DeclaredMethod(stats,"GenerateHeartbeat",[typeof(ulong)]));
+                TryPatch(AccessTools.DeclaredMethod(stats,"OnHeartbeatReceived"));
+            }
+        }
+        catch (Exception)
+        {
+            EasyTierDiagnostics.Note(null, "diagnostic.native_hook.unavailable");
+        }
+    }
+
+    private static void ObserveHeartbeat(MethodBase __originalMethod) =>
+        EasyTierDiagnostics.HeartbeatCall(__originalMethod.Name);
 
     private static void ObserveBoundary(MethodBase __originalMethod, object __instance)
     {
