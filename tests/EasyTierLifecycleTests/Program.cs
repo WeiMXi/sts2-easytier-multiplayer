@@ -198,6 +198,83 @@ foreach (int rtt in new[] { 300, 500, 800, 1100, 1101 })
         "one-way Game traffic still marks Suspect once Echo exceeds HealthyMs");
 }
 
+{
+    var peerPressure = new DirectPressure();
+    var anotherPeer = new DirectPressure();
+    peerPressure.Observe(0,true);
+    peerPressure.Observe(1000,false);
+    peerPressure.Observe(2000,true);
+    peerPressure.Observe(8000,true);
+    Check(!peerPressure.Active(8001),"isolated and stale spikes do not reduce probes");
+    peerPressure.Observe(9000,true);
+    Check(peerPressure.Active(18999) && !anotherPeer.Active(9001) && !peerPressure.Active(19000),
+        "peerPressure expires independently per target");
+    peerPressure.Hold(21000);
+    Check(peerPressure.Active(21000),"heartbeat gap reduces probes immediately");
+    var gone = new RelayHealth();
+    gone.Failure(100,410);
+    Check(gone.Delay(true)==900000 && gone.Delay(false)==1000,"410 keeps the last viable path");
+    var circuit = new RelayCircuit();
+    circuit.Interrupted(30000,30000,true);
+    Check(circuit.Prepare(true)==30, "one WSS interruption cannot trigger an experiment");
+    circuit.Interrupted(61000,30015,true);
+    Check(circuit.Prepare(false)==30 && circuit.Prepare(true)==15 && circuit.Prepare(true)==15,
+        "no trial without backup, failed handshakes do not consume a trial");
+    circuit.Connected();
+    circuit.Interrupted(80000,15000,true);
+    Check(circuit.Prepare(true)==45,"second trial changes framework cadence");
+    circuit.Connected();
+    circuit.Interrupted(126000,45000,true);
+    Check(circuit.Prepare(true)==0,"last trial disables framework control frames");
+    circuit.Connected();
+    circuit.Interrupted(157000,30000,true);
+    Check(circuit.Prepare(true)==30 && circuit.RetryRemaining(157001,true)==599999 &&
+        circuit.RetryRemaining(157001,false)==0 && circuit.RetryRemaining(757000,true)==0,
+        "short lived links cool down only with a viable backup");
+    circuit.Interrupted(800000,30000,true);
+    circuit.Interrupted(900000,30000,true);
+    Check(circuit.Remaining(900000)==900000,"repeated failures extend isolation");
+    circuit.Reset();
+    Check(circuit.Remaining(900000)==0 && circuit.Prepare(true)==30,"network change resets circuit");
+    for(int i=0;i<5;i++) circuit.Interrupted(1000000+i*30000,30000,false);
+    Check(circuit.Prepare(true)==30 && circuit.Remaining(1120000)>0,"TCP isolation without WSS trials");
+    circuit.Interrupted(1300000,92000,false);
+    Check(circuit.Remaining(1300000)==0,"long healthy link clears isolation");
+    var budget = new DirectBudget();
+    const NatMappingKind randomNat = NatMappingKind.SymmetricRandom;
+    foreach(int expected in new[]{1,1,2,2,2,1,4,4,4,1})
+    {
+        Check(budget.Begin(randomNat,randomNat)==expected,"silent direct rounds reduce probe load with periodic full attempts");
+        budget.Complete(false);
+    }
+    budget.Complete(true);
+    Check(budget.Begin(randomNat,randomNat)==1,"authenticated reply restores normal effort");
+    var mirror = new DirectBudget();
+    foreach (var kind in new[]{randomNat,randomNat,randomNat,NatMappingKind.SymmetricLinear,randomNat,NatMappingKind.Cone})
+    {
+        int effort = budget.Begin(randomNat,kind);
+        Check(effort==mirror.Begin(kind,randomNat) && (kind==randomNat || effort==1),
+            "both peers boost on favorable NAT changes");
+        budget.Complete(false);
+        mirror.Complete(false);
+    }
+    var prolongedRetry = new DirectRetry();
+    for(int i=0;i<20;i++) prolongedRetry.Failed(0,0);
+    Check(prolongedRetry.Due==60000,"retries remain bounded and continue");
+    prolongedRetry.Failed(100000,500,25500);
+    Check(prolongedRetry.Due==115500,"long attempts count toward retry cadence with bounded credit");
+    prolongedRetry.NetworkChanged(100);
+    prolongedRetry.Failed(100,0);
+    Check(prolongedRetry.Due==10100,"new network resets retry escalation");
+    Check(EasyTierDiagnostics.UnderPressure(80,.89) && EasyTierDiagnostics.UnderPressure(250,null)
+        && !EasyTierDiagnostics.UnderPressure(double.NaN,1.1),"low latency loss triggers pressure, invalid samples ignored");
+    var window = new EasyTierDiagnostics.QualityWindow();
+    window.Add(0,1,70,.89);
+    window.Add(5000,1,70,null);
+    Check(window.Add(10000,1,80,.01) is {LossCount:2, MeanLossBp:4500, HighLoss:1, MaxLossBp:8900},
+        "loss average excludes missing measurements and preserves spikes");
+}
+
 var schedule = new DirectRetry();
 foreach (int seconds in new[] { 10, 20, 30, 45, 45 })
 {

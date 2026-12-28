@@ -272,18 +272,25 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     private long started, nextSample, nextFault;
     internal int HistoryPenalty(long now) =>
         (int)(Volatile.Read(ref prior)*Math.Clamp(60000-(now-started),0,60000)/60000);
-    internal int RoutingPenalty(long now) => Math.Min(120,Health.Penalty(now)+HistoryPenalty(now));
+    internal int RoutingPenalty(long now) => Math.Min(120,Health.Penalty(now)+HistoryPenalty(now)+(circuit.Remaining(now)>0?120:0));
 
+    // Do not reward links just before the observed 30-second disconnect boundary.
     internal void ObserveRelay(long now)
     {
         if (memoryKey is not {} key || !LinkReady || now<nextSample ||
-            now-Interlocked.Read(ref connectedAt)<30000 || LastRttMs<0) return;
+            now-Interlocked.Read(ref connectedAt)<60000 || LastRttMs<0) return;
         nextSample=now+30000;
         RelayLearning.Local.Record(key,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),false,(int)LastRttMs);
     }
     internal int DiagnosticLane {get;init;}
     private string phase="";
     private int connections;
+    private readonly RelayCircuit circuit = new();
+    private int resetCircuit;
+    private void ApplyNetworkReset()
+    {
+        if (Interlocked.Exchange(ref resetCircuit, 0) != 0) circuit.Reset();
+    }
     private long connectedAt;
     private void Trace(string value)
     {
@@ -339,7 +346,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             web=new ClientWebSocket();
             phase="websocket_connect";
             web.Options.CollectHttpResponseDetails=true;
-            web.Options.KeepAliveInterval=TimeSpan.FromSeconds(url.Scheme=="wss"?30:15);
+            web.Options.KeepAliveInterval=TimeSpan.FromSeconds(url.Scheme=="wss"?circuit.Seconds:15);
             // Do not bypass OS certificate or name validation.
             if(discovered) await web.ConnectAsync(url,RelayDiscovery.PublicWeb,ct);
             else await web.ConnectAsync(url,ct);
@@ -386,6 +393,7 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
     private long retryWakeAt = -10000;
     internal void NetworkChanged(long changed)
     {
+        Interlocked.Exchange(ref resetCircuit,1);
         Health.Reset();
         Volatile.Write(ref prior,0);
         Trace($"relay.network_changed link={GetHashCode():X8}");
@@ -415,7 +423,9 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             ct.ThrowIfCancellationRequested();
             bool backup=hasBackup?.Invoke()==true;
             long elapsed=Environment.TickCount64-start;
+            ApplyNetworkReset();
             long left=Math.Max(Health.Delay(backup), RetryDelay(failures,backup))-elapsed;
+            left=Math.Max(left,circuit.RetryRemaining(Environment.TickCount64,backup));
             if(left<=0 || Interlocked.Read(ref retryWakeAt)>start)
             {
                 Trace($"relay.backoff link={GetHashCode():X8} prior_failures={failures} waited_ms={elapsed} alternate={backup}");
@@ -435,6 +445,10 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
             {
                 long now=Environment.TickCount64;
                 Health.Failure(now);
+                ApplyNetworkReset();
+                circuit.Interrupted(now, now-connectedAt, endpoint.Scheme=="wss" &&
+                    e is WebSocketException { WebSocketErrorCode: WebSocketError.ConnectionClosedPrematurely });
+                Trace($"relay.circuit link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} keepalive_s={web?.Options.KeepAliveInterval.TotalSeconds} up_ms={now-connectedAt} isolation_ms={circuit.Remaining(now)} alternate={hasBackup?.Invoke()==true}");
                 var link = Activity;
                 string cause = e is KeepaliveTimeout ? "keepalive" : "transport";
                 Trace($"managed.relay.interrupted link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} {Cause(e)} up_ms={now-connectedAt} pong_age_ms={now-link.LastPong} rtt_ms={LastRttMs} rx={RelayRx} tx={RelayTx} pong_timeout={e is KeepaliveTimeout} close={(int?)web?.CloseStatus} ws_close={e.Message=="WebSocket closed"} cause={cause} unconfirmed_ms={now-link.LastConfirmed}");
@@ -443,11 +457,19 @@ internal sealed class Peer(string name, string secret, Peer.PeerIdentity identit
                 while (!ct.IsCancellationRequested)
                 {
                     await WaitForRetry(failures++, hasBackup, ct);
+                    ApplyNetworkReset();
+                    if (endpoint.Scheme=="wss")
+                    {
+                        bool alternate=hasBackup?.Invoke()==true;
+                        int seconds=circuit.Prepare(alternate);
+                        Trace($"relay.wss_trial link={GetHashCode():X8} lane={DiagnosticLane} keepalive_s={seconds} alternate={alternate} business_ping=True");
+                    }
                     using var attempt=CancellationTokenSource.CreateLinkedTokenSource(ct);
                     attempt.CancelAfter(TimeSpan.FromSeconds(3));
                     try
                     {
                         await Connect(endpoint,attempt.Token,discovered);
+                        circuit.Connected();
                         Interlocked.Increment(ref reconnects);
                         Trace($"managed.relay.reopened link={GetHashCode():X8} lane={DiagnosticLane} proto={endpoint.Scheme} attempts={failures} outage_ms={Environment.TickCount64-now}");
                         break;

@@ -1,6 +1,48 @@
 using System.Buffers.Binary;
 namespace ManagedProof;
 
+// One experiment per peer. Only natural reconnects with a verified alternate
+// can enter a trial. Zero disables framework keepalives, never relay pings.
+internal sealed class RelayCircuit
+{
+    private int baseline, trials, shortRuns;
+    private long until;
+    internal int Seconds { get; private set; } = 30;
+    internal long Remaining(long now) => Math.Max(0, Interlocked.Read(ref until) - now);
+    internal void Reset()
+    {
+        baseline = trials = shortRuns = 0;
+        Seconds = 30;
+        Interlocked.Exchange(ref until, 0);
+    }
+
+    internal long RetryRemaining(long now, bool alternate) => alternate ? Remaining(now) : 0;
+
+    internal void Connected()
+    {
+        if (Seconds != 30) trials++;
+    }
+
+    internal void Interrupted(long now, long uptime, bool prematureWss)
+    {
+        if (uptime >= 90000) { Reset(); return; }
+        if (Seconds == 30 && trials == 0)
+            baseline = prematureWss && uptime is >= 28000 and <= 32000 ? baseline + 1 : 0;
+        if (uptime >= 60000) { shortRuns = 0; return; }
+        shortRuns++;
+        if (shortRuns >= 5)
+            Interlocked.Exchange(ref until, now + (shortRuns >= 7 ? 900000 : 600000));
+    }
+
+    internal int Prepare(bool alternate)
+    {
+        Seconds = alternate && baseline >= 2 && trials < 3
+            ? trials switch { 0 => 15, 1 => 45, _ => 0 }
+            : 30;
+        return Seconds;
+    }
+}
+
 // Local failure history survives rapid reconnects. Never hold back the last usable path.
 internal sealed class RelayHealth
 {
@@ -77,7 +119,7 @@ internal sealed class RoomRouting
     }
     private Report? current;
     private uint sequence;
-    internal long NextSend, NextLog;
+    internal long NextSend, NextLog, NextPressureLog;
     private long nextDetail;
     internal bool DetailDue(long now)
     {
