@@ -62,6 +62,7 @@ internal sealed class EasyTierGameQuality(
             var quality = EasyTierNetworkHud.ReadGameStats(service, id, now, out long age);
             if (quality.Loss is null) missing++;
             peers[id] = quality;
+            EasyTierSession.ObservePressure(service, id, EasyTierDiagnostics.UnderPressure(quality.Rtt, quality.Loss));
             if (quality.Rtt is double rtt && (worstRtt is null || rtt > worstRtt.Value)) worstRtt = rtt;
             if (quality.Loss is double loss && (worstLoss is null || loss > worstLoss.Value))
             {

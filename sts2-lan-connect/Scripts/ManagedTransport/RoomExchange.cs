@@ -68,7 +68,9 @@ internal sealed partial class BondTransport
                 remote.Previous=selected;
                 remote.RouteChanged();
             }
-            bool log=now>=remote.NextLog;
+            bool pressure=ProbePressure(target) && now>=remote.NextPressureLog;
+            if (pressure) remote.NextPressureLog=now+15000;
+            bool log=pressure || now>=remote.NextLog;
             bool send=paths.Length is >0 and <=RoomRouting.MaxRows && (!host || remote.Fresh(now))
                 && now>=remote.NextSend;
             if(!log && !send)return;
@@ -76,7 +78,9 @@ internal sealed partial class BondTransport
             if(log)
             {
                 remote.Logged(now);
-                report($"route.sample session={remote.GetHashCode():X8} host={host} primary={selected} common_lane={shared} dynamic_trial={trial?.Lane} active_slots={paths.Count(p=>p.Enabled)} has_host_plan={hostHints.HasPlan(now)} backup={plan.Backup} reserve={plan.Reserve} direct_index={paths.Length} changed={changed} p2p_ready={IsDirectReady(target)} p2p_selected={DirectSelected(target)} p2p_backup={DirectBackup(target)} drops={Drops} duplicate={DuplicatesBeforeEnet} extra={RelayExtras} expired={Expired} limited={Limited} suppressed={Suppressed} recovered={Recovered} policy={guest?.Policy??localPolicy} mode={mode} synced={remote.Fresh(now)}");
+                string directState=_direct.TryGetValue(target,out var activeDirect)
+                    ? activeDirect.ProbeState : "direct_link=none";
+                report($"route.sample session={remote.GetHashCode():X8} host={host} primary={selected} common_lane={shared} dynamic_trial={trial?.Lane} active_slots={paths.Count(p=>p.Enabled)} has_host_plan={hostHints.HasPlan(now)} backup={plan.Backup} reserve={plan.Reserve} direct_index={paths.Length} changed={changed} p2p_ready={IsDirectReady(target)} p2p_selected={DirectSelected(target)} p2p_backup={DirectBackup(target)} drops={Drops} duplicate={DuplicatesBeforeEnet} extra={RelayExtras} expired={Expired} limited={Limited} suppressed={Suppressed} recovered={Recovered} policy={guest?.Policy??localPolicy} mode={mode} synced={remote.Fresh(now)} reduced_probes={ProbePressure(target)} {directState}");
             }
             if(!detail && !send)return;
             Span<RoomRouting.Row> rows=stackalloc RoomRouting.Row[Math.Min(paths.Length,RoomRouting.MaxRows)];

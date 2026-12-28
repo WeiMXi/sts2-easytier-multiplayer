@@ -220,7 +220,7 @@ internal static class ManagedStun
     private const int TotalDiscoverBudgetMs = 5600;
     private const int V4DiscoverBudgetMs = 3800;
 
-    internal static Task<Result> Discover(UdpClient udp,CancellationToken ct,bool tryUpnp=false)
+    internal static Task<Result> Discover(UdpClient udp,CancellationToken ct,bool tryUpnp=false,int shard=-1)
     {
 #if STS2_DIRECT_LAB
         if(FixtureServer is {} fixture)
@@ -252,7 +252,7 @@ internal static class ManagedStun
                 ? ResolveV6(token) : Task.FromResult<IPEndPoint?>(null),
             probeServer: (server, token) => Discover(udp, server, token),
             localV6Fallback: () => LocalGlobalV6Endpoint(udp),
-            startUpnp: (port, token) => ManagedUpnp.TryMapUdpAsync(port, token));
+            startUpnp: (port, token) => ManagedUpnp.TryMapUdpAsync(port, token),shard:shard);
     }
 
 #if STS2_DIRECT_LAB
@@ -269,7 +269,7 @@ internal static class ManagedStun
                 second=await Discover(udp,fallback,budget.Token);
             if(FixtureThird is {} thirdFixture &&
                first.Candidate is {} f1 && second.Candidate is {} f2 &&
-               f1.Address.Equals(f2.Address) && f1.Port != f2.Port)
+               !f1.Equals(f2))
                 third=await Discover(udp,thirdFixture,budget.Token);
             if(FixtureV6 is {} v6Fixture && udp.Client.AddressFamily==AddressFamily.InterNetworkV6)
                 v6=await Discover(udp,v6Fixture,budget.Token);
@@ -289,11 +289,12 @@ internal static class ManagedStun
         Func<CancellationToken, Task<IPEndPoint?>> resolveV6,
         Func<IPEndPoint, CancellationToken, Task<Result>> probeServer,
         Func<IPEndPoint?> localV6Fallback,
-        Func<int, CancellationToken, Task<ManagedUpnp.Lease?>> startUpnp)
+        Func<int, CancellationToken, Task<ManagedUpnp.Lease?>> startUpnp,int shard=-1)
     {
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(totalBudgetMs);
         Result first = new(null,0), second = new(null,0), third = new(null,0), v6 = new(null,0);
+        Result fourth=new(null,0);
         ManagedUpnp.Lease? upnp = null;
         Task<ManagedUpnp.Lease?>? upnpTask = null;
         IPEndPoint? lan = LocalLanEndpoint(udp);
@@ -313,8 +314,27 @@ internal static class ManagedStun
                         first = await probeServer(addresses[nextIdx++], v4Budget.Token);
                     while (nextIdx < addresses.Length && second.Candidate is null)
                         second = await probeServer(addresses[nextIdx++], v4Budget.Token);
-                    if (first.Candidate is { } p1 && second.Candidate is { } p2 &&
-                        p1.Address.Equals(p2.Address) && p1.Port != p2.Port)
+                    if (shard >= 0 && first.Candidate is { } p1 && second.Candidate is { } p2 &&
+                        !p1.Address.Equals(p2.Address))
+                    {
+                        // Two more independent views of the same socket, inside the
+                        // original IPv4 deadline. Preserve A/B on a slow shard.
+                        int left=addresses.Length-nextIdx;
+                        for(int i=0;i<Math.Min(2,left);i++)
+                        {
+                            int slot=nextIdx+((shard & 255)+i)%left;
+                            using var extra=CancellationTokenSource.CreateLinkedTokenSource(v4Budget.Token);
+                            extra.CancelAfter(275);
+                            try
+                            {
+                                var sample=await probeServer(addresses[slot],extra.Token);
+                                if(i==0) third=sample;
+                                else fourth=sample;
+                            }
+                            catch(OperationCanceledException) when(!budget.IsCancellationRequested) { }
+                        }
+                    }
+                    else if(first.Candidate is {} a && second.Candidate is {} b && a.Address.Equals(b.Address) && a.Port!=b.Port)
                     {
                         while (nextIdx < addresses.Length && third.Candidate is null)
                             third = await probeServer(addresses[nextIdx++], v4Budget.Token);
@@ -354,7 +374,7 @@ internal static class ManagedStun
                 upnp = null;
             }
         }
-        return Merge(first,second,third,v6,lan,upnp);
+        return Merge(first,second,third,v6,lan,upnp,fourth);
     }
     private static async Task<IPEndPoint?> Resolve(string name, int port, CancellationToken ct)
     {
@@ -394,7 +414,7 @@ internal static class ManagedStun
             e is OperationCanceledException && !ct.IsCancellationRequested) {}
         return null;
     }
-    private static Result Merge(Result a,Result b,Result c,Result ipv6,IPEndPoint? lan,ManagedUpnp.Lease? upnp)
+    private static Result Merge(Result a,Result b,Result c,Result ipv6,IPEndPoint? lan,ManagedUpnp.Lease? upnp,Result? fourth=null)
     {
         var x=a.Candidate;var y=b.Candidate;var z=c.Candidate;
         Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.stun v4_a={x!=null} v4_b={y!=null} v4_c={z!=null} ipv6={ipv6.Candidate!=null} lan={lan!=null} upnp={upnp!=null} rejected={a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected} same_ip_ab={(x==null||y==null?-1:x.Address.Equals(y.Address)?1:0)} same_port_ab={(x==null||y==null?-1:x.Port==y.Port?1:0)} same_ip_bc={(y==null||z==null?-1:y.Address.Equals(z.Address)?1:0)} same_port_bc={(y==null||z==null?-1:y.Port==z.Port?1:0)}");
@@ -429,10 +449,20 @@ internal static class ManagedStun
             : step != 0 ? $"对称 NAT（线性步长 {(step > 0 ? "+" : "")}{step}）"
             : "对称 NAT（随机端口）";
         Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.discovery {hint} kind={natKind} ipv6={ipv6.Candidate!=null}");
-        return new(primary,a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected,alternate,hint,ipv6.Candidate,step,lan,upnp,natKind);
+        var measurements=new[]{a,b,c,fourth}.OfType<Result>().Where(r=>r.Candidate!=null && ValidCandidate(r.Candidate)).ToArray();
+        var samples=measurements.Select(r=>r.Candidate!).ToArray();
+        int exits=samples.Select(ep=>ep.Address).Distinct().Count();
+        if(exits>1 && upnp is null) natKind=NatMappingKind.MultiExit;
+        Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.shards samples={samples.Length} exits={exits} fourth={fourth?.Candidate!=null}");
+        return new(primary,a.Rejected+b.Rejected+c.Rejected+ipv6.Rejected+(fourth?.Rejected??0),alternate,hint,ipv6.Candidate,step,lan,upnp,natKind) { Samples=samples, Times=measurements.Select(r=>r.At).ToArray() };
     }
     private const uint Cookie=0x2112a442;
-    internal record Result(IPEndPoint? Candidate,int Rejected,IPEndPoint? Alternate=null,string Hint="未测到",IPEndPoint? V6=null,sbyte PortStep=0,IPEndPoint? Lan=null,ManagedUpnp.Lease? Upnp=null,NatMappingKind NatKind=NatMappingKind.Unknown);
+    internal record Result(IPEndPoint? Candidate,int Rejected,IPEndPoint? Alternate=null,string Hint="未测到",IPEndPoint? V6=null,sbyte PortStep=0,IPEndPoint? Lan=null,ManagedUpnp.Lease? Upnp=null,NatMappingKind NatKind=NatMappingKind.Unknown)
+    {
+        internal long At {get;}=Environment.TickCount64;
+        internal long[] Times {get;init;}=[];
+        internal IPEndPoint[] Samples {get;init;}=[];
+    }
     internal static async Task<Result> Discover(UdpClient udp,IPEndPoint server,CancellationToken life)
     {
         life.ThrowIfCancellationRequested();

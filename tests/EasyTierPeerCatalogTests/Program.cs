@@ -96,6 +96,13 @@ static void Throws(Action test, string text)
     catch (InvalidOperationException) { Console.WriteLine("PASS " + text); }
 }
 
+var legacyDirect = System.Text.Json.JsonSerializer.Deserialize<EasyTierPeerSelection>(
+    """{"Enabled":[],"Custom":[],"DirectEnabled":true}""")!;
+Check(!legacyDirect.ExperimentalDirect, "existing P2P preferences do not opt into joint probing");
+var experimentalJson = System.Text.Json.JsonSerializer.Serialize(
+    EasyTierPeerCatalog.Validate(legacyDirect with { ExperimentalDirect = true }));
+Check(System.Text.Json.JsonSerializer.Deserialize<EasyTierPeerSelection>(experimentalJson)!.ExperimentalDirect,
+    "explicit joint probing opt-in survives validation and reload");
 Check(new EasyTierPeerSelection([],[]).EffectivePackets == ManagedProof.PacketPolicy.Single &&
     new EasyTierPeerSelection([],[],RedundantGamePackets:true).EffectivePackets == ManagedProof.PacketPolicy.DualPath,
     "legacy packet defaults are preserved");

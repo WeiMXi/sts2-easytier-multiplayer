@@ -53,6 +53,70 @@ static void Run(Assembly mod, string[] paths)
         "quick rejoin accepts a fresh host Quit notice only, not expiry or generic failure");
 
     const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    // Exercise the actual rendezvous transcript without opening a network
+    // service, running discovery, or logging any key or address material.
+    var pairType=mod.GetType("ManagedProof.ManagedDirectRendezvous",true)!;
+    foreach (int versionMask in new[]{0,1,2,3,7,11,15})
+    {
+        object guestPair=System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(pairType);
+        object hostPair=System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(pairType);
+        void Put(object pair,string name,object value)=>pairType.GetField(name,fields)!.SetValue(pair,value);
+        byte[] Call(object pair,string methodName,params object[] callArgs)=>
+            (byte[])pairType.GetMethod(methodName,fields)!.Invoke(pair,callArgs)!;
+        var clientPub=Call(guestPair,"NewPub");
+        var serverPub=Call(hostPair,"NewPub");
+        var gNonce=new byte[16];var hNonce=new byte[16];
+        if((versionMask&1)!=0)"SLX1"u8.CopyTo(gNonce);
+        if((versionMask&2)!=0)"SLX1"u8.CopyTo(hNonce);
+        if((versionMask&4)!=0)"TM2"u8.CopyTo(gNonce.AsSpan(4));
+        if((versionMask&8)!=0)"TM2"u8.CopyTo(hNonce.AsSpan(4));
+        hNonce[15]=1;
+        foreach(var pair in new[]{guestPair,hostPair})
+        {
+            bool isHost=ReferenceEquals(pair,hostPair);
+            Put(pair,"host",isHost);
+            Put(pair,"local",isHost?1UL:2UL);
+            Put(pair,"other",isHost?2UL:1UL);
+            Put(pair,"g",gNonce); Put(pair,"h",hNonce);
+            Check(!(bool)pairType.GetProperty("Extended",fields)!.GetValue(pair)!,
+                "joint probing stays off by default even with capable peers");
+            pairType.GetProperty("ExperimentalDirect",fields)!.SetValue(pair,true);
+            Put(pair,"gPub",clientPub); Put(pair,"hPub",serverPub);
+            Check((bool)pairType.GetProperty("Modern",fields)!.GetValue(pair)! == (versionMask==15),
+                "both peers must support TCP mapping "+versionMask);
+            if((versionMask&3)==3)
+            {
+                var own=new byte[64];own[0]=1;own[2]=(byte)(isHost?130:140);
+                var peer=new byte[64];peer[0]=1;peer[2]=(byte)(isHost?140:130);
+                if(versionMask==15) { own[32]=2; peer[32]=2; }
+                Put(pair,"localOffer",own);Put(pair,"peerOffer",peer);
+            }
+            pairType.GetMethod("Derive",fields)!.Invoke(pair,[isHost?clientPub:serverPub]);
+        }
+        Check(Call(hostPair,"Proof",true).SequenceEqual(Call(guestPair,"Proof",true)) &&
+              Call(hostPair,"Proof",false).SequenceEqual(Call(guestPair,"Proof",false)),
+              "direct negotiation roles agree with capability mask "+versionMask);
+    }
+    var control=mod.GetType("ManagedProof.ManagedDirectControl",true)!;
+    foreach(byte signal in new byte[]{1,2,3,4,5,6,7})
+    {
+        var sent=(INetMessage)Activator.CreateInstance(control,true)!;
+        byte[] payload=new byte[64];
+        payload[0]=1;payload[2]=200;
+        control.GetField("Public",fields)!.SetValue(sent,payload);
+        control.GetField("Kind",fields)!.SetValue(sent,signal);
+        var packet=new PacketWriter();
+        sent.Serialize(packet);
+        var input=new PacketReader();
+        input.Reset(packet.Buffer.AsSpan(0,packet.BytePosition).ToArray());
+        var copy=(INetMessage)Activator.CreateInstance(control,true)!;
+        copy.Deserialize(input);
+        Check(packet.BitPosition==167*8 && input.BitPosition==packet.BitPosition &&
+            copy.Mode==NetTransferMode.Reliable && !copy.ShouldBroadcast &&
+            (byte)control.GetField("Kind",fields)!.GetValue(copy)! == signal &&
+            ((byte[])control.GetField("Public",fields)!.GetValue(copy)!).SequenceEqual(payload),
+            "direct control fixed layout and point-to-point delivery "+signal);
+    }
     var notice = mod.GetType("Sts2LanConnect.Scripts.LanQuickReloadNotice", throwOnError: true)!;
     var kindType = mod.GetType("Sts2LanConnect.Scripts.LanQuickReloadNoticeKind", throwOnError: true)!;
     var tag = notice.GetField("Kind", fields)!;

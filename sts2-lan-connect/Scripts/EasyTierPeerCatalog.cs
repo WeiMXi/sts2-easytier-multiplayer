@@ -7,7 +7,7 @@ namespace Sts2LanConnect.Scripts;
 internal sealed record EasyTierPublicPeer(string Endpoint, string Label, bool Default = false, bool RelayEligible = true);
 
 // The optional constructor default also applies when older JSON lacks RecoveryGrace.
-internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null, bool AutoManage = false)
+internal sealed record EasyTierPeerSelection(string[] Enabled, string[] Custom, bool LatencyFirst = false, bool RecoveryGrace = true, bool RedundantGamePackets = false, bool DirectEnabled = true, RoutingMode? Mode = null, PacketPolicy? Packets = null, bool AutoManage = false, bool ExperimentalDirect = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal PacketPolicy EffectivePackets => Packets == PacketPolicy.Extreme ? PacketPolicy.Smart :

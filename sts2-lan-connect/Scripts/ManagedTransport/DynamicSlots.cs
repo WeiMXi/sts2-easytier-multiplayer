@@ -17,7 +17,12 @@ internal sealed partial class BondTransport
     private long rescueAt;
     private long networkEpoch;
     private Path? contender;
-    internal void RecheckCandidates()=>Interlocked.Increment(ref networkEpoch);
+    internal void RecheckCandidates()
+    {
+        pressureByTarget.Clear();
+        lock (_directGate) { budgets.Clear(); drift.Clear(); }
+        Interlocked.Increment(ref networkEpoch);
+    }
     private long observedEpoch;
     private int reloadPending;
     private long nextTrialSample;

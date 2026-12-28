@@ -71,6 +71,31 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     private sbyte advertisedPortStep, guestPortStep, hostPortStep;
     private NatMappingKind advertisedNatKind, guestNatKind, hostNatKind;
     private bool hostGathered;
+    internal bool ExperimentalDirect { get; init; }
+    private bool Extended => ExperimentalDirect && DirectExits.Capable(g) && DirectExits.Capable(h);
+    private byte[]? localOffer,peerOffer;
+    private Socket? reservedTcp;
+    private Task<IPEndPoint?>? tcpObservation;
+    private bool Modern => Extended && DirectExits.Modern(g) && DirectExits.Modern(h);
+    private long firstReady,peerOfferAt,preparedAt;
+    private bool measuredTcp;
+    private int localCount;
+    private void SendExits(ManagedStun.Result result)
+    {
+        if(!Extended)return;
+        var mapped=tcpObservation is { IsCompletedSuccessfully:true } t ? t.Result : null;
+        measuredTcp=mapped!=null;
+        ushort port=(ushort)(mapped?.Port??(reservedTcp?.LocalEndPoint as IPEndPoint)?.Port??0);
+        var exits=bond.LocalExits(remote,result,port) with { TcpAddress=mapped?.Address };
+        localCount=exits.Rows.Length;
+        preparedAt=Environment.TickCount64;
+        localOffer=exits.Encode(Modern);
+        bond.Negotiation(remote,$"本端出口 {localCount} · TCP {(measuredTcp?"实测映射":port==0?"不可用":"端口保持假设")} · 等待对端");
+        // A fast host must wait for the guest's kind 3 before sending kind 7.
+        // During parallel gather the guest still rejects non-hello messages.
+        if(!host) Send(7,pub:localOffer);
+        EasyTierDiagnostics.Trace($"direct.exit_offer pair={GetHashCode():X8} exits={exits.Rows.Length} learned={exits.Rows.Count(r=>r.Step!=0)} tcp={port!=0} measured={measuredTcp} rates={exits.Rates.Count(x=>x!=0)}");
+    }
     private uint advertisedLanAddress, guestLanAddress, hostLanAddress;
     private ushort advertisedLanPort, guestLanPort, hostLanPort;
     private IPEndPoint? advertisedV6, guestV6, hostV6;
@@ -98,7 +123,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         Phase.AwaitHost or Phase.AwaitProof => "交换候选地址与验证信息",
         Phase.Active when bond.IsDirectReady(remote) => "直连验证成功",
         Phase.Active when bond.IsDirectFinished(remote) => "直连验证失败或已中断",
-        Phase.Active => "双向 UDP 探测中",
+        Phase.Active => Extended ? "直连探测中" : "双向 UDP 探测中",
         Phase.Failed when MappingFailed => "未发现可用地址",
         Phase.Failed => "协商未通过",
         Phase.Revoked => "对端终止协商",
@@ -145,7 +170,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     internal void Begin()
     {
         if(host || stage > Phase.Hello || !Current(other) || !Empty(h) || Environment.TickCount64-lastHello<1000)return;
-        if(stage == Phase.Idle)g=RandomNumberGenerator.GetBytes(16);
+        if(stage == Phase.Idle)g=DirectExits.Hello(ExperimentalDirect);
         stage = Phase.Hello;lastHello=Environment.TickCount64;Send(1);
     }
     private byte[] NewPub()
@@ -194,6 +219,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         try
         {
             salt=SHA256.HashData([..g,..h,..gPub,..hPub,..binding]);
+            if(Extended) salt=DirectExits.Bind(salt,host,localOffer,peerOffer);
             key=HKDF.DeriveKey(HashAlgorithmName.SHA256,secret,32,salt,Encoding.ASCII.GetBytes("sts2-managed-direct/rendezvous-v5"));
         }
         finally{CryptographicOperations.ZeroMemory(secret);ephemeral.Dispose();ephemeral=null;}
@@ -206,7 +232,17 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         // Keep that work and its continuations off Godot's synchronization context.
         var socket = pendingSocket = ManagedStun.Bind();
         var token = discoveryLife.Token;
-        discovery = Task.Run(() => ManagedStun.Discover(socket, token, tryUpnp:true), token);
+        if(Extended)
+        {
+            reservedTcp=DirectTcp.Reserve(Modern);
+            if(reservedTcp==null && Modern)reservedTcp=DirectTcp.Reserve();
+            if(Modern && !bond.ProbePressure(remote) && reservedTcp?.LocalEndPoint is IPEndPoint localTcp)
+                tcpObservation=Task.Run(()=>TcpMapping.Discover(localTcp.Port,token));
+            else if(Modern)
+                EasyTierDiagnostics.Trace("direct.tcp.skipped reason="+(reservedTcp==null?"bind":"pressure"));
+        }
+        int shard = Extended && !bond.ProbePressure(remote) ? g[15] : -1;
+        discovery = Task.Run(() => ManagedStun.Discover(socket, token, tryUpnp:true,shard:shard), token);
     }
     private void ReleasePendingUpnp()
     {
@@ -248,6 +284,11 @@ internal sealed class ManagedDirectRendezvous : IDisposable
             return;
         }
         if(discovery is not {IsCompleted:true} finished)return;
+        if(tcpObservation is {IsCompleted:false} && Environment.TickCount64+250<deadline)
+        {
+            if(firstReady==0) firstReady=Environment.TickCount64;
+            if(Environment.TickCount64-firstReady<150)return;
+        }
         discovery=null;
         bond.NoteNatHint(remote,finished.IsCompletedSuccessfully?finished.Result.Hint + (finished.Result.V6 is not null?" · IPv6 可探测":""):"地址发现未完成");
         if(!finished.IsCompletedSuccessfully || finished.Result.Candidate is null && finished.Result.V6 is null)
@@ -284,6 +325,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
         }
         try
         {
+            if(Current(other)) SendExits(finished.Result);
             if(!host && stage == Phase.GatherGuest && Current(other))
             {
                 gPub=NewPub();guestPort=advertised;guestAddress=advertisedAddress;guestAlternate=advertisedAlternate;guestAlternatePort=advertisedAlternatePort;guestV6=advertisedV6;guestPortStep=advertisedPortStep;guestNatKind=advertisedNatKind;guestLanAddress=advertisedLanAddress;guestLanPort=advertisedLanPort;
@@ -311,7 +353,17 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     private void CompleteHostOffer()
     {
         hPub=NewPub();hostPort=advertised;hostAddress=advertisedAddress;hostAlternate=advertisedAlternate;hostAlternatePort=advertisedAlternatePort;hostV6=advertisedV6;hostPortStep=advertisedPortStep;hostNatKind=advertisedNatKind;hostLanAddress=advertisedLanAddress;hostLanPort=advertisedLanPort;
+        if(Modern && localOffer!=null)
+        {
+            long waited=Math.Max(0,Environment.TickCount64-preparedAt);
+            for(int i=0;i<localOffer[1];i++)
+            {
+                var age=localOffer.AsSpan(38+i*3,2);
+                BinaryPrimitives.WriteUInt16BigEndian(age,(ushort)Math.Min(ushort.MaxValue,BinaryPrimitives.ReadUInt16BigEndian(age)+waited));
+            }
+        }
         Derive(gPub);
+        if(Extended) Send(7,pub:localOffer);
         stage = Phase.AwaitProof;Send(4,advertised,hPub,Proof(true));
     }
     private static IPEndPoint Endpoint(uint address,int port) =>
@@ -362,8 +414,39 @@ internal sealed class ManagedDirectRendezvous : IDisposable
             var alt = Endpoint(secondAddress, secondPort);
             if (!endpoints.Contains(alt)) endpoints.Add(alt);
         }
+        var offered=Extended && peerOffer!=null ? DirectExits.Decode(peerOffer,Modern) : null;
+        if (offered!=null && advertised!=0 && peerPort!=0)
+            foreach(var row in offered.Rows)
+                if (!endpoints.Contains(row.Address)) endpoints.Add(row.Address);
         int primaryCount = endpoints.Count;
-        if (peerPortStep != 0 && advertised != 0 && (secondPort != 0 || peerPort != 0))
+        DirectTcp.Dial? dial=null;
+        if (reservedTcp!=null && offered is {TcpPort:>=1024} &&
+            (offered.TcpAddress!=null || peerPort!=0 && RelayDiscovery.PublicV4(Endpoint(peerAddress,peerPort).Address)))
+            dial=new(reservedTcp,offered.TcpAddress is {} tcpIp?new IPEndPoint(tcpIp,offered.TcpPort):Endpoint(peerAddress,offered.TcpPort));
+        if (dial==null) { reservedTcp?.Dispose(); reservedTcp=null; }
+        int shifted=0;
+        if (offered!=null && advertised!=0 && peerPort!=0 && (offered.Timing || offered.Rows.Any(r=>r.Step!=0)))
+        {
+            var rows=offered.Rows;
+            if(peerPortStep!=0)
+                rows=rows.Select(r=>r.Address.Address.Equals(Endpoint(peerAddress,peerPort).Address)
+                    ? (r.Address,peerPortStep) : r).ToArray();
+            if(offered.Timing)
+            {
+                long elapsed=Math.Max(0,Environment.TickCount64-peerOfferAt)+bond.DirectPunchDelayMs(remote);
+                for(int i=0;i<rows.Length;i++)
+                {
+                    var ep=ExitRate.Project(rows[i].Address,offered.Rates[i],elapsed+offered.Ages[i]);
+                    if(ep.Equals(rows[i].Address))continue;
+                    if(!endpoints.Contains(ep) && endpoints.Count<ManagedDirectPath.MaxCandidates)
+                        endpoints.Add(ep);
+                    shifted++;
+                    rows[i]=(ep,rows[i].Step==0?(sbyte)Math.Sign(offered.Rates[i]):rows[i].Step);
+                }
+            }
+            DirectExits.AddPredictions(endpoints,rows,12-(endpoints.Count-primaryCount));
+        }
+        else if (peerPortStep != 0 && advertised != 0 && (secondPort != 0 || peerPort != 0))
         {
             var predBase = secondPort != 0 ? Endpoint(secondAddress, secondPort) : Endpoint(peerAddress, peerPort);
             int budget = Math.Min(12, ManagedDirectPath.MaxCandidates - endpoints.Count);
@@ -383,7 +466,12 @@ internal sealed class ManagedDirectRendezvous : IDisposable
                 upnpLease: upnp,
                 localNat: advertisedNatKind,
                 peerNat: peerNatKind,
-                peerPortStep: peerPortStep, priorFailures: priorFailures);
+                peerPortStep: peerPortStep,dial:dial,priorFailures:priorFailures);
+            reservedTcp=null;
+            string proto=Modern?"联合 v2":Extended?"联合 v1":"旧版 UDP";
+            string mapping=dial==null?"未启用":(measuredTcp?"实测":"推定")+"/"+(offered?.TcpAddress!=null?"实测":"推定");
+            bond.Negotiation(remote,$"{proto} · 出口 本端 {localCount} / 对端 {offered?.Rows.Length??0} · TCP 映射 {mapping} · 漂移修正 {shifted} 组");
+            EasyTierDiagnostics.Trace($"direct.joint timing={Modern} local_tcp_mapped={measuredTcp} shifted={shifted} remote_tcp_mapped={offered?.TcpAddress!=null} pair={GetHashCode():X8} extended={Extended} primary={primaryCount} predicted={endpoints.Count-primaryCount} tcp={dial!=null}");
         }
         catch
         {
@@ -422,7 +510,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
             {
                 deadline = Environment.TickCount64 + 14000;
                 g=m.Guest;
-                h=RandomNumberGenerator.GetBytes(16);
+                h=DirectExits.Hello(ExperimentalDirect && DirectExits.Capable(g),DirectExits.Modern(g));
                 stage = Phase.Hello;Send(2);
                 // Parallel gather: start Host STUN/UPnP discovery concurrently with Guest
                 // to halve setup latency and eliminate 5-6s NAT port allocation drift.
@@ -436,6 +524,13 @@ internal sealed class ManagedDirectRendezvous : IDisposable
                 h=m.Host;stage = Phase.GatherGuest;Gather();return;
             }
             if(!Eq(g,m.Guest)||!Eq(h,m.Host)){Rejected++;return;}
+            if(m.Kind==7 && Extended && peerOffer==null &&
+                (host && stage==Phase.Hello || !host && stage==Phase.AwaitHost)
+                && Empty(m.Proof) && DirectExits.Decode(m.Public,Modern)!=null)
+            {
+                peerOffer=m.Public.ToArray(); peerOfferAt=Environment.TickCount64;
+                return;
+            }
             if(host && stage == Phase.Hello && m.Kind==3 && HasCandidates(m) && !Empty(m.Public) && Empty(m.Proof))
             {
                 gPub=m.Public;guestPort=m.Port;guestAddress=m.Address;guestAlternate=m.AlternateAddress;guestAlternatePort=m.AlternatePort;guestV6=ParseV6(m);guestPortStep=m.PortStep;guestNatKind=(NatMappingKind)m.NatKind;guestLanAddress=m.LanAddress;guestLanPort=m.LanPort;
@@ -465,6 +560,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     {
         if(disposed) return;
         disposed = true;
+        reservedTcp?.Dispose(); reservedTcp=null;
         Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.end pair={GetHashCode():X8} sent={Sent} candidates_sent={CandidatesSent} rejected={Rejected} negotiated={Negotiated} mapping_failed={MappingFailed} mapping_rejected={MappingRejected}");
         ReleasePendingUpnp();
         if(stage == Phase.Active) _=bond.StopManagedDirect(remote).ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);

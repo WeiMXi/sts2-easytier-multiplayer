@@ -71,6 +71,7 @@ internal static class EasyTierDiagnostics
         }
         _nextFlush = now + 2000;
         ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), now);
+        ManagedProof.DirectLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), now);
         work = FlushBatchAsync();
     }
 
@@ -109,6 +110,7 @@ internal static class EasyTierDiagnostics
             if (stop)
             {
                 ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Clock.ElapsedMilliseconds,true);
+                ManagedProof.DirectLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Clock.ElapsedMilliseconds,true);
             }
         }
         catch (Exception) { /* Retry this batch before consuming any more events. */ }

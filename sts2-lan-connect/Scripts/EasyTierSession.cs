@@ -27,7 +27,7 @@ namespace Sts2LanConnect.Scripts;
 internal static class EasyTierSession
 {
     private static readonly object Gate = new();
-    private static readonly Dictionary<ulong,(uint Target, ManagedProof.ManagedDirectRendezvous Pair)> DirectPairs = new();
+    private static readonly Dictionary<ulong,(uint Target, ManagedProof.ManagedDirectRendezvous Pair,long Started)> DirectPairs = new();
 
     private static readonly Dictionary<ulong, ManagedProof.DirectRetry> Retries = new();
     private static long _addressChanged;
@@ -93,13 +93,15 @@ internal static class EasyTierSession
                     if (service is NetClientGameService && waiting is not null && now < waiting.Due) continue;
                     uint target=bond.ResolveDirectTarget(EasyTierHudRoster.DirectToken(hud,id));
                     if(target==0 || DirectPairs.Values.Any(pair=>pair.Target==target)) continue;
-                    var pair=new ManagedProof.ManagedDirectRendezvous(service,bond,id,target,waiting?.Failures ?? 0);
-                    DirectPairs[id]=entry=(target,pair);
+                    var pair=new ManagedProof.ManagedDirectRendezvous(service,bond,id,target,waiting?.Failures ?? 0)
+                        { ExperimentalDirect = transport.ExperimentalDirect };
+                    DirectPairs[id]=entry=(target,pair,now);
                     bond.NoteStage(target,pair.Progress,begin:true);
                 }
                 if (entry.Pair.Revoked) { bond.NoteStage(entry.Target,entry.Pair.Progress); continue; }
                 entry.Pair.Tick();
                 bond.NoteStage(entry.Target,entry.Pair.Progress);
+                bond.ObserveDirect(entry.Target);
                 if (bond.IsDirectReady(entry.Target))
                 {
                     Retries.Remove(id);
@@ -110,7 +112,7 @@ internal static class EasyTierSession
                 entry.Pair.Dispose();
                 DirectPairs.Remove(id);
                 if (!Retries.TryGetValue(id, out var retry)) Retries[id] = retry = new();
-                retry.Failed(now, Random.Shared.Next(1501));
+                retry.Failed(now, Random.Shared.Next(1501),entry.Pair.Negotiated && !bond.ProbePressure(entry.Target) ? now-entry.Started : 0);
                 if (now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
                 if (service is NetClientGameService) bond.NoteStage(entry.Target,failure,retry.Due);
             }
@@ -564,7 +566,8 @@ internal static class EasyTierSession
                     progress?.AdvanceGuest(EasyTierConnectProgress.Stage.GuestRoute);
                 if (message.StartsWith("P2P · ",StringComparison.Ordinal))
                     Log.Info("SpireLink "+message);
-                if (message.StartsWith("relay.",StringComparison.Ordinal) ||
+                if (message.StartsWith("direct.",StringComparison.Ordinal) ||
+                    message.StartsWith("relay.",StringComparison.Ordinal) ||
                     message.StartsWith("managed.relay.",StringComparison.Ordinal) ||
                     message.StartsWith("route.",StringComparison.Ordinal) ||
                     message.StartsWith("P2P · ",StringComparison.Ordinal))
@@ -576,7 +579,7 @@ internal static class EasyTierSession
                 _ => selection.EffectivePackets,
             },
                 !host && selection.EffectivePackets == ManagedProof.PacketPolicy.Smart ? GuestAvailability(room) : null)
-                { InitialLinks = selection.AutoManage && bond ? initialCount : 0 };
+                { ExperimentalDirect = selection.ExperimentalDirect, InitialLinks = selection.AutoManage && bond ? initialCount : 0 };
             Task starting;
             bool assigned = false;
             try
@@ -722,11 +725,34 @@ internal static class EasyTierSession
     private static readonly StartupStats Hosting = new(), Joining = new();
     private static long heartbeatGaps, heartbeatRecoveries, lastGapMs;
 
-    internal static void HeartbeatChange(bool waiting, long gapMs)
+    // A guest keeps the same host target while its rendezvous is between retries.
+    private static uint PressureTarget(ulong id)
+    {
+        if (DirectPairs.TryGetValue(id, out var pair)) return pair.Target;
+        return Retries.ContainsKey(id) && _hudService is NetClientGameService client && client.HostNetId == id
+            ? ManagedProof.LoopbackTransport.HostIp : 0;
+    }
+
+    internal static void ObservePressure(INetGameService service, ulong id, bool high)
     {
         lock (Gate)
         {
-            if (waiting) heartbeatGaps++;
+            if (!ReferenceEquals(_hudService, service)) return;
+            uint target = PressureTarget(id);
+            if (target != 0) _process?.Bond?.ObservePressure(target, high);
+        }
+    }
+
+    internal static void HeartbeatChange(bool waiting, long gapMs, ulong id)
+    {
+        lock (Gate)
+        {
+            if (waiting)
+            {
+                heartbeatGaps++;
+                uint target = PressureTarget(id);
+                if (target != 0) _process?.Bond?.ReduceProbes(target);
+            }
             else { heartbeatRecoveries++; lastGapMs = gapMs; }
         }
     }

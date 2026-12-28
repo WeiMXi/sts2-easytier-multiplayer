@@ -839,7 +839,12 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 "custom team ping phrases accessible without advanced options");
             ControlButton("ToggleAdvanced").ButtonPressed = true;
             Check(advanced.Visible, "advanced network options expand");
+            var joint = ControlButton("ExperimentalDirect");
+            Check(!joint.ButtonPressed, "joint TCP discovery is opt-in");
+            ControlButton("direct").ButtonPressed = true;
+            Check(!joint.Disabled, "P2P enables the experimental option");
             ControlButton("direct").ButtonPressed = false;
+            Check(joint.Disabled, "P2P opt-out disables experimental discovery");
             var packets=(OptionButton)ControlButton("PacketPolicy");
             Check(packets.ItemCount==10 && new int[] {24,23,6,16,17,18,19,20,21,22}.All(id => packets.GetItemIndex(id)>=0),"advanced panel contains all packet policies");
             packets.Select(packets.GetItemIndex(22));

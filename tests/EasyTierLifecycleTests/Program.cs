@@ -17,6 +17,8 @@ if (args is ["--stress", var seedText, var secondsText])
     do { LocalStress.Run(seed++); } while (timer.Elapsed < duration);
     return;
 }
+await JointDirectChecks.Run(Check);
+await LearningChecks.Run(Check);
 await SmartRoutingChecks.Run(Check);
 await RelayPoolChecks.Run(Check);
 await BondTransport.CheckRoomExchange(Check);

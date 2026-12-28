@@ -57,6 +57,7 @@ internal sealed class TransportSession(EasyTierRoom room, bool host, uint ip, us
         return names;
     }
 
+    internal bool ExperimentalDirect { get; init; }
     internal int InitialLinks {get;init;}
     internal Uri Relay => links[0].Endpoint.Uri;
     internal string Token { get; } = EasyTierHudIdentity.NewToken();

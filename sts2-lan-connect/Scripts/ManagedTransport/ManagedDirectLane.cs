@@ -50,10 +50,65 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         return false;
     }
     private long _txBytes,_rxBytes;
-    internal PathQuality Quality(long now) => _proof.Quality(now);
-    internal long Rtt=>_proof.Rtt(Environment.TickCount64);
-    internal long TxBytes=>Interlocked.Read(ref _txBytes);
-    internal long RxBytes=>Interlocked.Read(ref _rxBytes);
+    private readonly DirectTcp? tcp;
+    private readonly DirectChoice choice;
+    private readonly int learningKey;
+    private readonly DirectPreference preference;
+    private bool learned, candidateTcp;
+    private long healthySince;
+    // Sampled from the game thread. No per-packet storage or seat identifiers.
+    internal void ObserveSuccess(long now)
+    {
+        if(learned)return;
+        if(!Ready || Suspect) { healthySince=0; return; }
+        bool stream=UsingTcp(now);
+        var q=stream?tcp!.Quality(now):_proof.Quality(now);
+        if(q.Samples<4 || q.Degraded)
+        {
+            healthySince=0;
+            return;
+        }
+        if(healthySince==0 || candidateTcp!=stream)
+        {
+            healthySince=now;
+            candidateTcp=stream;
+            return;
+        }
+        if(now-healthySince<3000)return;
+        learned=true;
+        if (tcp is not null) DirectLearning.Local.Record(learningKey,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),stream);
+        Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.stable proto={(stream?"tcp":"udp")} samples={q.Samples} rtt_ms={(int)q.Rtt} prior={preference}");
+    }
+
+    internal string NegotiationDetail()
+    {
+        long now=Environment.TickCount64;
+        string udp=_run.IsCompleted?"已结束":_proof.Ready(now)?_proof.Quality(now).Describe():"验证中";
+        string stream=tcp==null?"未协商":tcp.Ready(now)?tcp.Quality(now).Describe():tcp.State;
+        string hint=preference switch {DirectPreference.Tcp=>"TCP",DirectPreference.Udp=>"UDP",_=>"暂无偏好"};
+        string selected=!Ready || Suspect?"待验证":Volatile.Read(ref selectedTcp)?"TCP":"UDP";
+        return $"UDP {udp} · TCP {stream}\n直连候选 {selected} · 历史 {hint} · 探测预算 1/{_divisor} · 限流 {Volatile.Read(ref limitedProbes)} 次";
+    }
+    private bool selectedTcp;
+    internal bool UsingTcp(long now)
+    {
+        if (tcp is null || tcp.Finished && !Volatile.Read(ref selectedTcp)) return false;
+        lock(choice)
+        {
+            bool selected=choice.Choose(now,!_run.IsCompleted && _proof.Ready(now) && !_proof.Suspect(now),
+                _proof.Quality(now),tcp.Ready(now),tcp.Quality(now));
+            if(selected!=selectedTcp)
+            {
+                selectedTcp=selected;
+                Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.transport direct_link={GetHashCode():X8} tcp={selected} udp_samples={_proof.Quality(now).Samples} tcp_samples={tcp.Quality(now).Samples}");
+            }
+            return selected;
+        }
+    }
+    internal PathQuality Quality(long now) => UsingTcp(now)?tcp!.Quality(now):_proof.Quality(now);
+    internal long Rtt=>UsingTcp(Environment.TickCount64)?(long)tcp!.Quality(Environment.TickCount64).Rtt:_proof.Rtt(Environment.TickCount64);
+    internal long TxBytes=>Interlocked.Read(ref _txBytes)+(tcp?.TxBytes??0);
+    internal long RxBytes=>Interlocked.Read(ref _rxBytes)+(tcp?.RxBytes??0);
     internal int Paths=>_peers.Length + _sprayTargets.Length;
     internal bool UsesIPv6=>_proof.Selected(Environment.TickCount64)?.AddressFamily==AddressFamily.InterNetworkV6;
     private const int QueueCapacity = 64;
@@ -85,17 +140,22 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     private long _iterations;
     internal long Iterations => Interlocked.Read(ref _iterations);
 #endif
-    internal bool Ready => !_run.IsCompleted && _proof.Ready(Environment.TickCount64);
-    internal bool Suspect => !_run.IsCompleted && _proof.Suspect(Environment.TickCount64);
-    internal bool Finished => _run.IsCompleted;
-    internal long Tx => Interlocked.Read(ref _tx);
-    internal long Rx => Interlocked.Read(ref _rx);
+    internal bool Ready => !_run.IsCompleted && _proof.Ready(Environment.TickCount64) || tcp?.Ready(Environment.TickCount64)==true;
+    internal bool Suspect => tcp?.Ready(Environment.TickCount64)!=true && !_run.IsCompleted && _proof.Suspect(Environment.TickCount64);
+    private static readonly SemaphoreSlim BurstSlots=new(4,4);
+    private readonly Func<bool>? _quiet;
+    private int answered, quietTicks;
+    internal string ProbeState => $"direct_link={GetHashCode():X8} direct_probe_ok={Volatile.Read(ref probeOk)} direct_divisor={_divisor}";
+    internal bool Answered => Volatile.Read(ref answered)!=0;
+    internal bool Finished => _run.IsCompleted && (tcp?.Finished??true);
+    internal long Tx => Interlocked.Read(ref _tx)+(tcp?.Tx??0);
+    internal long Rx => Interlocked.Read(ref _rx)+(tcp?.Rx??0);
 
     internal ManagedDirectLane(IPEndPoint[] endpoints,byte[] key,byte[] salt,bool host,
         Func<byte[],CancellationToken,Task<bool>> receive,CancellationToken parent,UdpClient adopted,
         int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null,
         NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0,
-        int? auxSocketOverride=null,RoomProbeBudget? roomBudget=null,int priorFailures=0)
+        int? auxSocketOverride=null,RoomProbeBudget? roomBudget=null,int priorFailures=0,int divisor=0,Func<bool>? quiet=null,DirectTcp.Dial? dial=null)
     {
         _peers=endpoints;
         _udp=adopted;
@@ -106,8 +166,12 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         var publicV4Bases = _peers.Take(_primaryCount)
             .Where(ep => ep.Address.AddressFamily == AddressFamily.InterNetwork && RelayDiscovery.PublicV4(ep.Address))
             .ToArray();
+        learningKey=DirectLearning.Key(localNat,peerNat);
+        preference = dial is null ? DirectPreference.Neutral : DirectLearning.Local.Preference(learningKey,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        choice=new(preference);
         _roomBudget=roomBudget ?? new();
-        _divisor=DirectRetry.Divisor(priorFailures);
+        _quiet=quiet;
+        _divisor=divisor is 1 or 2 ? divisor : DirectRetry.Divisor(priorFailures);
         var plan = PlanPunch(localNat, peerNat, publicV4Bases.Length > 0);
         _plan = new(plan.AuxSocketCount/_divisor,plan.SprayTargetCount/_divisor);
         if (auxSocketOverride is int forcedAux)
@@ -122,11 +186,22 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         _punchLife=CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
         try { _proof=new ManagedDirectPath(_peers,key,salt,host,allowPrivateV4); }
         catch { _punchLife.Dispose(); _life.Dispose(); throw; }
+        if (dial!=null)
+        {
+            try { tcp=new DirectTcp(dial,key,salt,host,receive,parent,_initialDelayMs); }
+            catch(Exception) { dial.Socket.Dispose(); }
+        }
         _run=Run(receive);
     }
-    internal bool Busy => _send.Reader.Count >= BusyThreshold;
-    internal bool TrySend(byte[] payload, bool isExtra = false) =>
-        payload.Length<=1212 && Ready && (!isExtra || !Busy) && _send.Writer.TryWrite(payload);
+    internal bool Busy => UsingTcp(Environment.TickCount64)?tcp!.Busy:_send.Reader.Count >= BusyThreshold;
+    internal bool TrySend(byte[] payload, bool isExtra = false)
+    {
+        if (payload.Length>1212 || isExtra && Busy) return false;
+        long now=Environment.TickCount64;
+        if (UsingTcp(now) && tcp!.Send(payload)) return true;
+        if (!_run.IsCompleted && _proof.Ready(now) && _send.Writer.TryWrite(payload)) return true;
+        return tcp?.Send(payload)==true;
+    }
     private int probeOk,probeErr,sendCode,recvErr,recvCode,echoOk,echoErr,echoCode,v6Sent,received;
 
     internal bool TryAcquireReverseProbe(IPEndPoint endpoint, long now)
@@ -253,6 +328,8 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                             await Task.Delay(Timeout.Infinite, token);
                         return;
                     }
+                    if (claimedWinner || reply is not null || game is not null)
+                        Volatile.Write(ref answered,1);
                     if (claimedWinner)
                     {
                         try { _punchLife.Cancel(); } catch (ObjectDisposedException) { }
@@ -314,7 +391,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
 
         async Task RunBirthdayPool()
         {
-            if (_plan.AuxSocketCount <= 0) return;
+            if (_plan.AuxSocketCount <= 0 || _quiet?.Invoke()==true) return;
             if (_initialDelayMs > 0) await Task.Delay(_initialDelayMs, punchToken);
             if (_proof.Ready(Environment.TickCount64) || punchToken.IsCancellationRequested) return;
 
@@ -324,6 +401,11 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                 .Where(ep => ep.Address.AddressFamily == AddressFamily.InterNetwork)
                 .ToArray();
             if (primaryV4.Length == 0 && _sprayTargets.Length == 0) return;
+            if(!BurstSlots.Wait(0))
+            {
+                Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace("direct.aux_skipped reason=busy");
+                return;
+            }
 
             try
             {
@@ -353,6 +435,11 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                        Environment.TickCount64 - started < BirthdayWindowMs)
                 {
                     long now = Environment.TickCount64;
+                    if (_quiet?.Invoke()==true || tcp?.Ready(now)==true)
+                    {
+                        await Task.Delay(250,punchToken);
+                        continue;
+                    }
                     if (_proof.ProbeImmediate(now) is not { } waveProbe) break;
                     var observed = _proof.ObservedPeers();
                     for (int s = 0; s < auxSockets.Count && !punchToken.IsCancellationRequested; s++)
@@ -390,6 +477,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
             catch (OperationCanceledException) when (punchToken.IsCancellationRequested || token.IsCancellationRequested) { }
             finally
             {
+                BurstSlots.Release();
                 try { _punchLife.Cancel(); } catch (ObjectDisposedException) { }
                 try { await Task.WhenAll(pumpTasks); }
                 catch (OperationCanceledException) { }
@@ -425,7 +513,9 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                                 await TryProbe(activeUdp, probe, obs, token);
                             for (int i = 0; i < _primaryCount; i++)
                                 await TryProbe(activeUdp, probe, _peers[i], token);
-                            int speculative = _peers.Length - _primaryCount;
+                            bool quiet = _quiet?.Invoke()==true || (tcp?.Ready(now)==true && now-lastVerified>2500);
+                            if (quiet) quietTicks++;
+                            int speculative = quiet ? 0 : _peers.Length - _primaryCount;
                             if (speculative > 0)
                             {
                                 int count = Math.Min(Math.Max(1,SpeculativeBatchSize/_divisor), speculative);
@@ -436,7 +526,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                                     _speculativeCursor = (_speculativeCursor + 1) % speculative;
                                 }
                             }
-                            if (_sprayTargets.Length > 0)
+                            if (!quiet && _sprayTargets.Length > 0)
                             {
                                 int count = Math.Min(Math.Max(1,SprayBatchSize/_divisor), _sprayTargets.Length);
                                 for (int k = 0; k < count && OptionalProbe(); k++)
@@ -484,7 +574,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
             catch(SocketException){}
             finally
             {
-                Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.summary candidates={Paths} divisor={_divisor} limited={limitedProbes} primary={_primaryCount} upnp={_upnpLease!=null} probe_ok={probeOk} probe_err={probeErr} send_code={sendCode} recv_err={recvErr} recv_code={recvCode} echo_ok={echoOk} echo_err={echoErr} echo_code={echoCode} v6_sent={v6Sent} received={received} {_proof.Summary} elapsed_ms={Environment.TickCount64-started}");
+                Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.summary candidates={Paths} primary={_primaryCount} upnp={_upnpLease!=null} probe_ok={probeOk} probe_err={probeErr} send_code={sendCode} recv_err={recvErr} recv_code={recvCode} echo_ok={echoOk} echo_err={echoErr} echo_code={echoCode} v6_sent={v6Sent} received={received} {_proof.Summary} divisor={_divisor} limited={limitedProbes} aux={_plan.AuxSocketCount} quiet_ticks={quietTicks} answered={Answered} direct_link={GetHashCode():X8} elapsed_ms={Environment.TickCount64-started}");
             }
         }
     }
@@ -498,6 +588,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     private async Task DisposeCoreAsync()
     {
         try { await _life.CancelAsync(); } catch (ObjectDisposedException) { }
+        if (tcp!=null) await tcp.DisposeAsync();
         try { await _run; }
         catch (OperationCanceledException) { }
         finally

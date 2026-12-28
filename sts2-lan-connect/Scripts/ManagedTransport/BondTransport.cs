@@ -194,9 +194,44 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
     }
 
     private readonly RoomProbeBudget probeBudget=new();
+    private readonly ConcurrentDictionary<uint, DirectPressure> pressureByTarget = new();
+    internal bool ProbePressure(uint target) =>
+        pressureByTarget.TryGetValue(target, out var state) && state.Active(Environment.TickCount64);
+    internal void ObservePressure(uint target, bool high) =>
+        pressureByTarget.GetOrAdd(target, static _ => new()).Observe(Environment.TickCount64, high);
+    internal void ReduceProbes(uint target) =>
+        pressureByTarget.GetOrAdd(target, static _ => new()).Hold(Environment.TickCount64);
+    private readonly Dictionary<uint,DirectBudget> budgets = new();
+    private readonly Dictionary<uint,DirectDrift> drift=new();
+    internal DirectExits LocalExits(uint target,ManagedStun.Result sample,ushort tcpPort)
+    {
+        lock(_directGate)
+        {
+            if(!drift.TryGetValue(target,out var memory)) drift[target]=memory=new();
+            long now=Environment.TickCount64;
+            var groups=sample.Samples.Zip(sample.Times).GroupBy(x=>x.First.Address).Take(4).ToArray();
+            var rows=new (IPEndPoint Address,sbyte Step)[groups.Length];
+            var rates=new sbyte[groups.Length];
+            var ages=new ushort[groups.Length];
+            for(int i=0;i<groups.Length;i++)
+            {
+                var measurements=groups[i].ToArray();
+                var last=measurements[^1];
+                rows[i]=(last.First,memory.Learn(measurements.Select(p=>p.First).ToArray(),now));
+                ages[i]=(ushort)Math.Clamp(now-last.Second,0,ushort.MaxValue);
+                rates[i]=memory.Rate(groups[i].Key,now,0,0);
+                for(int j=1;j<measurements.Length;j++)
+                    rates[i]=memory.Rate(groups[i].Key,now,measurements[j].Second-measurements[j-1].Second,
+                        measurements[j].First.Port-measurements[j-1].First.Port);
+            }
+            return new(tcpPort,rows){ Rates=rates,Ages=ages };
+        }
+    }
+
+
     internal void StartManagedDirect(uint target,IPEndPoint[] endpoints,byte[] key,byte[] salt,UdpClient socket,
         int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null,
-        NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0,int priorFailures=0)
+        NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0,DirectTcp.Dial? dial=null,int priorFailures=0)
     {
         lock(_directGate)
         {
@@ -204,20 +239,33 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                 host && !guests.ContainsKey(target) ||
                 !host && (target!=HostIp || _directGuestSocket is null))
                 throw new InvalidOperationException("Direct session is unavailable");
+            if (!budgets.TryGetValue(target, out var budget)) budgets[target] = budget = new();
             _direct[target]=new ManagedDirectLane(endpoints,key,salt,host,async(frame,ct)=>{
                 if(host)
                     return guests.TryGetValue(target,out var participant) &&
                         await Deliver(frame,participant,participant.Socket,0,ct);
                 int local=allowed();
                 return local is >0 and <=65535 && await Deliver(frame,null,_directGuestSocket!,local,ct);
-            },_directStop,socket,initialDelayMs,primaryCandidates,allowPrivateV4,upnpLease,localNat,peerNat,peerPortStep,roomBudget:probeBudget,priorFailures:priorFailures);
+            },_directStop,socket,initialDelayMs,primaryCandidates,allowPrivateV4,upnpLease,localNat,peerNat,peerPortStep,
+                roomBudget:probeBudget,priorFailures:priorFailures,divisor:budget.Begin(localNat,peerNat),quiet:()=>ProbePressure(target),dial:dial);
         }
     }
     internal async Task StopManagedDirect(uint target)
     {
         ManagedDirectLane? lane;
-        lock(_directGate) _direct.TryRemove(target,out lane);
+        lock(_directGate)
+        {
+            if (_direct.TryRemove(target,out lane) && budgets.TryGetValue(target,out var budget)
+                && (lane.Finished || lane.Answered))
+                budget.Complete(lane.Answered);
+        }
         if(lane is not null) await lane.DisposeAsync();
+    }
+    private readonly ConcurrentDictionary<uint,string> negotiations=new();
+    internal void Negotiation(uint target,string message)=>negotiations[target]=message;
+    internal void ObserveDirect(uint target)
+    {
+        if(_direct.TryGetValue(target,out var lane))lane.ObserveSuccess(Environment.TickCount64);
     }
     private readonly ConcurrentDictionary<uint,string> _natHints=new();
     internal void NoteNatHint(uint target,string value)=>_natHints[target]=value;
@@ -254,7 +302,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         return (rx, tx, rxBytes, txBytes);
     }
     internal string? DirectFamily(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Ready
-        ? lane.UsesIPv6 ? "P2P UDP/IPv6" : "P2P UDP" : null;
+        ? lane.UsingTcp(Environment.TickCount64) ? "P2P TCP" : lane.UsesIPv6 ? "P2P UDP/IPv6" : "P2P UDP" : null;
     internal bool IsDirectReady(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Ready;
     internal bool IsDirectFinished(uint target)=>_direct.TryGetValue(target,out var lane) && lane.Finished;
     private int nextLabel;
@@ -265,14 +313,18 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         if (!begin && stage==old.Stage && retry==old.Retry) return;
         int count=old.Attempts+(begin?1:0);
         int label=old.Label==0?Interlocked.Increment(ref nextLabel):old.Label;
+        if(begin)negotiations.TryRemove(target,out _);
         stages[target]=(label,count,stage,retry);
+        if (retry>0) report($"direct.retry connection={label} round={count} delay_ms={Math.Max(0,retry-Environment.TickCount64)}");
         report($"P2P · 连接 {label} · 第 {count} 次 · {stage}"+(retry>0?" · 已安排重试":""));
     }
     internal string? Diagnostic(uint target)
     {
         if (!stages.TryGetValue(target,out var s)) return null;
         long seconds=Math.Max(0,(s.Retry-Environment.TickCount64+999)/1000);
-        return $"连接 {s.Label} · 第 {s.Attempts} 次 · {s.Stage}"+(seconds>0?$" · {seconds}s 后重试":"");
+        string info=negotiations.TryGetValue(target,out var summary)?"\n"+summary:"";
+        if(_direct.TryGetValue(target,out var lane)) info+="\n"+lane.NegotiationDetail();
+        return $"连接 {s.Label} · 第 {s.Attempts} 次 · {s.Stage}"+(seconds>0?$" · {seconds}s 后重试":"")+info;
     }
     internal string? DirectStatus(uint target)=>_direct.TryGetValue(target,out var lane)
         ? lane.Ready
@@ -689,6 +741,8 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         foreach (var path in paths) path.Peer.Forget(address);
         _natHints.TryRemove(address, out _);
         stages.TryRemove(address,out _);
+        negotiations.TryRemove(address,out _);
+        lock (_directGate) { pressureByTarget.TryRemove(address, out _); budgets.Remove(address); drift.Remove(address); }
         if (steamBackup.TryRemove(address, out var steam)) steam.Pipe.Close();
         if (!guests.TryRemove(address, out var guest)) return;
         guest.Dispose();

@@ -12,7 +12,6 @@
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RelayLearning.cs" Link="RelayLearning.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RoomRouting.cs" Link="RoomRouting.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/RoomExchange.cs" Link="RoomExchange.cs"/>
-    <Compile Include="../../sts2-lan-connect/Scripts/NetworkDigest.cs" Link="NetworkDigest.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/EasyTierDiagnostics.cs" Link="EasyTierDiagnostics.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/DiagnosticQueue.cs" Link="DiagnosticQueue.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/SessionLifecycle.cs" Link="SessionLifecycle.cs"/>
@@ -30,6 +29,11 @@
     <Compile Include="../../sts2-lan-connect/Scripts/WorkshopStorage.cs" Link="WorkshopStorage.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectLane.cs" Link="ManagedDirectLane.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedDirectPath.cs" Link="ManagedDirectPath.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/TcpMapping.cs" Link="TcpMapping.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/DirectLearning.cs" Link="DirectLearning.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/NetworkDigest.cs" Link="NetworkDigest.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/DirectExits.cs" Link="DirectExits.cs"/>
+    <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/DirectTcp.cs" Link="DirectTcp.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedStun.cs" Link="ManagedStun.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ManagedUpnp.cs" Link="ManagedUpnp.cs"/>
     <Compile Include="../../sts2-lan-connect/Scripts/ManagedTransport/ProbeWindow.cs" Link="ProbeWindow.cs"/>

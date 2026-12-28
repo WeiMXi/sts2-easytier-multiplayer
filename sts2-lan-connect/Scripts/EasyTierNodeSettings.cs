@@ -185,6 +185,16 @@ internal static partial class EasyTierNodeSettings
         };
         direct.Name = "direct";
         advanced.AddChild(direct);
+        var experimentalDirect = new CheckBox
+        {
+            Name = "ExperimentalDirect",
+            Text = "实验性直连（多出口预测、TCP 和本机偏好学习）",
+            ButtonPressed = selection.ExperimentalDirect,
+            Disabled = !direct.ButtonPressed,
+            TooltipText = "双方启用后才尝试。通过 STUN 测量映射，向对方提供额外公网出口及 TCP 端口。本机按 NAT 类型记录稳定协议偏好。下次入房生效。"
+        };
+        advanced.AddChild(experimentalDirect);
+        direct.Toggled += enabled => experimentalDirect.Disabled = !enabled;
         var spectator = new CheckBox
         {
             Name = "ExperimentalSpectator",
@@ -733,7 +743,8 @@ internal static partial class EasyTierNodeSettings
                 var mode = (RoutingMode)strategy.GetSelectedId();
                 EasyTierPeerSelection nextSelection = EasyTierPeerCatalog.Validate(new(selected, custom.ToArray(),
                     mode == RoutingMode.LowLatency, recoveryGrace.ButtonPressed,
-                    Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy(), AutoManage: automatic));
+                    Policy() == PacketPolicy.Dual120, direct.ButtonPressed, mode, Policy(), AutoManage: automatic,
+                    ExperimentalDirect: experimentalDirect.ButtonPressed));
 
                 bool wantSpectator = spectator.ButtonPressed;
                 bool wantLoan = teammateLoan.ButtonPressed;

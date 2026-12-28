@@ -294,7 +294,7 @@ internal static class EasyTierRunRecovery
                 if (change == EasyTierRunRecoveryState.Change.Recovered && endpoint.RecoveryGrace &&
                     PingAfterRecovery(id, service is NetHostGameService))
                     EasyTierDiagnostics.RecoveryEvent(endpoint, "recovery_ping_sent");
-                EasyTierSession.HeartbeatChange(state.Waiting, silence);
+                EasyTierSession.HeartbeatChange(state.Waiting, silence, id);
                 EasyTierDiagnostics.RecoveryEvent(endpoint,
                     $"{(state.Waiting ? "waiting" : "recovered")} heartbeat_gap_ms={silence} last_game_packet_age_ms={state.GamePacketAge(now)}");
             }
