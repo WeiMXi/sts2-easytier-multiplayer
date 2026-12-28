@@ -41,6 +41,7 @@ internal static class LanChatSync
         _registeredService = null;
         ClearEntries();
         LanChatBubble.Clear();
+        TeamPingUi.Clear();
     }
 
     public static void Tick() => ObserveService(LanActiveGameService.Resolve(_registeredService));
@@ -166,7 +167,10 @@ internal static class LanChatSync
             _version++;
         }
 
-        LanChatBubble.ShowForPlayer(senderId, normalized);
+        if (TeamPingText.TryRead(normalized, out var ping))
+            TeamPingUi.Show(senderId, ping);
+        else
+            LanChatBubble.ShowForPlayer(senderId, normalized);
         SpectatorSession.MirrorChatToWaitingSpectators(senderId, normalized);
     }
 

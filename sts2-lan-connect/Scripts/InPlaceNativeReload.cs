@@ -46,6 +46,9 @@ internal static class InPlaceNativeReload
                 h.Patch(send,prefix:new HarmonyMethod(typeof(InPlaceNativeReload),nameof(RejectRetiredInput)));
             if(AccessTools.DeclaredMethod(typeof(NRemoteMouseCursorContainer),"OnInputStateChanged",[typeof(ulong)]) is { } cursorChanged)
                 h.Patch(cursorChanged,prefix:new HarmonyMethod(typeof(InPlaceNativeReload),nameof(GuardRemoteCursorInputStateChanged)));
+            var intent=AccessTools.DeclaredMethod(typeof(NMultiplayerPlayerIntentHandler),"_Process",[typeof(double)]);
+            if(intent is not null)
+                h.Patch(intent,prefix:new HarmonyMethod(typeof(InPlaceNativeReload),nameof(IntentPrefix)));
             installed=true;
         }
         catch(Exception ex)
@@ -54,6 +57,10 @@ internal static class InPlaceNativeReload
             MegaCrit.Sts2.Core.Logging.Log.Warn("SpireLink in-place Quick SL hook is unavailable: "+ex.GetType().Name);
         }
     }
+    // The old intent control polls the cursor and target every frame even
+    // while their synchronizer is disposed and the replacement scene is loading.
+    private static bool IntentPrefix()=>!InPlaceReloadSession.SkipIntentUpdate();
+
     private static bool DisconnectPrefix(object __instance,NetError __0)
     {
         if(__0!=NetError.Quit || !ReferenceEquals(__instance,protectedConnection) ||

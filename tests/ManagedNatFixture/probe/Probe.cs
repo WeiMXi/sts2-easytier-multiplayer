@@ -112,8 +112,23 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         await Wait(()=>Seen(expected+"-delivered"),"other direction also delivered");
     }
 
-    private static bool SkipPresentationTask(ref Task __result)
-    { __result=Task.CompletedTask; return false; }
+    private static Func<bool>? intentBlocked;
+    private static int blockedLoads, lateActions;
+    private static Func<bool>? hostReceived;
+    private static void FinishLateAction(ref bool __result)
+    {
+        if(lateActions<3 && hostReceived?.Invoke()==true)
+        {
+            __result=true;
+            lateActions++;
+        }
+    }
+    private static bool SkipPresentationTask(MethodBase __originalMethod,ref Task __result)
+    {
+        if(__originalMethod.Name=="LoadRun" && intentBlocked?.Invoke()==true)blockedLoads++;
+        __result=Task.CompletedTask;
+        return false;
+    }
     private static bool SkipPresentation()=>false;
     private void FakeInPlacePresentation()
     {
@@ -152,6 +167,17 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         var save=manager.ToSave(null);
         string role=isHost?"host":"guest", opposite=isHost?"guest":"host";
         var coordinator=_session.Assembly.GetType("Sts2LanConnect.Scripts.InPlaceReloadSession",true)!;
+        intentBlocked=()=> (bool)coordinator.GetMethod("SkipIntentUpdate",F)!.Invoke(null,null)!;
+        Check(!intentBlocked(),"intent updates enabled before reload");
+        if(isHost)
+        {
+            // Reproduce a play still executing as the last receipt arrives.
+            hostReceived=()=>coordinator.GetField("active",F)!.GetValue(null) is { } work &&
+                !(bool)work.GetType().GetField("Committed",F)!.GetValue(work)! && ((HashSet<ulong>)work.GetType().GetField("Ack",F)!.GetValue(work)!).Count==1;
+            new Harmony("local.inplace.fixture.late_play").Patch(
+                AccessTools.PropertyGetter(manager.ActionExecutor.GetType(),"IsRunning"),
+                postfix:new HarmonyMethod(typeof(Probe).GetMethod(nameof(FinishLateAction),F)));
+        }
         Signal("inplace-ready-"+role);
         await Wait(()=>Seen("inplace-ready-"+opposite),"both synthetic runs prepared");
         for(int i=0;i<2;i++)
@@ -164,6 +190,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             {
                 var t=(Task)coordinator.GetMethod("Start",F)!.Invoke(null,[service,save])!;
                 await t;
+                Check(lateActions==3,"host waited for late play after receiving guest acknowledgement");
                 Check(!ReferenceEquals(previous,manager.DebugOnlyGetState()),"host native run state replaced");
             }
             else
@@ -171,6 +198,9 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 await Wait(()=>manager.DebugOnlyGetState() is { } run && !ReferenceEquals(previous,run) &&
                     coordinator.GetField("active",F)!.GetValue(null)==null,"guest finished authoritative native state reload",20_000);
             }
+            Check(blockedLoads==i+1 && !intentBlocked(),"intent handler paused only during native replacement");
+            Check(GetTree().Root.FindChild("SpireLinkQuickSlInputBarrier",true,false) is not CanvasLayer barrier ||
+                barrier.IsQueuedForDeletion(),"input barrier released after reload");
             var next=manager.DebugOnlyGetState()!;
             Check(manager.RunLobby is not null && !ReferenceEquals(previousLobby,manager.RunLobby),"native multiplayer setup rebuilt RunLobby on the retained service");
             Check(ReferenceEquals(manager.NetService,service) && service.IsConnected &&
@@ -649,6 +679,34 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         Check(true,"received game message over backup alone");
         if (mode == "both" && Env("FIX_HEALTH") == "1")
         {
+            // The headless display defaults to 64x64 even when project.godot specifies 1440x860.
+            var rootWindow = GetTree().Root;
+            rootWindow.ContentScaleSize = new Vector2I(1440,860);
+            rootWindow.ContentScaleMode = Window.ContentScaleModeEnum.CanvasItems;
+            rootWindow.ContentScaleAspect = Window.ContentScaleAspectEnum.Keep;
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            var pingUi = _session.Assembly.GetType("Sts2LanConnect.Scripts.TeamPingUi")!;
+            var owner = (Control)Activator.CreateInstance(_session.Assembly.GetType("Sts2LanConnect.Scripts.LanChatPanel")!)!;
+            AddChild(owner);
+            var f7 = new InputEventKey { Pressed = true, Keycode = Key.F7 };
+            owner._UnhandledKeyInput(f7);
+            Check(owner.FindChild("SendPing1",true,false) != null, "F7 opens team ping from collapsed chat");
+            owner._UnhandledKeyInput(f7);
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            pingUi.GetMethod("Open",F)!.Invoke(null,[owner,owner.GetViewportRect().Size / 2]);
+            var pingButton = (Button)owner.FindChild("SendPing1", true, false);
+            pingButton.EmitSignal(Button.SignalName.Pressed);
+            await Wait(()=>HasChat("【Ping 50%,50%】 集火这里",other),"remote ping over backup");
+            await Wait(()=>rootWindow.FindChildren("TeamPingTag", "PanelContainer", true, false).Count == 2,
+                "local and remote markers");
+            var tags = rootWindow.FindChildren("TeamPingTag", "PanelContainer", true, false).Cast<Control>().ToArray();
+            GD.Print("Marker viewport ",rootWindow.GetVisibleRect(), " tags ",tags[0].GetRect(), " ",tags[1].GetRect());
+            Check(!tags[0].GetRect().Intersects(tags[1].GetRect()), "simultaneous ping captions avoid overlap");
+            await Wait(()=>rootWindow.FindChildren("TeamPingTag", "PanelContainer", true, false).Count == 0,
+                "markers fade out",5000);
+            Check(true,"team ping delivered over backup with normalized coordinates");
+            owner.QueueFree();
             var histories = (Array)Static("ReportHistory")!;
             object history = histories.GetValue(0)!;
             Check((long)Get(history,"Up")! > 0 && (long)Get(history,"Down")! > 0 &&
@@ -726,12 +784,59 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 state.SetValue(manager, previousState);
             }
             var settings = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierNodeSettings")!;
-            settings.GetMethod("Show",F)!.Invoke(null,[false]);
+            var entryType = _session.Assembly.GetType("Sts2LanConnect.Scripts.EasyTierSettingsEntrypoints")!;
+            var general = new VBoxContainer { Size = new Vector2(700,200) };
+            var settingsScreen = new Control();
+            AddChild(settingsScreen);
+            settingsScreen.AddChild(general);
+            general.AddChild(new Label { Text="Language" });
+            general.AddChild(new Label { Text="Next" });
+            void RefreshSettings() => entryType.GetMethod("EnsureGeneralRow",F)!.Invoke(null,[general, settingsScreen]);
+            string? Hints() => ModStorage.For("sts2_lan_connect").ReadText("settings-hint.txt");
+            general.Hide();
+            RefreshSettings();
+            RefreshSettings();
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            Check(Hints()==null, "hidden general tab costs no hint");
+            general.Show();
+            RefreshSettings();
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            Check(general.GetChildCount()==3 && general.GetChild(1) is Button row && row.Size.X==general.Size.X
+                && row.Text.Contains("四海联机设置"),"full width general settings entry inserted only once near top");
+            var settingsButton = general.GetChild<Button>(1);
+            Control? Glow() => settingsButton.GetNodeOrNull<Control>("SettingsHint");
+            Check(Hints()=="1" && Glow()?.MouseFilter == Control.MouseFilterEnum.Ignore,
+                "first gold sweep is click-through");
+            await Wait(()=>Glow()==null,"gold sweep releases overlay",3500);
+            general.Hide();
+            general.Show();
+            RefreshSettings();
+            Check(Hints()=="1" && Glow()==null, "tab switching and monitor refresh never replay the hint");
+            for(int opening=2;opening<=4;opening++)
+            {
+                settingsScreen.Hide();
+                await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+                settingsScreen.Show();
+                RefreshSettings();
+                RefreshSettings();
+                Check(Hints()==Math.Min(3,opening).ToString() && (Glow()!=null)==(opening<=3),
+                    $"settings opening {opening} respects persistent three-visit limit");
+            }
+            settingsScreen.QueueFree();
+            var entry = (Button)entryType.GetMethod("MakeButton",F)!.Invoke(null,null)!;
+            AddChild(entry);
+            Check(entry.Text.Contains("四海联机设置") && entry.HasThemeStyleboxOverride("normal"), "highlight multiplayer settings");
+            entry.EmitSignal(Button.SignalName.Pressed);
+            entry.QueueFree();
             await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
             var settingsPanel = GetTree().Root.FindChild("NodeSettingsPanel", true, false);
             Button ControlButton(string n) => (Button)settingsPanel.FindChild(n,true,false);
             var advanced = (Control)settingsPanel.FindChild("AdvancedOptions", true, false);
             Check(!advanced.Visible && settingsPanel.FindChild("LanQuickGuide",true,false)!=null, "onboarding and collapsed advanced settings");
+            ControlButton("ToggleTeamPing").ButtonPressed = true;
+            Check(((Control)settingsPanel.FindChild("TeamPingEditor",true,false)).IsVisibleInTree()
+                && ((LineEdit)settingsPanel.FindChild("PingPhrase4",true,false)).Text=="走这条路",
+                "custom team ping phrases accessible without advanced options");
             ControlButton("ToggleAdvanced").ButtonPressed = true;
             Check(advanced.Visible, "advanced network options expand");
             ControlButton("direct").ButtonPressed = false;
@@ -769,6 +874,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 !report.Contains((string)Get(_room,"Name")!) && !report.Contains(GuestId.ToString()),
                 "health check identifies surviving relay and exports anonymous history");
             Btn("SaveHealth").EmitSignal(Button.SignalName.Pressed);
+            await Wait(()=>!Btn("SaveHealth").Disabled,"background health report export");
             string snapshot = ModStorage.For("sts2_lan_connect").ReadText("network-report.txt") ?? "";
             Check(snapshot.Contains("本次游戏网络就绪") && snapshot.Contains("Recent Mod events") &&
                 snapshot.Contains("t_ms=") && !snapshot.Contains("127.0.0.1") &&

@@ -1213,6 +1213,12 @@ internal static class LanProxySync
         try
         {
             EnqueueActionMethod.Invoke(sync, [action, ownerId]);
+            if(action is PlayCardAction play)
+            {
+                // A diagnostic failure must not roll back an already queued action.
+                try { EasyTierDiagnostics.Trace($"game.combat.proxy_submitted sequence={play.NetCombatCard.CombatCardIndex} targeted={play.TargetId.HasValue}"); }
+                catch(Exception) { }
+            }
             return true;
         }
         catch (Exception ex)

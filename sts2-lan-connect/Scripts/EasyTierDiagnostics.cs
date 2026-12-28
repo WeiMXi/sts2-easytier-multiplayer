@@ -12,7 +12,20 @@ namespace Sts2LanConnect.Scripts;
 // Godot messages, room credentials, endpoints, peer identifiers or packet contents.
 internal static class EasyTierDiagnostics
 {
-    private static readonly DiagnosticQueue<string> Pending = new();
+    private readonly record struct Entry(DateTime Utc, long Elapsed, int Number, bool Host, long Age, object Stage)
+    {
+        internal void Render(System.Text.StringBuilder batch)
+        {
+            batch.Append($"{Utc:O} t_ms={Elapsed} ");
+            if (Number == 0) batch.Append("attempt=- role=game ");
+            else batch.Append($"attempt={Number} role={(Host ? "host" : "guest")} age_ms={Age} ");
+            batch.Append(Stage is FormattableString message ? FormattableString.Invariant(message) : (string)Stage);
+        }
+    }
+
+    private static readonly DiagnosticQueue<Entry> Pending = new();
+    private static Task work = Task.CompletedTask;
+    private static bool exporting;
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
     private static int _run;
     private static Attempt? _active;
@@ -24,38 +37,59 @@ internal static class EasyTierDiagnostics
     private const int RecentLimit = 16 * 1024;
     internal const string ReportName = "network-report.txt";
 
-    // The UI and Tick both run on the main thread. Retain complete batches only.
-    internal static void SaveReport(string redacted)
+    // Tick and UI enter on the Godot context. Serialize both across awaits.
+    // Workers only consume immutable event data or a detached page snapshot.
+    internal static async Task SaveReportAsync(string redacted)
     {
         if (string.IsNullOrWhiteSpace(redacted)) throw new IOException("Empty report");
-        FlushBatch();
-        var snapshot = redacted + "\n--- Recent Mod events (UTC) ---\n" + string.Join("\n", recent);
-        WorkshopStorage.Write(ReportName, snapshot, 64 * 1024);
+        if (exporting) throw new IOException("Report already in progress");
+        exporting = true;
+        try
+        {
+            await work;
+            await FlushBatchAsync();
+            await archive.FlushAsync(Clock.ElapsedMilliseconds, force:true);
+            var snapshot = redacted + "\n--- Recent Mod events (UTC) ---\n" + string.Join("\n", recent);
+            WorkshopStorage.Write(ReportName, snapshot, 64 * 1024);
+        }
+        finally { exporting = false; }
     }
 
-    // Only the main thread touches the game storage API. Bound both queue and write rate.
+    internal static Task CurrentWork => work;
+
     internal static void Tick()
     {
-        if (Clock.ElapsedMilliseconds < _nextFlush) return;
-        _nextFlush = Clock.ElapsedMilliseconds + 2000;
-        ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Clock.ElapsedMilliseconds);
-        FlushBatch();
+        if (exporting || !work.IsCompleted) return;
+        long now = Clock.ElapsedMilliseconds;
+        if (now < _nextFlush)
+        {
+            work = archive.FlushAsync(now);
+            return;
+        }
+        _nextFlush = now + 2000;
+        ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), now);
+        work = FlushBatchAsync();
     }
 
-    private static void FlushBatch()
+    private static string BuildBatch(long dropped)
+    {
+        var batch = new System.Text.StringBuilder();
+        if (dropped > 0) batch.Append(DiagnosticQueue<Entry>.Summary(dropped));
+        while (batch.Length < 4096 && Pending.Reader.TryRead(out var entry))
+        {
+            if (batch.Length > 0) batch.AppendLine();
+            entry.Render(batch);
+        }
+        return batch.ToString();
+    }
+
+    private static async Task FlushBatchAsync()
     {
         if (retry is null)
         {
             var dropped = Pending.TakeDropped();
             if (dropped == 0 && !Pending.Reader.TryPeek(out _)) return;
-            var batch = new System.Text.StringBuilder();
-            if (dropped > 0) batch.Append(DiagnosticQueue<string>.Summary(dropped));
-            while (batch.Length < 4096 && Pending.Reader.TryRead(out var line))
-            {
-                if (batch.Length > 0) batch.AppendLine();
-                batch.Append(line);
-            }
-            retry = batch.ToString();
+            retry = await Task.Run(() => BuildBatch(dropped));
             recent.Enqueue(retry);
             recentBytes += System.Text.Encoding.UTF8.GetByteCount(retry) + 1;
             while (recentBytes > RecentLimit)
@@ -66,44 +100,83 @@ internal static class EasyTierDiagnostics
             WorkshopStorage.Data.WriteLog(retry);
             var saved=retry;
             retry=null;
-            Archive(saved);
-            if (saved.Contains("easy.stop"))
+            bool stop=saved.Contains("easy.stop",StringComparison.Ordinal);
+            if(Volatile.Read(ref _run)>0) archive.Append(saved);
+            if(stop) await archive.FlushAsync(Clock.ElapsedMilliseconds,force:true);
+            if (stop)
                 ManagedProof.RelayLearning.Local.Tick(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Clock.ElapsedMilliseconds,true);
         }
         catch (Exception) { /* Retry this batch before consuming any more events. */ }
     }
 
     // Rotate six bounded session slots. Use only ModStorage on the game thread.
-    // A generation header distinguishes stale pages after a slot is reused.
-    private static readonly string generation=DateTime.UtcNow.Ticks.ToString();
-    private static int slot=-1,page;
-    private static readonly System.Text.StringBuilder pendingPage = new();
-    private static int pendingBytes;
-    private static long lastCheckpoint;
-    private static void Archive(string batch)
+    // Keep the ordinary game log readable. Each archive page is an independent
+    // gzip stream. The absolute page number survives wrapping the physical slot.
+    private static readonly TraceArchive archive=new();
+    internal static string PageName(int slot,long page) => $"trace-{slot}-{page%64:D2}.txt.gz";
+
+    internal static byte[] PackPage(string generation,long page,string text)
     {
-        if(Volatile.Read(ref _run)==0 || page>=64)return;
-        try
+        using var buffer=new MemoryStream();
+        using (var gzip=new System.IO.Compression.GZipStream(buffer,System.IO.Compression.CompressionLevel.Fastest,true))
+        using (var writer=new StreamWriter(gzip,new System.Text.UTF8Encoding(false)))
         {
-            if(slot<0)
-            {
-                int.TryParse(WorkshopStorage.Read("trace-index.txt",32),out int previous);
-                int next=previous is >=0 and <6?(previous+1)%6:0;
-                WorkshopStorage.Data.WriteText("trace-index.txt",next.ToString());
-                slot=next;
-            }
-            pendingPage.Append(batch).Append('\n');
-            pendingBytes += System.Text.Encoding.UTF8.GetByteCount(batch) + 1;
-            var now=Clock.ElapsedMilliseconds;
-            bool full=pendingBytes>=48000;
-            if(!full && lastCheckpoint!=0 &&
-               now-lastCheckpoint<15000 && !batch.Contains("easy.stop"))return;
-            WorkshopStorage.Data.WriteText($"trace-{slot}-{page:D2}.txt",
-                $"trace.v3 generation={generation} page={page}\n"+pendingPage);
-            lastCheckpoint=now;
-            if(full){page++;pendingPage.Clear();pendingBytes=0;}
+            writer.Write($"trace.v4 generation={generation} page={page}\n");
+            writer.Write(text);
         }
-        catch(Exception){pendingPage.Clear();pendingBytes=0;} // Archiving must not replay a successful game log write.
+        return buffer.ToArray();
+    }
+
+    internal sealed class TraceArchive
+    {
+        internal const int PageBytes=192*1024;
+        private readonly string generation=DateTime.UtcNow.Ticks.ToString();
+        private readonly List<string> pending=new();
+        private int slot=-1, bytes;
+        private long page, due, retryAt;
+        private bool dirty;
+
+        internal void Append(string batch)
+        {
+            pending.Add(batch);
+            bytes+=System.Text.Encoding.UTF8.GetByteCount(batch)+1;
+            dirty=true;
+            if(bytes>=PageBytes)due=0;
+            // Preserve a bounded working set during a prolonged disk failure.
+            if(bytes>=PageBytes+32*1024)
+            {
+                pending.Clear();
+                bytes=0;
+                page++;
+                pending.Add("diagnostic.archive_overflow");
+                bytes=pending[0].Length+1;
+            }
+        }
+
+        internal async Task FlushAsync(long now,bool force=false)
+        {
+            if(!dirty || (!force && (now<due || now<retryAt)))return;
+            retryAt=now+10000;
+            try
+            {
+                if(slot<0)
+                {
+                    int.TryParse(WorkshopStorage.Read("trace-index.txt",32),out int previous);
+                    int next=previous is >=0 and <6?(previous+1)%6:0;
+                    if(!WorkshopStorage.Data.WriteText("trace-index.txt",next.ToString()))return;
+                    slot=next;
+                }
+                var snapshot = pending.ToArray();
+                long sequence = page;
+                var packed = await Task.Run(() => PackPage(generation, sequence, string.Join("\n", snapshot) + "\n"));
+                if(!WorkshopStorage.Data.WriteBytes(PageName(slot,sequence),packed))return;
+                dirty=false;
+                retryAt=0;
+                due=now+30000;
+                if(bytes>=PageBytes){page++;pending.Clear();bytes=0;}
+            }
+            catch(Exception) { /* Retry the archive only, never replay WriteLog. */ }
+        }
     }
 
     internal static void Trace(string stage)
@@ -140,10 +213,7 @@ internal static class EasyTierDiagnostics
     {
         if (attempt is null) return;
         var last = Volatile.Read(ref attempt.RecentQuality);
-        Note(attempt, $"game.service.disconnected reason={reason} self={selfInitiated} combat_round={Volatile.Read(ref attempt.CombatRound)}"
-            + $" last_relays={Volatile.Read(ref attempt.LastRelayCount)} last_host_hops={Volatile.Read(ref attempt.LastHostHops)}"
-            + $" sample_age_ms={(last is null ? -1 : attempt.Age.ElapsedMilliseconds - last.At)}"
-            + $" sampled_players={last?.Players ?? -1} sampled_max_rtt_ms={last?.Rtt ?? -1} sampled_max_loss_bp={last?.LossBp ?? -1}");
+        Deferred(attempt, $"game.service.disconnected reason={reason} self={selfInitiated} combat_round={Volatile.Read(ref attempt.CombatRound)} last_relays={Volatile.Read(ref attempt.LastRelayCount)} last_host_hops={Volatile.Read(ref attempt.LastHostHops)} sample_age_ms={(last is null ? -1 : attempt.Age.ElapsedMilliseconds - last.At)} sampled_players={last?.Players ?? -1} sampled_max_rtt_ms={last?.Rtt ?? -1} sampled_max_loss_bp={last?.LossBp ?? -1}");
     }
 
     internal static void CombatPhase(string label, int round)
@@ -151,7 +221,7 @@ internal static class EasyTierDiagnostics
         if (Volatile.Read(ref _active) is not { } attempt) return;
         // A boundary provides context for later action cancellation/disconnect without including models, IDs or game text.
         if (Interlocked.Exchange(ref attempt.CombatRound, round) != round)
-            Note(attempt, $"game.combat.{label} round={round}");
+            Deferred(attempt, $"game.combat.{label} round={round}");
     }
 
     internal static int CombatCancellationIndex(string message)
@@ -172,7 +242,7 @@ internal static class EasyTierDiagnostics
         if (Volatile.Read(ref _active) is not { } attempt) return;
         int sequence = CombatCancellationIndex(message);
         if (sequence >= 0)
-            Note(attempt, $"game.combat.action_cancelled type=play_card sequence={sequence} frame={frame} round={Volatile.Read(ref attempt.CombatRound)}");
+            Deferred(attempt, $"game.combat.action_cancelled type=play_card sequence={sequence} frame={frame} round={Volatile.Read(ref attempt.CombatRound)}");
     }
 
     internal static Attempt Begin(bool host)
@@ -186,14 +256,13 @@ internal static class EasyTierDiagnostics
     {
         a.Endpoint = endpoint;
         Volatile.Write(ref _active, a);
-        Note(a, $"easy.config peer_count={endpoint.ConfiguredPeerCount} enabled_sources={endpoint.EnabledSourceCount}"
-            + $" resolved_relays={endpoint.ResolvedRelayCount} room_relays={endpoint.RoomRelayCount}");
+        Deferred(a, $"easy.config peer_count={endpoint.ConfiguredPeerCount} enabled_sources={endpoint.EnabledSourceCount} resolved_relays={endpoint.ResolvedRelayCount} room_relays={endpoint.RoomRelayCount}");
     }
 
     internal static void End(Attempt a, int exitCode)
     {
         Interlocked.CompareExchange(ref _active, null, a);
-        Note(a, $"easy.stop exit={exitCode}");
+        Deferred(a, $"easy.stop exit={exitCode}");
     }
 
     internal static void Native(string context, string message)
@@ -212,8 +281,7 @@ internal static class EasyTierDiagnostics
         string phase, long longestUs, int collections)
     {
         if (Volatile.Read(ref _active) is { } attempt)
-            Note(attempt, $"ui.{(gap ? "frame_gap" : "slow_tick")} ms={ms} network={network} chat={chat}" +
-                $" monitored_us={totalUs} peak={phase} peak_us={longestUs} gc0={collections}");
+            Deferred(attempt, $"ui.{(gap ? "frame_gap" : "slow_tick")} ms={ms} network={network} chat={chat} monitored_us={totalUs} peak={phase} peak_us={longestUs} gc0={collections}");
     }
 
     internal static void Boundary(string stage)
@@ -278,7 +346,7 @@ internal static class EasyTierDiagnostics
             if (ClassifyCore(line) is not { } stage) return;
             int count = a.Counts.AddOrUpdate(stage, 1, (_, n) => n + 1);
             if (count <= 3 || count is 10 or 30 or 100)
-                Note(a, $"{stage} count={count}");
+                Deferred(a, $"{stage} count={count}");
         }
         catch { /* A diagnostic must never stop output draining or the game. */ }
     }
@@ -300,7 +368,7 @@ internal static class EasyTierDiagnostics
                 Volatile.Write(ref a.RecentQuality, new LastQualitySample(now, players, recentRtt, recentLoss));
         }
         if (a.Quality.Add(now, players, rtt, loss) is not { } row) return;
-        Note(a, $"game.quality players={row.Players} observations={row.Observations} min_rtt_ms={row.MinRtt} max_rtt_ms={row.MaxRtt} max_loss_bp={row.MaxLossBp}");
+        Deferred(a, $"game.quality players={row.Players} observations={row.Observations} min_rtt_ms={row.MinRtt} max_rtt_ms={row.MaxRtt} max_loss_bp={row.MaxLossBp}");
         if (row.MaxRtt >= 250 && now - a.LastQualityRouteSnapshot >= 30_000)
         {
             a.LastQualityRouteSnapshot = now;
@@ -401,7 +469,7 @@ internal static class EasyTierDiagnostics
                     if (a.ObservedRoutes.TryGetValue(p.Id, out var previous) &&
                         (previous.Next != route.Next || previous.Hops != route.Hops ||
                          (previous.Link != "unknown" && route.Link != "unknown" && route.Link != previous.Link)))
-                        Note(a, $"easy.route_change_observed target={(p.Ip == EasyTierRoom.HostIp ? "host" : "member")} hops_before={previous.Hops} hops_after={route.Hops} link_before={previous.Link} link_after={route.Link}");
+                        Deferred(a, $"easy.route_change_observed target={(p.Ip == EasyTierRoom.HostIp ? "host" : "member")} hops_before={previous.Hops} hops_after={route.Hops} link_before={previous.Link} link_after={route.Link}");
                     if (a.ObservedRoutes.Count < 96 || a.ObservedRoutes.ContainsKey(p.Id))
                         a.ObservedRoutes[p.Id] = route;
                 }
@@ -414,12 +482,12 @@ internal static class EasyTierDiagnostics
                 ulong rx = links.Aggregate(0UL, (sum, p) => sum + (p.RxPackets ?? 0));
                 ulong tx = links.Aggregate(0UL, (sum, p) => sum + (p.TxPackets ?? 0));
                 int rtt = target?.LinkMs is double ms && ms >= 0 && ms <= 60000 ? (int)Math.Round(ms) : -1;
-                Note(a, $"easy.snapshot peers={snapshot.Peers.Count} relays={snapshot.Peers.Count(p => p.Public)} direct_links={links.Length} links={kinds} direct_players={directPlayers} relayed_players={relayedPlayers} host_hops={target?.Hops ?? -1} host_link_rtt_ms={rtt} link_rx_packets={rx} link_tx_packets={tx} overview={snapshot.OverviewIssue} detail={snapshot.DetailIssue}");
+                Deferred(a, $"easy.snapshot peers={snapshot.Peers.Count} relays={snapshot.Peers.Count(p => p.Public)} direct_links={links.Length} links={kinds} direct_players={directPlayers} relayed_players={relayedPlayers} host_hops={target?.Hops ?? -1} host_link_rtt_ms={rtt} link_rx_packets={rx} link_tx_packets={tx} overview={snapshot.OverviewIssue} detail={snapshot.DetailIssue}");
             }
             catch (EasyTierHudReadException e)
             {
                 if (ReferenceEquals(Volatile.Read(ref _active), a))
-                    Note(a, $"easy.snapshot.unavailable overview={e.Overview} detail={e.Detail}");
+                    Deferred(a, $"easy.snapshot.unavailable overview={e.Overview} detail={e.Detail}");
             }
             catch
             {
@@ -441,10 +509,10 @@ internal static class EasyTierDiagnostics
     }
 
     // Called only with fixed event names, primitive numeric/boolean data, or enum names.
-    internal static void Note(Attempt? a, string stage)
-    {
-        var where = a is null ? "attempt=- role=game" : $"attempt={a.Number} role={(a.Host ? "host" : "guest")} age_ms={a.Age.ElapsedMilliseconds}";
-        Pending.Note($"{DateTime.UtcNow:O} t_ms={Clock.ElapsedMilliseconds} {where} {stage}");
-    }
+    internal static void Note(Attempt? a, string stage) => Capture(a, stage);
+    private static void Deferred(Attempt? a, FormattableString stage) => Capture(a, stage);
 
+    private static void Capture(Attempt? a, object stage) =>
+        Pending.Note(new Entry(DateTime.UtcNow, Clock.ElapsedMilliseconds, a?.Number ?? 0,
+            a?.Host ?? false, a?.Age.ElapsedMilliseconds ?? 0, stage));
 }

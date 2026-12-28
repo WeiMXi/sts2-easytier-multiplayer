@@ -55,7 +55,11 @@ Each review badge tracks one specific Workshop upload. Approval does not carry o
 2. **加入**　接受 Steam 邀请或从好友列表加入。看不到房间时，请房主私发完整房间码。10 位核对号仅用于排查问题。
 3. **续局**　原房主从多人存档继续，展开席位查看角色、血量和归队情况。换中继后，房主可为同一存档生成新房间码，再邀请队友。
 4. **快速 SL**　在暂停菜单回到上一个自动存档。按界面提示查看还有谁正在归队。
-5. **查看队友**　联机对局中按 **F8** 或打开「队内聊天 → 队友」，用下拉列表或左右箭头切换。可查看药水槽、战斗手牌、当前费用和能量。再次按 F8 收起。此页只读，无需开启代操。
+5. **队伍 Ping**　把鼠标移到目标上按 **F7**，选择短语发送位置，按 Esc 取消。聊天栏的 **Ping** 只发文字。标记按屏幕比例定位，约 3 秒后淡出，聊天记录可回看。队友打开不同界面时位置可能有偏差。
+
+   在「设置 → 常规」靠上方的金边 **四海联机设置** 或「多人 → 四海联机设置」打开「自定义队伍 Ping」，可编辑四条短语或关闭屏幕标记。每条最多 20 字，留空恢复默认。保存后立即生效。
+
+6. **查看队友**　联机对局中按 **F8** 或打开「队内聊天 → 队友」，用下拉列表或左右箭头切换。可查看药水槽、战斗手牌、当前费用和能量。再次按 F8 收起。此页只读，无需开启代操。
 
 ## 出现卡顿时怎么选
 
@@ -117,7 +121,9 @@ SpireLink (formerly STS2 LAN Connect · EasyTier) is an unofficial co-op mod for
 3. Host a remote room from Multiplayer. Accept an invite, pick a friend’s room or enter the full code privately. The ten-digit reference number is for troubleshooting only. For LAN play, connect by IP without a relay.
 4. Plan moves in chat or switch to the combat log for cards played, damage and block. Quick Reload in the pause menu returns the group to the last autosave and shows who has rejoined.
 5. To resume a save, the original host opens it and checks characters, HP and seat status. With approval, a Steam friend can take over an unbound empty seat. If changing relays, share the new code privately.
-6. Press **F8** or open **Team** in chat to inspect a teammate's potions, combat hand, card costs and energy. Switch teammates with the arrows or picker. Press F8 again to close. The view is read-only and works independently of host control.
+6. **Team Ping** — Point at a location and press **F7** to pick a phrase, or use **Ping** in chat for text only. Press Esc to cancel. Positions are relative to the screen and may differ across views. Edit the four phrases or hide markers under General → 四海联机设置 → 自定义队伍 Ping.
+
+7. Press **F8** or open **Team** in chat to inspect a teammate's potions, combat hand, card costs and energy. Switch teammates with the arrows or picker. Press F8 again to close. The view is read-only and works independently of host control.
 
 ### Connection settings
 

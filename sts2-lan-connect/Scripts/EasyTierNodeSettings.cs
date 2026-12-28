@@ -20,6 +20,8 @@ internal static partial class EasyTierNodeSettings
     private static readonly Color MutedInk = EasyTierOverlayStyle.Muted;
     private static Control? _open;
 
+    internal static bool IsOpen => GodotObject.IsInstanceValid(_open) && !_open!.IsQueuedForDeletion();
+
     internal static void Show(bool forRemotePlay = false)
     {
         if (Engine.GetMainLoop() is not SceneTree tree || !GodotObject.IsInstanceValid(tree.Root)) return;
@@ -99,6 +101,36 @@ internal static partial class EasyTierNodeSettings
         guide.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
         root.AddChild(guide);
         root.MoveChild(guide, 0);
+        var pingOptions = LanConnectConfig.PingOptions;
+        var pingToggle = new Button { Name = "ToggleTeamPing", ToggleMode = true,
+            Text = "自定义队伍 Ping    ·    F7 标记位置    ▾" };
+        root.AddChild(pingToggle);
+        root.MoveChild(pingToggle, 1);
+        var pingEditor = new VBoxContainer { Name = "TeamPingEditor", Visible = false };
+        root.AddChild(pingEditor);
+        root.MoveChild(pingEditor, 2);
+        pingToggle.Toggled += open => pingEditor.Visible = open;
+        pingEditor.AddChild(new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = "鼠标指向目标按 F7，选择短语发送位置。聊天栏的 Ping 只发提示。每条最多 20 字，留空恢复默认。保存后立即生效。" });
+        LineEdit Phrase(int index, string value)
+        {
+            var row = new HBoxContainer();
+            pingEditor.AddChild(row);
+            row.AddChild(new Label { Text = $"短语 {index}" });
+            var field = new LineEdit { Name = $"PingPhrase{index}", MaxLength = TeamPingOptions.Limit,
+                Text = value, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            row.AddChild(field);
+            return field;
+        }
+        var first = Phrase(1, pingOptions.First);
+        var second = Phrase(2, pingOptions.Second);
+        var third = Phrase(3, pingOptions.Third);
+        var fourth = Phrase(4, pingOptions.Fourth);
+        var showPings = new CheckBox { Name = "ShowTeamPings", Text = "显示屏幕标记（关闭后仍保留聊天消息）",
+            ButtonPressed = pingOptions.ShowMarkers };
+        pingEditor.AddChild(showPings);
+        TeamPingOptions ReadPings() => new(first.Text, second.Text, third.Text, fourth.Text, showPings.ButtonPressed);
+
         var management = new OptionButton
         {
             Name="NodeManagement",
@@ -708,7 +740,7 @@ internal static partial class EasyTierNodeSettings
                 bool wantTaxCurse = wantLoan && loanTaxCurse.ButtonPressed;
                 bool wantHostProxy = hostProxy.ButtonPressed;
                 if (!LanConnectConfig.TrySaveSettings(wantSpectator, wantLoan, wantTaxCurse, wantHostProxy,
-                    () => EasyTierPeerCatalog.SaveCurrent(nextSelection), out string configError))
+                    () => EasyTierPeerCatalog.SaveCurrent(nextSelection), out string configError, ReadPings()))
                 {
                     Status(configError);
                     return;

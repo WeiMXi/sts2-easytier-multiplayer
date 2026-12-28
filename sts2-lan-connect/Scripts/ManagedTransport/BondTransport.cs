@@ -193,9 +193,10 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
         return double.IsFinite(bestRtt) ? Math.Clamp((int)(bestRtt / 2), 0, 250) : 0;
     }
 
+    private readonly RoomProbeBudget probeBudget=new();
     internal void StartManagedDirect(uint target,IPEndPoint[] endpoints,byte[] key,byte[] salt,UdpClient socket,
         int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null,
-        NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0)
+        NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0,int priorFailures=0)
     {
         lock(_directGate)
         {
@@ -209,7 +210,7 @@ internal sealed partial class BondTransport(bool host,int port,string name,strin
                         await Deliver(frame,participant,participant.Socket,0,ct);
                 int local=allowed();
                 return local is >0 and <=65535 && await Deliver(frame,null,_directGuestSocket!,local,ct);
-            },_directStop,socket,initialDelayMs,primaryCandidates,allowPrivateV4,upnpLease,localNat,peerNat,peerPortStep);
+            },_directStop,socket,initialDelayMs,primaryCandidates,allowPrivateV4,upnpLease,localNat,peerNat,peerPortStep,roomBudget:probeBudget,priorFailures:priorFailures);
         }
     }
     internal async Task StopManagedDirect(uint target)

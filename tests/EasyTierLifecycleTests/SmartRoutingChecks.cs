@@ -18,6 +18,8 @@ internal static class SmartRoutingChecks
         var guest=new RoomRouting();
         var host=new RoomRouting();
         var timing=new RoomRouting();
+        check(timing.DetailDue(1000) && !timing.DetailDue(3000) && timing.DetailDue(61000),
+            "route change reports do not flood periodic lane details");
         timing.Sent(1000);
         timing.Logged(1000);
         timing.RouteChanged();

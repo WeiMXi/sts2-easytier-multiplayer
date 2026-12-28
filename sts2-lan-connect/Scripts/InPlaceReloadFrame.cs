@@ -69,3 +69,17 @@ internal sealed class InPlaceCheckpointBuffer(int size,byte[] fingerprint)
             System.Security.Cryptography.SHA256.HashData(bytes),fingerprint)
         ? bytes : throw new InvalidDataException("Quick SL checkpoint is incomplete or differs from the host.");
 }
+
+// An action can arrive during the checkpoint transfer. Require an idle
+// interval rather than a single idle frame before acknowledging/committing.
+internal sealed class ReloadQuietWindow
+{
+    internal const int QuietMs=125;
+    private long since=-1;
+    internal bool Ready(long now,bool idle)
+    {
+        if(!idle) { since=-1; return false; }
+        if(since<0 || now<since) since=now;
+        return now-since>=QuietMs;
+    }
+}

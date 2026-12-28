@@ -82,7 +82,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         LanPlayerProfileSync.Tick(delta);
         now = RuntimeTimings.Mark("game_sync", now);
         SteamBackupSession.Tick();
-        now = RuntimeTimings.Mark("steam", now);
+        now = Stopwatch.GetTimestamp();
         InPlaceReloadSession.Tick();
         LiveRejoinSession.Tick();
         SpectatorSession.Tick();

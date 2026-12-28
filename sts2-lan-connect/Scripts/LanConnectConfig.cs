@@ -25,6 +25,7 @@ internal sealed class LanConnectConfigData
     public bool ExperimentalLoanTaxCurse { get; set; }
 
     public bool ExperimentalHostProxy { get; set; }
+    public TeamPingOptions? TeamPing { get; set; }
 }
 
 internal static class LanConnectConfig
@@ -204,15 +205,22 @@ internal static class LanConnectConfig
         }
     }
 
+    internal static TeamPingOptions PingOptions
+    {
+        get { lock (Sync) return _data.TeamPing?.Clean() ?? new(); }
+    }
+
     internal static bool TrySaveSettings(bool spectator, bool loan, bool taxCurse, bool hostProxy,
-        Action saveNodes, out string error)
+        Action saveNodes, out string error, TeamPingOptions? ping = null)
     {
         lock (Sync)
         {
             var previous = (_data.ExperimentalSpectator, _data.ExperimentalTeammateLoan,
                 _data.ExperimentalLoanTaxCurse, _data.ExperimentalHostProxy);
-            bool changed = previous != (spectator, loan, loan && taxCurse, hostProxy);
-            if (changed && !TrySaveExperimentalOptions(spectator, loan, taxCurse, hostProxy, out error))
+            var oldPing = _data.TeamPing;
+            bool changed = previous != (spectator, loan, loan && taxCurse, hostProxy)
+                || (ping != null && ping.Clean() != PingOptions);
+            if (changed && !TrySaveExperimentalOptions(spectator, loan, taxCurse, hostProxy, out error, ping))
                 return false;
             try
             {
@@ -227,29 +235,30 @@ internal static class LanConnectConfig
                 {
                     (_data.ExperimentalSpectator, _data.ExperimentalTeammateLoan,
                         _data.ExperimentalLoanTaxCurse, _data.ExperimentalHostProxy) = previous;
+                    _data.TeamPing = oldPing;
                     if (!TrySaveUnsafe(out _))
-                        error += " 实验性选项仅在内存中恢复，重启后可能生效。";
+                        error += " 联机选项仅在内存中恢复，重启后可能生效。";
                 }
                 return false;
             }
         }
     }
 
-    internal static bool TrySaveExperimentalOptions(bool spectator, bool loan, bool taxCurse, bool hostProxy, out string error)
+    internal static bool TrySaveExperimentalOptions(bool spectator, bool loan, bool taxCurse, bool hostProxy, out string error, TeamPingOptions? ping = null)
     {
         bool effectiveTaxCurse = loan && taxCurse;
         lock (Sync)
         {
             if (_loadFailed)
             {
-                error = "原配置文件读取失败，为保护原有联机身份未保存实验性选项。";
+                error = "原配置文件读取失败，为保护原有联机身份未保存联机选项。";
                 return false;
             }
 
             if (_data.ExperimentalSpectator == spectator &&
                 _data.ExperimentalTeammateLoan == loan &&
                 _data.ExperimentalLoanTaxCurse == effectiveTaxCurse &&
-                _data.ExperimentalHostProxy == hostProxy)
+                _data.ExperimentalHostProxy == hostProxy && (ping == null || ping.Clean() == PingOptions))
             {
                 error = string.Empty;
                 return true;
@@ -259,6 +268,8 @@ internal static class LanConnectConfig
             bool prevLoan = _data.ExperimentalTeammateLoan;
             bool prevTaxCurse = _data.ExperimentalLoanTaxCurse;
             bool prevHostProxy = _data.ExperimentalHostProxy;
+            var prevPing = _data.TeamPing;
+            if (ping != null) _data.TeamPing = ping.Clean();
 
             _data.ExperimentalSpectator = spectator;
             _data.ExperimentalTeammateLoan = loan;
@@ -272,6 +283,7 @@ internal static class LanConnectConfig
             _data.ExperimentalTeammateLoan = prevLoan;
             _data.ExperimentalLoanTaxCurse = prevTaxCurse;
             _data.ExperimentalHostProxy = prevHostProxy;
+            _data.TeamPing = prevPing;
             return false;
         }
     }
@@ -312,7 +324,7 @@ internal static class LanConnectConfig
     {
         if(_loadFailed)
         {
-            error="原配置文件读取失败，为保护原有联机身份未保存实验性选项。";
+            error="原配置文件读取失败，为保护原有联机身份未保存联机选项。";
             return false;
         }
         try
@@ -325,7 +337,7 @@ internal static class LanConnectConfig
         catch(Exception ex)
         {
             Log.Warn($"sts2_lan_connect could not persist settings: {ex.GetType().Name}");
-            error="未能保存实验性选项，请检查模组存储空间。";
+            error="未能保存联机选项，请检查模组存储空间。";
             return false;
         }
     }

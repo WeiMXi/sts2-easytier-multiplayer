@@ -15,9 +15,20 @@ internal static class EasyTierSettingsEntrypoints
         {
             Name = ButtonName,
             Text = "四海联机设置",
-            TooltipText = "调整启用的引导地址。下一次创建或加入远程房间时生效。"
+            TooltipText = "自定义队伍 Ping、联机体检、节点测速与 P2P 设置"
         };
         button.AddThemeFontOverride("font", EasyTierNetworkHud.CreateHudFont());
+        foreach (string state in new[] { "normal", "hover", "pressed", "focus" })
+        {
+            bool focus = state == "focus";
+            var box = EasyTierOverlayStyle.Box(focus ? Colors.Transparent :
+                new Color(state == "hover" ? "#28616a" : state == "pressed" ? "#122937" : "#1b414c"),
+                focus ? Colors.White : EasyTierOverlayStyle.Gold, 8, 6);
+            box.SetBorderWidthAll(2);
+            button.AddThemeStyleboxOverride(state, box);
+        }
+        button.AddThemeColorOverride("font_color", EasyTierOverlayStyle.Gold);
+        button.AddThemeColorOverride("font_hover_color", EasyTierOverlayStyle.Ink);
         button.Pressed += () => EasyTierNodeSettings.Show();
         return button;
     }
@@ -25,15 +36,36 @@ internal static class EasyTierSettingsEntrypoints
     internal static void EnsureSettingsButton(NSettingsScreen settings)
     {
         if (!settings.IsNodeReady() || !settings.IsVisibleInTree()
-            || settings.GetNodeOrNull<VBoxContainer>(GeneralRows) is not { } rows
-            || rows.GetNodeOrNull<Button>(ButtonName) is not null) return;
+            || settings.GetNodeOrNull<VBoxContainer>(GeneralRows) is not { } rows) return;
+        EnsureGeneralRow(rows, settings);
+    }
+
+    private static void EnsureGeneralRow(VBoxContainer rows, Control screen)
+    {
+        if (rows.GetNodeOrNull<Button>(ButtonName) is { } existing)
+        {
+            SettingsHint.TryPlay(screen, existing);
+            return;
+        }
 
         var button = MakeButton();
-        button.CustomMinimumSize = new Vector2(320, 52);
-        button.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+        button.CustomMinimumSize = new Vector2(0, 60);
+        button.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        button.ClipText = true;
+        void Caption() => button.Text = button.Size.X >= 520
+            ? "四海联机设置    ·    队伍 Ping / 联机体检" : "四海联机设置";
+        button.Resized += Caption;
+        Caption();
         button.AddThemeFontSizeOverride("font_size", 24);
         rows.AddChild(button);
         rows.MoveChild(button, Math.Min(rows.GetChildCount() - 1, 1));
+
+        // Wait for layout. The regular UI refresh retries if the tab starts hidden.
+        Callable.From(() =>
+        {
+            if (GodotObject.IsInstanceValid(button) && GodotObject.IsInstanceValid(screen))
+                SettingsHint.TryPlay(screen, button);
+        }).CallDeferred();
 
         // Native controller links otherwise skip newly inserted rows.
         if (rows.GetNodeOrNull<Control>("LanguageLine/DisplayDropdownAnchor") is { } language)

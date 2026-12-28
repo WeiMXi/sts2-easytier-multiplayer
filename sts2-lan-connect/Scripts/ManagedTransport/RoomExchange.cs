@@ -72,11 +72,13 @@ internal sealed partial class BondTransport
             bool send=paths.Length is >0 and <=RoomRouting.MaxRows && (!host || remote.Fresh(now))
                 && now>=remote.NextSend;
             if(!log && !send)return;
+            bool detail=log && remote.DetailDue(now);
             if(log)
             {
                 remote.Logged(now);
                 report($"route.sample session={remote.GetHashCode():X8} host={host} primary={selected} common_lane={shared} dynamic_trial={trial?.Lane} active_slots={paths.Count(p=>p.Enabled)} has_host_plan={hostHints.HasPlan(now)} backup={plan.Backup} reserve={plan.Reserve} direct_index={paths.Length} changed={changed} p2p_ready={IsDirectReady(target)} p2p_selected={DirectSelected(target)} p2p_backup={DirectBackup(target)} drops={Drops} duplicate={DuplicatesBeforeEnet} extra={RelayExtras} expired={Expired} limited={Limited} suppressed={Suppressed} recovered={Recovered} policy={guest?.Policy??localPolicy} mode={mode} synced={remote.Fresh(now)}");
             }
+            if(!detail && !send)return;
             Span<RoomRouting.Row> rows=stackalloc RoomRouting.Row[Math.Min(paths.Length,RoomRouting.MaxRows)];
             int best=-1,via=-1,count=0;
             double min=double.PositiveInfinity;
@@ -88,7 +90,7 @@ internal sealed partial class BondTransport
                 bool ready=candidates[p.Index].HasValue;
                 int penalty=peer.RoutingPenalty(now);
                 var hint=remote.Find(p.Lane,now);
-                if(log) report($"route.lane session={remote.GetHashCode():X8} index={p.Index} lane={p.Lane} link={peer.GetHashCode():X8} ready={peer.LinkReady} viable={ready} rtt={(int)q.Rtt} jitter={(int)q.Jitter} probe_loss_bp={(int)(10000*q.Loss)} samples={q.Samples} pong_rtt={peer.LastRttMs} hs_ms={peer.HandshakeRttMs} rx={peer.RelayRx} tx={peer.RelayTx} drops={p.Drops} rejects={peer.Rejected} reconnects={peer.Reconnects} penalty={penalty} history={peer.HistoryPenalty(now)} tier={(host?"responder":p.Schedule.Tier.ToString())} remote_bias={hint?.Bias} votes={hint?.Votes}/{hint?.Seen}");
+                if(detail) report($"route.lane session={remote.GetHashCode():X8} index={p.Index} lane={p.Lane} link={peer.GetHashCode():X8} ready={peer.LinkReady} viable={ready} rtt={(int)q.Rtt} jitter={(int)q.Jitter} probe_loss_bp={(int)(10000*q.Loss)} samples={q.Samples} pong_rtt={peer.LastRttMs} hs_ms={peer.HandshakeRttMs} rx={peer.RelayRx} tx={peer.RelayTx} drops={p.Drops} rejects={peer.Rejected} reconnects={peer.Reconnects} penalty={penalty} history={peer.HistoryPenalty(now)} tier={(host?"responder":p.Schedule.Tier.ToString())} remote_bias={hint?.Bias} votes={hint?.Votes}/{hint?.Seen}");
                 if(!send)continue;
                 if(ready)
                 {

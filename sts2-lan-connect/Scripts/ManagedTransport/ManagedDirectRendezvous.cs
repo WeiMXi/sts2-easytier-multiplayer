@@ -109,8 +109,10 @@ internal sealed class ManagedDirectRendezvous : IDisposable
     internal bool Negotiated {get;private set;}
     internal int Sent {get;private set;}
 
-    public ManagedDirectRendezvous(INetGameService service,BondTransport bond,ulong other,uint remote)
+    private readonly int priorFailures;
+    public ManagedDirectRendezvous(INetGameService service,BondTransport bond,ulong other,uint remote,int priorFailures=0)
     {
+        this.priorFailures=priorFailures;
         if(!service.IsConnected || other==0 || other==service.NetId) throw new ArgumentException("Live peer required");
         this.service=service; this.bond=bond;this.other=other;this.remote=remote;
         local=service.NetId;host=service is NetHostGameService;
@@ -381,7 +383,7 @@ internal sealed class ManagedDirectRendezvous : IDisposable
                 upnpLease: upnp,
                 localNat: advertisedNatKind,
                 peerNat: peerNatKind,
-                peerPortStep: peerPortStep);
+                peerPortStep: peerPortStep, priorFailures: priorFailures);
         }
         catch
         {

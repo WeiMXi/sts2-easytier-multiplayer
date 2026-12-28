@@ -100,6 +100,12 @@ internal static class EasyTierNativeDiagnostics
     {
         try
         {
+            if(message.StartsWith("Attempted to play card ",StringComparison.Ordinal) &&
+                message.Contains("no target was passed",StringComparison.Ordinal))
+            {
+                EasyTierDiagnostics.Trace("game.combat.missing_target");
+                return;
+            }
             if (message.StartsWith("GameAction ", StringComparison.Ordinal))
             {
                 EasyTierDiagnostics.NativeCombatAction(message, frame);

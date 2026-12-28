@@ -123,7 +123,8 @@ internal static class SteamBackupSendBudget
 {
     internal const int Total = 96, PerPeer = 16;
 
-    internal static void Pump(int count, ref int nextStart, Func<int, int, int> visit)
+    internal static void Pump(int count, ref int nextStart, Func<int, int, int> visit,
+        Func<bool>? yieldFrame=null)
     {
         if (count <= 0) { nextStart = 0; return; }
         int start = (int)((uint)nextStart % (uint)count);
@@ -132,10 +133,36 @@ internal static class SteamBackupSendBudget
         for (int offset = 0; offset < count; offset++)
         {
             int peer = (start + offset) % count;
+            if(offset>0 && yieldFrame?.Invoke()==true)
+            {
+                nextStart=peer;
+                break;
+            }
             // Keep visiting with zero slots, because probing is independent
             // of the data budget and must run even for the last peer.
             int allowance = Math.Min(remaining, PerPeer);
             remaining -= visit(peer, allowance);
         }
+    }
+}
+
+internal sealed class SteamPollCadence
+{
+    private long nextIdentity, nextRead;
+    private bool busy;
+    internal void Reset() { nextIdentity=nextRead=0; busy=false; }
+    internal bool RefreshIdentity(long now,ulong cached)
+    {
+        if(cached!=0 && now<nextIdentity)return false;
+        nextIdentity=now+250;
+        return true;
+    }
+    // Steamworks.NET requires the array length to match nMaxMessages exactly.
+    private readonly IntPtr[] normalBatch=new IntPtr[32], busyBatch=new IntPtr[96];
+    internal IntPtr[] ReadBuffer(long now) => now<nextRead ? Array.Empty<IntPtr>() : busy ? busyBatch : normalBatch;
+    internal void Read(long now,int count,int limit)
+    {
+        nextRead=count==0 ? now+12 : now;
+        busy=count>=limit;
     }
 }

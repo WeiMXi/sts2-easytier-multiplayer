@@ -12,7 +12,7 @@ namespace Sts2LanConnect.Scripts;
 internal static class SteamBackupSession
 {
     private const int Channel = 13272, MaxPeers = 15;
-    private static readonly IntPtr[] Received = new IntPtr[96];
+    private static readonly SteamPollCadence cadence=new();
     private static readonly Dictionary<ulong, Binding> Peers = new();
     private static readonly MessageHandlerDelegate<SteamBackupHello> Handler = OnHello;
     private static INetGameService? service;
@@ -107,6 +107,7 @@ internal static class SteamBackupSession
         Peers.Clear();
         service = transport is null ? null : candidate;
         bond = service is null ? null : transport;
+        cadence.Reset();
         me = verifiedHost = 0; nextRoster = 0; drainUntil = 0; roundRobin = 0; notified = false;
         service?.RegisterMessageHandler(Handler);
     }
@@ -268,6 +269,15 @@ internal static class SteamBackupSession
 
     internal static void Tick()
     {
+        // Charge the complete frame once, but identify the slow Steam operation.
+        long mark=System.Diagnostics.Stopwatch.GetTimestamp();
+        string phase="steam_state";
+        try { Pump(ref mark,ref phase); }
+        finally { RuntimeTimings.Mark(phase,mark); }
+    }
+
+    private static void Pump(ref long mark,ref string phase)
+    {
         if (shuttingDown || bond is not { } transport) return;
         if (!SteamInitializer.Initialized)
         {
@@ -293,8 +303,12 @@ internal static class SteamBackupSession
                         closing.Pipe.Pump(now,24,pkt=>Send(p.Steam,pkt));
                 return;
             }
-            ulong local=SteamUser.GetSteamID().m_SteamID;
-            if (local==0) return;
+            mark=RuntimeTimings.Mark(phase,mark);
+            phase="steam_identity";
+            ulong local=cadence.RefreshIdentity(now,me) ? SteamUser.GetSteamID().m_SteamID : me;
+            if (local==0) { cadence.Reset(); return; }
+            mark=RuntimeTimings.Mark(phase,mark);
+            phase="steam_roster";
             if (me!=0 && me!=local)
             {
                 verifiedHost=0;
@@ -341,10 +355,16 @@ internal static class SteamBackupSession
                 }
             }
             if (Peers.Count==0) return;
-            int count=SteamNetworkingMessages.ReceiveMessagesOnChannel(Channel,Received,Received.Length);
+            mark=RuntimeTimings.Mark(phase,mark);
+            phase="steam_receive";
+            var received=cadence.ReadBuffer(now);
+            int count=received.Length==0 ? 0 : SteamNetworkingMessages.ReceiveMessagesOnChannel(Channel,received,received.Length);
+            if(received.Length>0)cadence.Read(now,count,received.Length);
+            mark=RuntimeTimings.Mark(phase,mark);
+            phase="steam_dispatch";
             for (int i=0;i<count;i++)
             {
-                IntPtr pointer=Received[i];
+                IntPtr pointer=received[i];
                 try
                 {
                     var msg=Marshal.PtrToStructure<SteamNetworkingMessage_t>(pointer);
@@ -360,8 +380,11 @@ internal static class SteamBackupSession
                     if (frame is not null) transport.ReceiveSteamBackup(lane,frame);
                 }
                 catch (Exception) { /* Never interrupt native gameplay on an optional lane. */ }
-                finally { SteamNetworkingMessage_t.Release(pointer); Received[i]=IntPtr.Zero; }
+                finally { SteamNetworkingMessage_t.Release(pointer); received[i]=IntPtr.Zero; }
             }
+            mark=RuntimeTimings.Mark(phase,mark);
+            phase="steam_send";
+            long sendStarted=mark;
             var all=Peers.Values.ToArray();
             SteamBackupSendBudget.Pump(all.Length, ref roundRobin, (index, allowed) =>
             {
@@ -369,7 +392,7 @@ internal static class SteamBackupSession
                 if (entry.Lane is not { } lane || !transport.SteamBindingCurrent(lane)) return 0;
                 if (lane.Pipe.Probe(now) is { } probe) Send(entry.Steam,probe);
                 return lane.Pipe.Pump(now,allowed,pkt=>Send(entry.Steam,pkt));
-            });
+            },()=>System.Diagnostics.Stopwatch.GetElapsedTime(sendStarted).TotalMilliseconds>=3);
         }
         catch (Exception ex)
         {

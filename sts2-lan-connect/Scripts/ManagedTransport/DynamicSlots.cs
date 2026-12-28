@@ -202,7 +202,7 @@ internal sealed partial class BondTransport
         bool verified=Matched(p,now);
         if(now>=nextTrialSample)
         {
-            nextTrialSample=now+5000;
+            nextTrialSample=now+15000;
             void Sample(uint target,Guest? g)
             {
                 var q=Quality(p,g,now);

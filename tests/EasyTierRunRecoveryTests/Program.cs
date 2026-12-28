@@ -2,6 +2,13 @@ using State = Sts2LanConnect.Scripts.EasyTierRunRecoveryState;
 using Change = Sts2LanConnect.Scripts.EasyTierRunRecoveryState.Change;
 using Sts2LanConnect.Scripts;
 
+foreach (var ping in new[] { new TeamPingText("稍等一下"), new TeamPingText("集火🎯",0,100), new TeamPingText("防守",100,100) })
+    Check(TeamPingText.TryRead(ping.Encode(), out var parsed) && parsed == ping, "team ping roundtrip");
+foreach (string bad in new[] { "普通聊天", "【Ping】 ", "【Ping 101%,0%】 x", "【Ping 0%,0%,1%】 x",
+    "【Ping -1%,2%】 x", "【Ping】 x\ny", "【Ping】 " + new string('长',21), "【Ping 】 x" })
+    Check(!TeamPingText.TryRead(bad, out _), "plain chat and malformed markers stay plain");
+Check(new TeamPingOptions("  ", " 自定义 ").Clean() is { First:"集火这里", Second:"自定义" }, "blank ping resets only its slot");
+
 var guest = new State(10_000);
 Check(guest.Sample(10_000, 500) == (Change.None, 0), "lobby heartbeat time doesn't carry silence into a new run");
 Check(guest.GamePacketAge(10_000) == -1, "absent game packet stays unknown");
@@ -158,7 +165,15 @@ Check(!guarded.Confirming(190_007, 7) && !guarded.Confirm(190_007, 1, true, 7),
           Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
         "saved experimental options round-trip across Load()");
 
+    var customPing = new TeamPingOptions("走上面", ShowMarkers:false);
+    Check(LanConnectConfig.TrySaveSettings(false, true, true, true, () => {}, out err, customPing),
+        "ping changes alone save");
+    LanConnectConfig.Load();
+    Check(LanConnectConfig.PingOptions == customPing, "custom messages and marker preference persist");
     var beforeNodes = storage.ReadText("config.json");
+    Check(!LanConnectConfig.TrySaveSettings(false,true,true,true, () => throw new IOException(), out err, new TeamPingOptions())
+        && LanConnectConfig.PingOptions == customPing && storage.ReadText("config.json") == beforeNodes,
+        "failed node commit also restores ping settings");
     Check(!Sts2LanConnect.Scripts.LanConnectConfig.TrySaveSettings(true, false, false, false,
             () => throw new IOException(), out err) && err.Length > 0 &&
           storage.ReadText("config.json") == beforeNodes &&

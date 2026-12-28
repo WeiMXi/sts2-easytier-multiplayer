@@ -24,6 +24,7 @@ run_fixture() {
     grep -E '^(EXIT|host PASS |guest PASS |STUN_ROLE_COUNT|FAULT|host ERROR|guest ERROR)' "$1.log"
     grep -Exq 'EXIT( 0){2,}' "$1.log"
 }
+FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_INPLACE=1 FIX_BOND=steam-backup run_fixture quick-sl
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_HEALTH=1 FIX_DUP=1 FIX_BOND=both run_fixture ui
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_BOND=auto run_fixture auto
 FIX_DLL_PATH="$release/sts2_lan_connect.dll" FIX_MONITOR_EXIT=1 run_fixture monitor-exit

@@ -198,7 +198,7 @@ internal static partial class EasyTierNodeSettings
         };
         export.Pressed += () => Export(false);
         save.Pressed += () => Export(true);
-        void Export(bool persist)
+        async void Export(bool persist)
         {
             try
             {
@@ -221,7 +221,9 @@ internal static partial class EasyTierNodeSettings
                 }
                 if (persist)
                 {
-                    EasyTierDiagnostics.SaveReport(file.ToString());
+                    save.Disabled = true;
+                    await EasyTierDiagnostics.SaveReportAsync(file.ToString());
+                    if (!GodotObject.IsInstanceValid(saved) || !GodotObject.IsInstanceValid(scroll)) return;
                     saved.Text = "已保存到游戏模组存储 " + EasyTierDiagnostics.ReportName + "，下次保存将覆盖。";
                 }
                 else
@@ -238,7 +240,8 @@ internal static partial class EasyTierNodeSettings
                 }
                 scroll.SetDeferred("scroll_vertical", int.MaxValue);
             }
-            catch (Exception) { saved.Text = persist ? "保存失败，请改用复制脱敏报告。" : "复制失败，请查看游戏内体检详情。"; }
+            catch (Exception) { if (GodotObject.IsInstanceValid(saved)) saved.Text = persist ? "保存失败，请改用复制脱敏报告。" : "复制失败，请查看游戏内体检详情。"; }
+            finally { if (persist && GodotObject.IsInstanceValid(save)) save.Disabled = false; }
         }
     }
 }

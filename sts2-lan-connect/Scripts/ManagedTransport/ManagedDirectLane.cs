@@ -40,6 +40,15 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     private readonly IPEndPoint[] _peers;
     private readonly IPEndPoint[] _sprayTargets;
     private readonly PunchPlan _plan;
+    private readonly RoomProbeBudget _roomBudget;
+    private readonly int _divisor;
+    private int limitedProbes;
+    private bool OptionalProbe()
+    {
+        if (_roomBudget.Take(Environment.TickCount64)) return true;
+        Interlocked.Increment(ref limitedProbes);
+        return false;
+    }
     private long _txBytes,_rxBytes;
     internal PathQuality Quality(long now) => _proof.Quality(now);
     internal long Rtt=>_proof.Rtt(Environment.TickCount64);
@@ -50,8 +59,10 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
     private const int QueueCapacity = 64;
     private const int BusyThreshold = QueueCapacity / 2;
     private const long DestroyTimeoutMs = 25_000;
-    private const long BirthdayWindowMs = 10_000;
-    private const int BirthdayWaveIntervalMs = 60;
+    internal const long BirthdayWindowMs = 10_000;
+    // Preserve the initial simultaneous burst and the full discovery window.
+    internal static int AuxiliaryDelayMs(long elapsedMs) =>
+        elapsedMs < 1500 ? 60 : elapsedMs < 4500 ? 180 : 360;
     private const int SpeculativeBatchSize = 3;
     private const int SprayBatchSize = 10;
     private const int MaxReverseProbeEndpoints = 4;
@@ -84,7 +95,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         Func<byte[],CancellationToken,Task<bool>> receive,CancellationToken parent,UdpClient adopted,
         int initialDelayMs=0,int primaryCandidates=0,bool allowPrivateV4=false,ManagedUpnp.Lease? upnpLease=null,
         NatMappingKind localNat=NatMappingKind.Unknown,NatMappingKind peerNat=NatMappingKind.Unknown,sbyte peerPortStep=0,
-        int? auxSocketOverride=null)
+        int? auxSocketOverride=null,RoomProbeBudget? roomBudget=null,int priorFailures=0)
     {
         _peers=endpoints;
         _udp=adopted;
@@ -95,7 +106,10 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
         var publicV4Bases = _peers.Take(_primaryCount)
             .Where(ep => ep.Address.AddressFamily == AddressFamily.InterNetwork && RelayDiscovery.PublicV4(ep.Address))
             .ToArray();
-        _plan = PlanPunch(localNat, peerNat, publicV4Bases.Length > 0);
+        _roomBudget=roomBudget ?? new();
+        _divisor=DirectRetry.Divisor(priorFailures);
+        var plan = PlanPunch(localNat, peerNat, publicV4Bases.Length > 0);
+        _plan = new(plan.AuxSocketCount/_divisor,plan.SprayTargetCount/_divisor);
         if (auxSocketOverride is int forcedAux)
             _plan = _plan with { AuxSocketCount = Math.Clamp(forcedAux, 0, 64) };
         int spraySeed = salt.Length >= 4
@@ -345,25 +359,32 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                     {
                         var sock = auxSockets[s];
                         // Always try observed authenticated peer first if any, plus primary V4 target(s).
+                        if (!OptionalProbe()) break;
                         if (observed.Length > 0 && observed[0].Address.AddressFamily == AddressFamily.InterNetwork)
+                        {
                             await TryProbe(sock, waveProbe, observed[0], punchToken);
+                            if (!OptionalProbe()) break;
+                        }
                         if (_sprayTargets.Length > 0)
                         {
                             // Birthday/comb spray: each auxiliary socket punches 2 rotating target ports per wave.
                             int idx1 = (wave * auxSockets.Count * 2 + s * 2) % _sprayTargets.Length;
                             int idx2 = (idx1 + 1) % _sprayTargets.Length;
                             await TryProbe(sock, waveProbe, _sprayTargets[idx1], punchToken);
-                            if (idx2 != idx1)
+                            if (idx2 != idx1 && OptionalProbe())
                                 await TryProbe(sock, waveProbe, _sprayTargets[idx2], punchToken);
                         }
                         else
                         {
-                            foreach (var ep in primaryV4)
-                                await TryProbe(sock, waveProbe, ep, punchToken);
+                            for (int i=0; i<primaryV4.Length; i++)
+                            {
+                                if (i>0 && !OptionalProbe()) break;
+                                await TryProbe(sock, waveProbe, primaryV4[i], punchToken);
+                            }
                         }
                     }
                     wave++;
-                    await Task.Delay(BirthdayWaveIntervalMs, punchToken);
+                    await Task.Delay(AuxiliaryDelayMs(now - started), punchToken);
                 }
             }
             catch (OperationCanceledException) when (punchToken.IsCancellationRequested || token.IsCancellationRequested) { }
@@ -407,23 +428,23 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
                             int speculative = _peers.Length - _primaryCount;
                             if (speculative > 0)
                             {
-                                int count = Math.Min(SpeculativeBatchSize, speculative);
-                                for (int k = 0; k < count; k++)
+                                int count = Math.Min(Math.Max(1,SpeculativeBatchSize/_divisor), speculative);
+                                for (int k = 0; k < count && OptionalProbe(); k++)
                                 {
-                                    int idx = _primaryCount + ((_speculativeCursor + k) % speculative);
+                                    int idx = _primaryCount + _speculativeCursor;
                                     await TryProbe(activeUdp, probe, _peers[idx], token);
+                                    _speculativeCursor = (_speculativeCursor + 1) % speculative;
                                 }
-                                _speculativeCursor = (_speculativeCursor + count) % speculative;
                             }
                             if (_sprayTargets.Length > 0)
                             {
-                                int count = Math.Min(SprayBatchSize, _sprayTargets.Length);
-                                for (int k = 0; k < count; k++)
+                                int count = Math.Min(Math.Max(1,SprayBatchSize/_divisor), _sprayTargets.Length);
+                                for (int k = 0; k < count && OptionalProbe(); k++)
                                 {
-                                    int idx = (_sprayCursor + k) % _sprayTargets.Length;
+                                    int idx = _sprayCursor;
                                     await TryProbe(activeUdp, probe, _sprayTargets[idx], token);
+                                    _sprayCursor = (_sprayCursor + 1) % _sprayTargets.Length;
                                 }
-                                _sprayCursor = (_sprayCursor + count) % _sprayTargets.Length;
                             }
                         }
                     }
@@ -463,7 +484,7 @@ internal sealed class ManagedDirectLane : IAsyncDisposable
             catch(SocketException){}
             finally
             {
-                Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.summary candidates={Paths} primary={_primaryCount} upnp={_upnpLease!=null} probe_ok={probeOk} probe_err={probeErr} send_code={sendCode} recv_err={recvErr} recv_code={recvCode} echo_ok={echoOk} echo_err={echoErr} echo_code={echoCode} v6_sent={v6Sent} received={received} {_proof.Summary} elapsed_ms={Environment.TickCount64-started}");
+                Sts2LanConnect.Scripts.EasyTierDiagnostics.Trace($"direct.summary candidates={Paths} divisor={_divisor} limited={limitedProbes} primary={_primaryCount} upnp={_upnpLease!=null} probe_ok={probeOk} probe_err={probeErr} send_code={sendCode} recv_err={recvErr} recv_code={recvCode} echo_ok={echoOk} echo_err={echoErr} echo_code={echoCode} v6_sent={v6Sent} received={received} {_proof.Summary} elapsed_ms={Environment.TickCount64-started}");
             }
         }
     }

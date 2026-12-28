@@ -88,10 +88,12 @@ internal static class EasyTierSession
             {
                 if(!DirectPairs.TryGetValue(id,out var entry))
                 {
-                    if (Retries.TryGetValue(id, out var waiting) && now < waiting.Due) continue;
+                    Retries.TryGetValue(id, out var waiting);
+                    // Hosts must always be ready to receive a new guest hello.
+                    if (service is NetClientGameService && waiting is not null && now < waiting.Due) continue;
                     uint target=bond.ResolveDirectTarget(EasyTierHudRoster.DirectToken(hud,id));
                     if(target==0 || DirectPairs.Values.Any(pair=>pair.Target==target)) continue;
-                    var pair=new ManagedProof.ManagedDirectRendezvous(service,bond,id,target);
+                    var pair=new ManagedProof.ManagedDirectRendezvous(service,bond,id,target,waiting?.Failures ?? 0);
                     DirectPairs[id]=entry=(target,pair);
                     bond.NoteStage(target,pair.Progress,begin:true);
                 }
@@ -107,13 +109,10 @@ internal static class EasyTierSession
                 string failure=entry.Pair.Progress;
                 entry.Pair.Dispose();
                 DirectPairs.Remove(id);
-                if (service is NetClientGameService)
-                {
-                    if (!Retries.TryGetValue(id, out var retry)) Retries[id] = retry = new();
-                    retry.Failed(now, Random.Shared.Next(1501));
-                    if (now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
-                    bond.NoteStage(entry.Target,failure,retry.Due);
-                }
+                if (!Retries.TryGetValue(id, out var retry)) Retries[id] = retry = new();
+                retry.Failed(now, Random.Shared.Next(1501));
+                if (now - _lastNetworkChange < 12000) retry.NetworkChanged(now);
+                if (service is NetClientGameService) bond.NoteStage(entry.Target,failure,retry.Due);
             }
         }
     }

@@ -197,12 +197,30 @@ foreach (int rtt in new[] { 300, 500, 800, 1100, 1101 })
 }
 
 var schedule = new DirectRetry();
-foreach (int seconds in new[] { 10, 20, 40, 60, 60 })
+foreach (int seconds in new[] { 10, 20, 30, 45, 45 })
 {
     schedule.Failed(100, 250);
     Check(schedule.Due == seconds * 1000 + 350, $"retry after {seconds}s with jitter");
 }
+for(int n=5;n<=10;n++) schedule.Failed(100,0);
+Check(schedule.Due==60100 && DirectRetry.Divisor(schedule.Failures)==8,"persistent failures use sparse attempts");
+Check(DirectRetry.Divisor(1)==1 && DirectRetry.Divisor(2)==2 && DirectRetry.Divisor(5)==4,"progressive optional probe reduction");
+schedule.Failed(100,1500);
+Check(schedule.Due==58600,"maximum retry still staggers simultaneous guests within 60s");
+int waves=0, initialWaves=0;
+for(long t=0;t<ManagedDirectLane.BirthdayWindowMs;t+=ManagedDirectLane.AuxiliaryDelayMs(t))
+{
+    if(t<1500) initialWaves++;
+    waves++;
+}
+Check(initialWaves==25 && waves==58,"preserve initial auxiliary burst and taper repeated waves");
 schedule.NetworkChanged(500);
+Check(schedule.Failures==0,"address change restores full probe allowance");
+var poolBudget=new RoomProbeBudget();
+int grants=0;
+Parallel.For(0,6000,_=>{if(poolBudget.Take(1000))Interlocked.Increment(ref grants);});
+Check(grants==RoomProbeBudget.Burst && !poolBudget.Take(999),"concurrent room probes share a bounded burst");
+Check(Enumerable.Range(0,1000).Count(i=>poolBudget.Take(1001+i))==1000 && poolBudget.Take(2001),"room probe allowance refills over time");
 Check(schedule.Due == 2500, "address change shortens backoff");
 schedule.ResetNow(600);
 Check(schedule.Due == 600, "ResetNow schedules immediate retry");
@@ -436,20 +454,54 @@ EasyTierDiagnostics.End(attempt,0);
 for (int i=0; i<530; ++i) EasyTierDiagnostics.Note(null, "test.overflow");
 WorkshopStorage.Data.RejectWrite = true;
 EasyTierDiagnostics.Tick();
+await EasyTierDiagnostics.CurrentWork.WaitAsync(TimeSpan.FromSeconds(5));
+Check(WorkshopStorage.Data.ReadText("log.txt") is null, "failed background batch remains pending");
 WorkshopStorage.Data.RejectWrite = false;
-EasyTierDiagnostics.SaveReport("health summary");
+await EasyTierDiagnostics.SaveReportAsync("health summary");
 var written = WorkshopStorage.Data.ReadText("log.txt") ?? "";
-Check(WorkshopStorage.Data.ReadText("trace-1-00.txt")?.Contains("easy.stop")==true, "ModStorage diagnostic archive checkpoint");
+static string Unpack(byte[] bytes)
+{
+    using var zip=new System.IO.Compression.GZipStream(new MemoryStream(bytes),System.IO.Compression.CompressionMode.Decompress);
+    using var reader=new StreamReader(zip);
+    return reader.ReadToEnd();
+}
+Check(Unpack(Convert.FromBase64String(WorkshopStorage.Data.ReadText("trace-1-00.txt.gz")!)).Contains("easy.stop"), "binary ModStorage archive checkpoint");
+var replay=new EasyTierDiagnostics.TraceArchive();
+replay.Append("first");
+await replay.FlushAsync(10);
+replay.Append("second");
+await replay.FlushAsync(20000);
+string Archived() => Unpack(Convert.FromBase64String(WorkshopStorage.Data.ReadText("trace-2-00.txt.gz")!));
+Check(!Archived().Contains("second"),"short batches do not rewrite the current page immediately");
+WorkshopStorage.Data.RejectWrite=true;
+await replay.FlushAsync(30010);
+WorkshopStorage.Data.RejectWrite=false;
+await replay.FlushAsync(30011);
+Check(!Archived().Contains("second"),"failed binary checkpoint backs off without discarding the batch");
+await replay.FlushAsync(40010);
+Check(Archived().EndsWith("first\nsecond\n"),"idle checkpoint retries atomically after storage recovery");
+var fullPage=new string('x',EasyTierDiagnostics.TraceArchive.PageBytes);
+for(int i=0;i<65;i++){ replay.Append(fullPage); await replay.FlushAsync(50000+i); }
+Check(Archived().Contains(" page=64\n"),"actual storage slot rolls to the next absolute page");
+var pages=new Dictionary<string,byte[]>();
+for(int i=0;i<130;i++) pages[EasyTierDiagnostics.PageName(3,i)]=EasyTierDiagnostics.PackPage("123",i,$"队友 {i}\n");
+Check(pages.Count==64 && Enumerable.Range(66,64).All(i=>Unpack(pages[EasyTierDiagnostics.PageName(3,i)])==$"trace.v4 generation=123 page={i}\n队友 {i}\n"),"two wraps retain latest 64 pages with UTF-8 and absolute sequence");
 Check(written.Contains("easy.config") && written.Contains("easy.stop"), "ModStorage receives diagnostic session boundaries");
 
 Check(written.Contains("diagnostic.queue_overflow dropped=21"), "ModStorage reports the exact overflow without losing the first events");
 
 var reportText = WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)!;
 Check(reportText.Contains("health summary") && reportText.Contains("easy.stop"), "failed log batch retried and exported");
-try { EasyTierDiagnostics.SaveReport(new string('测', 24000)); throw new Exception("Expected size rejection"); }
+try { await EasyTierDiagnostics.SaveReportAsync(new string('测', 24000)); throw new Exception("Expected size rejection"); }
 catch (IOException) { }
 Check(WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)==reportText,"oversize UTF-8 report leaves prior export intact");
-EasyTierDiagnostics.SaveReport("next report");
+var owner = Environment.CurrentManagedThreadId;
+var writes = new List<int>();
+WorkshopStorage.Data.OnWrite = () => writes.Add(Environment.CurrentManagedThreadId);
+try { GameContext.Run(() => EasyTierDiagnostics.SaveReportAsync("next report")); }
+finally { WorkshopStorage.Data.OnWrite = null; }
+Check(writes.Count == 3 && writes.All(id => id == owner),
+    "batch, GZip checkpoint and report all write on the game context");
 Check(!WorkshopStorage.Data.ReadText(EasyTierDiagnostics.ReportName)!.Contains("health summary"), "latest report replaces old summary");
 var pressure = new DiagnosticQueue<int>();
 for (int i = 0; i < 512; i++) pressure.Note(i);
@@ -742,3 +794,33 @@ Check(encoder25.Push(even25,400)==null,"sparse game traffic never waits for a pa
 WeakLinkChecks.Run();
 
 RelaySoakChecks.Run();
+
+
+// Simulate a frame loop with a single owning thread for the game storage API.
+sealed class GameContext : SynchronizationContext
+{
+    private readonly System.Collections.Concurrent.BlockingCollection<Action> posted = new();
+    public override void Post(SendOrPostCallback callback, object? state) => posted.Add(() => callback(state));
+
+    internal static void Run(Func<Task> start)
+    {
+        var previous = Current;
+        var game = new GameContext();
+        SetSynchronizationContext(game);
+        try
+        {
+            var work = start();
+            while (!work.IsCompleted)
+            {
+                if (!game.posted.TryTake(out var step, 5000)) throw new TimeoutException("Game context stalled");
+                step();
+            }
+            work.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            SetSynchronizationContext(previous);
+            game.posted.Dispose();
+        }
+    }
+}

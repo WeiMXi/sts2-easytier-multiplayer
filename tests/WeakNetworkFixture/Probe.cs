@@ -106,7 +106,7 @@ public partial class Probe : Node
             var mods = (List<Mod>)typeof(ModManager).GetField("_mods", Fields)!.GetValue(null)!;
             mods.Add(new Mod { path = RequiredPath("FIX_MOD"), state = ModLoadState.Loaded, assemblies = [mod],
                 manifest = new ModManifest { id = "sts2_lan_connect", name = "SpireLink", author = "fixture",
-                    version = "0.2.62", affectsGameplay = true } });
+                    version = "0.2.63", affectsGameplay = true } });
         }
         AssemblyInfo.Init();
         ModelDb.Init(ModelDb.AllAbstractModelSubtypes);

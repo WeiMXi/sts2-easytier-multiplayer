@@ -105,6 +105,22 @@ Check(shrunken.SequenceEqual(new[] { 1, 0 }) && cursor == 0,
     "a smaller roster safely normalizes the round robin cursor");
 SteamBackupSendBudget.Pump(0, ref cursor, (_, _) => throw new InvalidOperationException());
 Check(cursor == 0, "an empty roster does not invoke the Steam send callback");
+var schedule=new SteamPollCadence();
+Check(schedule.RefreshIdentity(1,0) && !schedule.RefreshIdentity(249,11) && schedule.RefreshIdentity(251,11),
+    "Steam identity lookup cached for at most 250ms");
+var small=schedule.ReadBuffer(20);
+Check(small.Length==32 && ReferenceEquals(small,schedule.ReadBuffer(20)),"normal Steam receive uses a reusable exact-sized array");
+schedule.Read(20,0,32);
+Check(schedule.ReadBuffer(31).Length==0 && schedule.ReadBuffer(32).Length==32,"empty channel backs off for 12ms");
+schedule.Read(32,32,32);
+Check(schedule.ReadBuffer(33).Length==96,"a full receive batch restores throughput");
+Check(schedule.ReadBuffer(33).Length==96 && !ReferenceEquals(small,schedule.ReadBuffer(33)), "busy batch has a separate exact-sized array");
+schedule.Reset();
+Check(schedule.ReadBuffer(0).Length==32 && schedule.RefreshIdentity(0,11),"session change resets cached poll state");
+var order=new List<int>();
+for(int i=0;i<3;i++)
+    SteamBackupSendBudget.Pump(3,ref cursor,(peer,_)=>{order.Add(peer);return 1;},()=>true);
+Check(order.SequenceEqual(new[]{0,1,2}),"slow IPC resumes with the first unserved peer on the next tick");
 var dupOut = new SteamBackupPipe(32, aId, bId);
 var dupIn = new SteamBackupPipe(31, bId, aId);
 dupOut.Receive(32, dupIn.Receive(31, dupOut.Probe(now)!, now).Reply!, now);

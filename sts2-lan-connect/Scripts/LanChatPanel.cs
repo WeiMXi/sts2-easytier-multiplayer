@@ -207,6 +207,15 @@ internal sealed partial class LanChatPanel : PanelContainer
 
     public override void _UnhandledKeyInput(InputEvent @event)
     {
+        if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.F7,
+                AltPressed: false, CtrlPressed: false, MetaPressed: false, ShiftPressed: false }
+            && IsVisibleInTree() && GetViewport().GuiGetFocusOwner() is not (LineEdit or TextEdit)
+            && !EasyTierNodeSettings.IsOpen)
+        {
+            TeamPingUi.Open(this, GetViewport().GetMousePosition());
+            GetViewport().SetInputAsHandled();
+            return;
+        }
         if (@event is not InputEventKey { Pressed: true, Echo: false, Keycode: Key.F8,
                 AltPressed: false, CtrlPressed: false, MetaPressed: false, ShiftPressed: false }
             || !_combatLogEnabled || !IsVisibleInTree() || _teamPage == null || !TeamInspect.Available
@@ -496,6 +505,10 @@ internal sealed partial class LanChatPanel : PanelContainer
         _tabBar.AddChild(_loanTab);
         _tabBar.AddChild(_proxyTab);
         inputRow.AddChild(_input);
+        var ping = new Button { Name = "TeamPing", Text = "Ping", FocusMode = FocusModeEnum.None,
+            TooltipText = "发送队伍提示 · 按 F7 可标记鼠标位置 · 在四海联机设置编辑短语" };
+        ping.Pressed += () => TeamPingUi.Open(this, null);
+        inputRow.AddChild(ping);
         inputRow.AddChild(sendButton);
         _chatPage.AddChild(_transcript);
         _chatPage.AddChild(inputRow);

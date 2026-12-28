@@ -78,6 +78,13 @@ internal sealed class RoomRouting
     private Report? current;
     private uint sequence;
     internal long NextSend, NextLog;
+    private long nextDetail;
+    internal bool DetailDue(long now)
+    {
+        if(now<nextDetail)return false;
+        nextDetail=now+60000;
+        return true;
+    }
     private long earliestSend, earliestLog;
     internal void Sent(long now) { NextSend=now+10000; earliestSend=now+2000; }
     internal void Logged(long now) { NextLog=now+30000; earliestLog=now+2000; }

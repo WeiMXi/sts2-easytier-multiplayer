@@ -32,7 +32,7 @@ internal static class InPlaceReloadSession
         internal InPlaceCheckpointBuffer? Input;
         internal SerializableRun? Save;
         internal RunState? Restored;
-        internal bool Broken, Committed, Running, AbortSent, RecoveryStarted, MenuEntryPermit;
+        internal bool Resetting, Broken, Committed, Running, AbortSent, RecoveryStarted, MenuEntryPermit;
         internal NGame? Game;
         internal RunState? Before;
         internal InPlaceReloadCurtain? Curtain;
@@ -92,13 +92,13 @@ internal static class InPlaceReloadSession
     internal static bool CanTry(INetGameService connection)=>InPlaceNativeReload.Available &&
         ReferenceEquals(connection,current) && connection.IsConnected && active is null;
 
-    private static bool Stable(INetGameService live,SerializableRun? save=null)
+    private static bool Stable(INetGameService live,SerializableRun? save=null,bool allowRunning=false)
     {
         var run=RunManager.Instance;
         if(!live.IsConnected || !ReferenceEquals(live,current) || !ReferenceEquals(run.NetService,live)
             || !run.IsInProgress || run.HasRunEnded || run.IsChangingRooms || run.IsCleaningUp ||
             SaveManager.Instance.CurrentRunSaveTask is { IsCompletedSuccessfully:false } ||
-            run.DebugOnlyGetState() is not { } state || run.ActionExecutor.IsRunning) return false;
+            run.DebugOnlyGetState() is not { } state || (!allowRunning && run.ActionExecutor.IsRunning)) return false;
         if(save is null)return true;
         if(live is NetClientGameService)
             return LanQuickReload.MatchesGuestCheckpoint(save,state.Rng.StringSeed,state.Players.Select(p=>p.NetId)) &&
@@ -118,7 +118,7 @@ internal static class InPlaceReloadSession
 
     internal static async Task Start(NetHostGameService host,SerializableRun checkpoint)
     {
-        if(!CanTry(host) || !Stable(host,checkpoint)) { Notify("当前状态不适合原地读档，请等操作结束后重试。"); return; }
+        if(!CanTry(host) || !Stable(host,checkpoint,allowRunning:true)) { Notify("当前状态不适合原地读档，请等操作结束后重试。"); return; }
         var ids=checkpoint.Players.Select(x=>x.NetId).Where(id=>id!=host.NetId).Distinct().Order().ToArray();
         if(!CompleteRoster(host,ids)) { Notify("原地读档需要存档里的所有队友仍在房间。"); return; }
         var writer=new PacketWriter{WarnOnGrow=false}; checkpoint.Serialize(writer);
@@ -134,6 +134,8 @@ internal static class InPlaceReloadSession
         active=work;
         try
         {
+            OwnScene(work);
+            BlockInput(work);
             work.Expect(InPlaceReloadStep.Received,PrepareMs);
             Broadcast(work,InPlaceReloadStep.Offer,used,SHA256.HashData(bytes));
             for(int i=0;i<bytes.Length;i+=InPlaceReloadFrame.SliceSize)
@@ -143,9 +145,10 @@ internal static class InPlaceReloadSession
                 if((i/InPlaceReloadFrame.SliceSize)%4==3) await Task.Delay(15);
             }
             await Wait(work,()=>work.Ack.Count==work.Peers.Length);
-            if(!Stable(host,checkpoint))throw new InvalidOperationException("Game state changed before commit.");
+            await WaitForQuiet(work,checkpoint);
+            if(!Present(work) || !ReferenceEquals(work.Game,NGame.Instance) || !Stable(host,checkpoint))
+                throw new InvalidOperationException("Game state changed before commit.");
             work.Expect(InPlaceReloadStep.Prepared,StageMs);
-            OwnScene(work);
             work.Committed=true;
             Broadcast(work,InPlaceReloadStep.Commit);
             await Execute(work);
@@ -163,6 +166,38 @@ internal static class InPlaceReloadSession
         }
         if(work.Broken)throw new OperationCanceledException($"Quick SL aborted during {work.Phase}.");
         throw new TimeoutException($"Quick SL {work.Phase} expired or lost a member, acknowledged={work.Ack.Count}/{work.Peers.Length}.");
+    }
+
+    internal static bool SkipIntentUpdate() =>
+        active is { Resetting:true } work && ReferenceEquals(work.Game,NGame.Instance) &&
+        (current is null || ReferenceEquals(current,work.Service));
+
+    private static void BlockInput(Work work)
+    {
+        if(work.Curtain is not null || Engine.GetMainLoop() is not SceneTree tree)return;
+        work.Curtain=new InPlaceReloadCurtain { Name="SpireLinkQuickSlInputBarrier" };
+        work.Curtain.Status("正在等待全队操作和保存结束…");
+        tree.Root.AddChild(work.Curtain);
+    }
+
+    private static async Task WaitForQuiet(Work work,SerializableRun checkpoint)
+    {
+        var quiet=new ReloadQuietWindow();
+        while(Present(work) && Now<work.Until-500)
+        {
+            var manager=RunManager.Instance;
+            if(!ReferenceEquals(work.Before,manager.DebugOnlyGetState()) || manager.IsCleaningUp ||
+                manager.HasRunEnded || manager.IsChangingRooms || !ReferenceEquals(manager.NetService,work.Service))
+                throw new InvalidOperationException("Run or room changed during Quick SL preparation.");
+            if(quiet.Ready(Now,Stable(work.Service)))
+            {
+                if(!Stable(work.Service,checkpoint))throw new InvalidDataException("Quick SL checkpoint changed.");
+                return;
+            }
+            await Task.Delay(25);
+        }
+        if(!Present(work))throw new OperationCanceledException("Quick SL session changed.");
+        throw new TimeoutException("Quick SL actions or save still busy.");
     }
 
     private static void OwnScene(Work work)
@@ -232,13 +267,11 @@ internal static class InPlaceReloadSession
         try
         {
             if(!Present(work) || !Stable(work.Service,save))throw new InvalidOperationException("Game changed before original connection could be retained.");
-            if(Engine.GetMainLoop() is SceneTree tree)
-            {
-                work.Curtain=new InPlaceReloadCurtain { Name="SpireLinkQuickSlInputBarrier" };
-                tree.Root.AddChild(work.Curtain);
-            }
+            BlockInput(work);
+            CurtainStatus(work,"正在同步读档…");
             await NativeStage(work,game.Transition.FadeOut(.18f,cancelToken:fade.Token),fade);
             if(!Present(work) || !Stable(work.Service,save))throw new InvalidOperationException("Game changed while fading into Quick SL.");
+            work.Resetting=true;
             lobby=InPlaceNativeReload.ResetRun(manager,work.Service,save);
             CurtainStatus(work,"正在等待队友载入存档…");
 
@@ -259,6 +292,7 @@ internal static class InPlaceReloadSession
             if(!Present(work) || !ReferenceEquals(manager.NetService,work.Service))
                 throw new InvalidOperationException("Connection changed during scene reload.");
 
+            work.Resetting=false;
             var loadedLobby=lobby;
             lobby=null;
             loadedLobby.CleanUp(false,NetError.Quit);
@@ -364,19 +398,16 @@ internal static class InPlaceReloadSession
         await Task.Yield();
         try
         {
-            if(!Present(work))throw new InvalidOperationException();
+            if(!Present(work) || Now>=work.Until || !ReferenceEquals(work.Before,RunManager.Instance.DebugOnlyGetState()))
+                throw new OperationCanceledException("Quick SL request expired or the run changed.");
             var reader=new PacketReader(); reader.Reset(input.Checkpoint());
             var save=new SerializableRun(); save.Deserialize(reader);
-            // A peer can still be finishing an animation or writing its local save.
-            // Never accept a different run while waiting for it to settle.
-            while(Present(work) && ReferenceEquals(work.Before,RunManager.Instance.DebugOnlyGetState()) &&
-                Now < work.Until - 1000 && !Stable(work.Service)) await Task.Delay(25);
-            if(!Present(work))throw new OperationCanceledException("Connection changed during preparation.");
-            if(!ReferenceEquals(work.Before,RunManager.Instance.DebugOnlyGetState()))
-                throw new InvalidDataException("Run changed during preparation.");
-            if(Now>=work.Until)throw new TimeoutException("Checkpoint preparation expired.");
-            if(!Stable(work.Service))throw new InvalidOperationException("Scene, action queue or save still busy.");
-            if(!Stable(work.Service,save))throw new InvalidDataException("Checkpoint seed, roster or characters differ.");
+            // Block input before acknowledging. A late play must drain on both
+            // ends while the connection and the original run are still intact.
+            BlockInput(work);
+            await WaitForQuiet(work,save);
+            if(!Present(work) || !ReferenceEquals(work.Before,RunManager.Instance.DebugOnlyGetState()) ||
+                !Stable(work.Service,save))throw new InvalidOperationException("Quick SL preparation interrupted.");
             work.Restored=RunState.FromSerializable(save);
             work.Save=save;
             work.Running=false;

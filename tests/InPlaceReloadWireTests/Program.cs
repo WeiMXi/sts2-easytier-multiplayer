@@ -10,6 +10,10 @@ InPlaceReloadFrame Wire(InPlaceReloadStep step,int value,byte[]? bytes=null,ulon
     var reader=new PacketReader();reader.Reset(writer.Buffer[..(((writer.BitPosition+7)/8)-truncate)]);
     var y=new InPlaceReloadFrame();y.Deserialize(reader);return y;
 }
+var quiet=new ReloadQuietWindow();
+Check(!quiet.Ready(0,true) && !quiet.Ready(100,true) && !quiet.Ready(120,false),"late play before commit resets idle interval");
+Check(!quiet.Ready(145,true) && !quiet.Ready(269,true) && quiet.Ready(270,true),"commit waits for settled actions and save");
+Check(!quiet.Ready(290,false) && !quiet.Ready(400,true),"subsequent action cannot inherit a quiet interval");
 byte[] sample=Enumerable.Range(0,3015).Select(i=>(byte)i).ToArray();
 var offer=Wire(InPlaceReloadStep.Offer,sample.Length,SHA256.HashData(sample));
 Check(offer.Valid && offer.Ticket==77 && offer.OffsetOrSize==sample.Length,"native offer and digest encoding");
