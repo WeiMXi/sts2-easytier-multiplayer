@@ -16,6 +16,7 @@ public static class Entry
         LanQuickReloadRejoin.Install();
         InPlaceNativeReload.Install();
         NetworkViewGuards.Install();
+        EndTurnPing.Install();
         LiveRejoinSession.Install();
         SpectatorSession.Install();
         LanConnectConfig.Load();

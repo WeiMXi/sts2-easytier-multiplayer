@@ -204,7 +204,7 @@ internal static class LiveRejoinSession
             if(HostBus?.GetValue(__instance) is not NetMessageBus bus ||
                 !bus.TryDeserializeMessage(__1,out var message,out var routed) ||
                 (routed.HasValue && routed.Value!=__0))return false;
-            if(waiting)return message is LanChatMessage or LanPlayerProfileMessage;
+            if(waiting)return message is LanChatMessage { IsTurnPing: false } or LanPlayerProfileMessage;
             if(message is LiveRejoinFrame frame)ReceiveHost(frame,__0);
             else if(message is ClientRejoinRequestMessage request)StageNativeRequest(__0,request);
         }

@@ -42,9 +42,18 @@ public partial class Probe : Node
     private static void SendWaitingChat<T>(NetHostGameService host, List<NetClientGameService> clients,
         NetClientGameService observer, Action received) where T : INetMessage, new()
     {
-        host.RegisterMessageHandler<T>((_, sender) => { if (sender == observer.NetId) received(); });
+        host.RegisterMessageHandler<T>((msg, sender) =>
+        {
+            if (sender != observer.NetId) return;
+            Check((string?)typeof(T).GetField("text")!.GetValue(msg) == "waiting",
+                "waiting spectator cannot send a combat ping before ordinary chat");
+            received();
+        });
         foreach (var client in clients) client.RegisterMessageHandler<T>((_, _) => { });
         var msg = new T();
+        var ping = new T();
+        typeof(T).GetField("text")!.SetValue(ping, "\u0001【回合 Ping】 test");
+        observer.SendMessage(ping);
         typeof(T).GetField("text")!.SetValue(msg, "waiting");
         observer.SendMessage(msg);
     }

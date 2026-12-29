@@ -2,6 +2,19 @@ using State = Sts2LanConnect.Scripts.EasyTierRunRecoveryState;
 using Change = Sts2LanConnect.Scripts.EasyTierRunRecoveryState.Change;
 using Sts2LanConnect.Scripts;
 
+Check(new TeamPingOptions(EndTurn:"  ").Clean().EndTurn == "" &&
+    new TeamPingOptions(EndTurn:"换\n行").Clean().EndTurn == "", "blank or invalid turn text uses character dialogue");
+Check(EndTurnText.TryRead(EndTurnText.Prefix + "  该你啦🎯 ", out var turn) && turn == "该你啦🎯" &&
+    !EndTurnText.TryRead("【回合 Ping】 你好", out _) && !EndTurnText.TryRead("【Ping】 你好", out _) &&
+    !EndTurnText.TryRead(EndTurnText.Prefix + new string('长',21),out _), "turn ping is distinct from ordinary chat and F7");
+var turnLimiter = new TurnPingLimiter();
+Check(turnLimiter.Allow(1, 100) && !turnLimiter.Allow(1, 349) && turnLimiter.Allow(2, 349)
+    && turnLimiter.Allow(1, 350), "turn ping bursts are limited per sender without extending the deadline");
+turnLimiter.Clear();
+Check(turnLimiter.Allow(1, 351), "a new session does not inherit the previous turn ping timer");
+var legacyPing = System.Text.Json.JsonSerializer.Deserialize<TeamPingOptions>(
+    """{"First":"走右边","ShowMarkers":false}""")!.Clean();
+Check(legacyPing is { First:"走右边", ShowMarkers:false, EndTurn:"" }, "old F7 settings keep native end turn dialogue");
 foreach (var ping in new[] { new TeamPingText("稍等一下"), new TeamPingText("集火🎯",0,100), new TeamPingText("防守",100,100) })
     Check(TeamPingText.TryRead(ping.Encode(), out var parsed) && parsed == ping, "team ping roundtrip");
 foreach (string bad in new[] { "普通聊天", "【Ping】 ", "【Ping 101%,0%】 x", "【Ping 0%,0%,1%】 x",
@@ -165,7 +178,7 @@ Check(!guarded.Confirming(190_007, 7) && !guarded.Confirm(190_007, 1, true, 7),
           Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
         "saved experimental options round-trip across Load()");
 
-    var customPing = new TeamPingOptions("走上面", ShowMarkers:false);
+    var customPing = new TeamPingOptions("走上面", ShowMarkers:false, EndTurn:"该你啦🎯");
     Check(LanConnectConfig.TrySaveSettings(false, true, true, true, () => {}, out err, customPing),
         "ping changes alone save");
     LanConnectConfig.Load();

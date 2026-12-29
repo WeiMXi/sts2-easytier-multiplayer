@@ -21,6 +21,7 @@ internal static class LanChatSync
     internal static int EntryCount { get { lock (Sync) return Entries.Count; } }
 
     private static INetGameService? _registeredService;
+    internal static INetGameService? CurrentService => _registeredService;
     private static Action<NetErrorInfo>? _onDisconnected;
     private static int _version;
 
@@ -42,6 +43,7 @@ internal static class LanChatSync
         ClearEntries();
         LanChatBubble.Clear();
         TeamPingUi.Clear();
+        EndTurnPing.Reset();
     }
 
     public static void Tick() => ObserveService(LanActiveGameService.Resolve(_registeredService));
@@ -145,6 +147,11 @@ internal static class LanChatSync
 
     private static void HandleChatMessage(LanChatMessage message, ulong senderId)
     {
+        if (message.IsTurnPing)
+        {
+            EndTurnPing.Receive(message.text, senderId);
+            return;
+        }
         AddEntry(senderId, message.text);
     }
 

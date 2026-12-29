@@ -103,7 +103,7 @@ internal static partial class EasyTierNodeSettings
         root.MoveChild(guide, 0);
         var pingOptions = LanConnectConfig.PingOptions;
         var pingToggle = new Button { Name = "ToggleTeamPing", ToggleMode = true,
-            Text = "自定义队伍 Ping    ·    F7 标记位置    ▾" };
+            Text = "自定义 Ping    ·    结束回合下方按钮和 F7 短语    ▾" };
         root.AddChild(pingToggle);
         root.MoveChild(pingToggle, 1);
         var pingEditor = new VBoxContainer { Name = "TeamPingEditor", Visible = false };
@@ -111,7 +111,11 @@ internal static partial class EasyTierNodeSettings
         root.MoveChild(pingEditor, 2);
         pingToggle.Toggled += open => pingEditor.Visible = open;
         pingEditor.AddChild(new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            Text = "鼠标指向目标按 F7，选择短语发送位置。聊天栏的 Ping 只发提示。每条最多 20 字，留空恢复默认。保存后立即生效。" });
+            Text = "点击「结束回合」下方的 Ping，队友会看到你填写的气泡文字。留空使用角色原台词。每条最多 20 字。" });
+        var endTurn = new LineEdit { Name = "EndTurnPingText", MaxLength = TeamPingOptions.Limit,
+            Text = pingOptions.EndTurn, PlaceholderText = "回合 Ping 台词（留空使用原台词）" };
+        pingEditor.AddChild(endTurn);
+        pingEditor.AddChild(new Label { Text = "F7 位置标记和聊天栏 Ping 短语（留空恢复默认）" });
         LineEdit Phrase(int index, string value)
         {
             var row = new HBoxContainer();
@@ -129,7 +133,7 @@ internal static partial class EasyTierNodeSettings
         var showPings = new CheckBox { Name = "ShowTeamPings", Text = "显示屏幕标记（关闭后仍保留聊天消息）",
             ButtonPressed = pingOptions.ShowMarkers };
         pingEditor.AddChild(showPings);
-        TeamPingOptions ReadPings() => new(first.Text, second.Text, third.Text, fourth.Text, showPings.ButtonPressed);
+        TeamPingOptions ReadPings() => new(first.Text, second.Text, third.Text, fourth.Text, showPings.ButtonPressed, endTurn.Text);
 
         var management = new OptionButton
         {

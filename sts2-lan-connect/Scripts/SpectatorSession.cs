@@ -240,7 +240,7 @@ internal static class SpectatorSession
                 return false;
             }
             if (knownSpectator)
-                return HostSpectators[__0] is { Attempt: not 0, Closing: false } && message is (LanChatMessage or LanPlayerProfileMessage);
+                return HostSpectators[__0] is { Attempt: not 0, Closing: false } && message is (LanChatMessage { IsTurnPing: false } or LanPlayerProfileMessage);
         }
         catch (Exception ex)
         {

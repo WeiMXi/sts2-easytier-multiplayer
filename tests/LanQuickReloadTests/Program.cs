@@ -358,6 +358,34 @@ static void Run(Assembly mod, string[] paths)
     var diagnosticsType=mod.GetType("Sts2LanConnect.Scripts.EasyTierDiagnostics",true)!;
     Check((int)diagnosticsType.GetField("HeartbeatHooks",s)!.GetValue(null)! == 3,
         "native heartbeat generation, receipt and loss observations installed");
+    var turnPing = mod.GetType("Sts2LanConnect.Scripts.EndTurnPing",true)!;
+    Check((bool)turnPing.GetMethod("Install",s)!.Invoke(null,null)!, "native turn ping send and dialogue hooks installed");
+    {
+        var channel = mod.GetType("Sts2LanConnect.Scripts.LanChatSync",true)!.GetField("_registeredService",s)!;
+        var settings = mod.GetType("Sts2LanConnect.Scripts.LanConnectConfig",true)!.GetField("_data",s)!.GetValue(null)!;
+        var options = settings.GetType().GetProperty("TeamPing")!;
+        var old = options.GetValue(settings);
+        var connection = DispatchProxy.Create<MegaCrit.Sts2.Core.Multiplayer.Game.INetGameService, PingRecorder>();
+        var recorder = (PingRecorder)(object)connection;
+        var sendPing = turnPing.GetMethod("Send",s)!;
+        channel.SetValue(null,connection);
+        try
+        {
+            sendPing.Invoke(null,[connection,default(EndTurnPingMessage)]);
+            Check(recorder.Messages is [EndTurnPingMessage], "empty turn phrase sends one vanilla ping");
+            options.SetValue(settings, Activator.CreateInstance(options.PropertyType,"a","b","c","d",false,"  该你啦🎯  "));
+            sendPing.Invoke(null,[connection,default(EndTurnPingMessage)]);
+            Check(recorder.Messages.Count == 2 && recorder.Messages[1].GetType().Name == "LanChatMessage",
+                "custom ping replaces the vanilla packet exactly once even with markers hidden");
+            var packet = new PacketWriter();
+            var wire = recorder.Messages[1];
+            wire.GetType().GetMethod("Serialize")!.Invoke(wire,[packet]);
+            var input = new PacketReader();
+            input.Reset(packet.Buffer.AsSpan(0,packet.BytePosition).ToArray());
+            Check(input.ReadString() == "\u0001【回合 Ping】 该你啦🎯", "custom ping wire preserves only the chosen text");
+        }
+        finally { channel.SetValue(null,null); options.SetValue(settings,old); }
+    }
     var guards=mod.GetType("Sts2LanConnect.Scripts.NetworkViewGuards",true)!;
     Check((int)guards.GetMethod("Install",s)!.Invoke(null,null)! == 2, "intent and drawing guards resolves and installs");
     var orphan=guards.GetMethod("Orphan",s)!;
@@ -420,4 +448,14 @@ static void VerifyColdProcess(Assembly mod, string edition)
     if (state.GetType().GetProperty("Host")!.GetValue(state) != null ||
         ((Array)state.GetType().GetProperty("Guests")!.GetValue(state)!).Length != 0)
         throw new InvalidOperationException("Unexpected room after restart");
+}
+
+public class PingRecorder : DispatchProxy
+{
+    public List<object> Messages { get; } = new();
+    protected override object? Invoke(MethodInfo? method, object?[]? args)
+    {
+        if (method?.Name == "SendMessage") Messages.Add(args![0]!);
+        return null;
+    }
 }

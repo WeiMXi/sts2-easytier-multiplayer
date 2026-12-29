@@ -8,6 +8,8 @@ internal sealed class LanChatMessage : INetMessage
 {
     public string text = string.Empty;
 
+    internal bool IsTurnPing => text.StartsWith(EndTurnText.Prefix, StringComparison.Ordinal);
+
     public bool ShouldBroadcast => true;
     public bool ShouldBuffer => false;
 

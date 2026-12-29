@@ -149,6 +149,44 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
         typeof(NGame).GetProperty("ReactionContainer",F)!.SetValue(game,new NReactionContainer());
         typeof(NGame).GetProperty("Instance",F)!.SetValue(null,game);
     }
+    private async Task CheckEndTurnPing(RunManager manager, Player peer, string role, string opposite)
+    {
+        var combat = MegaCrit.Sts2.Core.Combat.CombatManager.Instance;
+        var field = combat.GetType().GetField("_turnState", F)!;
+        var oldState = field.GetValue(combat);
+        var turn = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(field.FieldType);
+        field.FieldType.GetField("<IsInProgress>k__BackingField", F)!.SetValue(turn, true);
+        var config = _session.Assembly.GetType("Sts2LanConnect.Scripts.LanConnectConfig")!;
+        var data = config.GetField("_data", F)!.GetValue(null)!;
+        var options = data.GetType().GetProperty("TeamPing")!;
+        var oldOptions = options.GetValue(data);
+        var format = _session.Assembly.GetType("Sts2LanConnect.Scripts.EndTurnPing")!.GetMethod("Text", F)!;
+        string Dialogue() => (string)format.Invoke(null, ["native", peer])!;
+        var lines = new List<string>();
+        void OnPing(ulong id) { if (id == peer.NetId) lines.Add(Dialogue()); }
+        var sync = manager.FlavorSynchronizer!;
+        sync.EndTurnPingReceived += OnPing;
+        try
+        {
+            field.SetValue(combat, turn);
+            options.SetValue(data, Activator.CreateInstance(options.PropertyType, "a","b","c","d",false,role+"[快]🎯"));
+            Signal("turn-ready-"+role);
+            await Wait(()=>Seen("turn-ready-"+opposite),"both ready for native turn ping");
+            sync.SendEndTurnPing();
+            sync.SendEndTurnPing();
+            await Wait(()=>lines.Count > 0, "native event for custom ping");
+            await Task.Delay(180);
+            Check(lines.SequenceEqual(new[]{opposite+"[lb]快]🎯"}) && Dialogue()=="native",
+                "turn ping preserves sender, escaping, cooldown and native fallback without duplicate");
+        }
+        finally
+        {
+            sync.EndTurnPingReceived -= OnPing;
+            options.SetValue(data, oldOptions);
+            field.SetValue(combat, oldState);
+        }
+    }
+
     private async Task CheckInPlaceOverSimulatedSteam(INetGameService service,bool isHost,ulong other)
     {
         FakeInPlacePresentation();
@@ -178,6 +216,7 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
                 AccessTools.PropertyGetter(manager.ActionExecutor.GetType(),"IsRunning"),
                 postfix:new HarmonyMethod(typeof(Probe).GetMethod(nameof(FinishLateAction),F)));
         }
+        await CheckEndTurnPing(manager, players.Single(p => p.NetId == other), role, opposite);
         Signal("inplace-ready-"+role);
         await Wait(()=>Seen("inplace-ready-"+opposite),"both synthetic runs prepared");
         for(int i=0;i<2;i++)
@@ -837,6 +876,10 @@ public partial class Probe : Node, IStartRunLobbyListener, ILoadRunLobbyListener
             Check(((Control)settingsPanel.FindChild("TeamPingEditor",true,false)).IsVisibleInTree()
                 && ((LineEdit)settingsPanel.FindChild("PingPhrase4",true,false)).Text=="走这条路",
                 "custom team ping phrases accessible without advanced options");
+            var turnText = (LineEdit)settingsPanel.FindChild("EndTurnPingText",true,false);
+            Check(turnText.IsVisibleInTree() && turnText.MaxLength == 20 && turnText.Text == "",
+                "turn ping editor defaults to native dialogue and is separate from F7");
+            turnText.Text = "轮到你啦";
             ControlButton("ToggleAdvanced").ButtonPressed = true;
             Check(advanced.Visible, "advanced network options expand");
             var joint = ControlButton("ExperimentalDirect");
