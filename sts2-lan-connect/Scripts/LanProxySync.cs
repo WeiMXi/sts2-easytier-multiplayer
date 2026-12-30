@@ -838,6 +838,11 @@ internal static class LanProxySync
     internal static bool TryProxyPickRelic(ulong targetId, int? relicIndex, out string error)
     {
         if (!ValidateHostAction(targetId, out error)) return false;
+        if (LanRelicRpsSync.IsAwaitingRps)
+        {
+            error = "当前正在猜拳争夺遗物，暂无法重新选遗物。";
+            return false;
+        }
         var target = FindPlayer(targetId);
         var sync = RunManager.Instance?.TreasureRoomRelicSynchronizer;
         if (target == null || sync == null || sync.CurrentRelics is not { Count: > 0 } relics)

@@ -28,6 +28,8 @@ public static class Entry
         LanLoanSync.Reset();
         LanProxySync.Install();
         LanProxySync.Reset();
+        LanRelicRpsSync.Install();
+        LanRelicRpsSync.Reset();
         LanTaxCurseCard.Install();
         LanPlayerProfileSync.Reset();
         EasyTierPlayerNameBridge.Install();

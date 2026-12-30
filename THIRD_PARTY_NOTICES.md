@@ -6,6 +6,7 @@
   - Windows x64 core: no-TUN build of v2.6.4. The Release asset `EasyTier-2.6.4-sts2-no-tun-source.tar.gz` is the actual modified source tree, with its patch, Rust lockfile, MinGW/protoc build recipe and the modified vendored pnet_datalink crate’s dual MIT/Apache notices. The release ZIP contains the EasyTier notice; its unchanged Windows core uses this [corresponding source archive](https://github.com/WeiMXi/sts2-easytier-multiplayer/releases/download/v0.1.34/EasyTier-2.6.4-sts2-no-tun-source.tar.gz). Users may replace the independent EasyTier executable with a compatible build without rebuilding the Mod.
 
 - **EasyTier app icon:** unchanged [128×128 PNG from the EasyTier v2.6.4 GUI source](https://github.com/EasyTier/EasyTier/blob/v2.6.4/easytier-gui/src-tauri/icons/128x128.png), in the upstream LGPL-3.0 distribution linked above. Used only to identify the EasyTier transport, not to imply affiliation or endorsement.
+- **Twemoji COLR (`twemoji-colr.ttf`):** unmodified `Twemoji.Mozilla.ttf` from [mozilla/twemoji-colr v0.7.0](https://github.com/mozilla/twemoji-colr/releases/tag/v0.7.0) (SHA-256 `6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e`). Font build and packaging are licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0); Twemoji emoji artwork is copyright Twitter, Inc and other contributors, licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). Used as the mod's bundled color emoji fallback font.
 
 
 ## EasyTier remote-room card illustration

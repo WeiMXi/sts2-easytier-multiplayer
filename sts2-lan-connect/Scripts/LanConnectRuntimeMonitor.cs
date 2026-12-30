@@ -54,6 +54,8 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             LanLoanSync.Reset();
             LanProxyBanner.Clear();
             LanProxySync.Reset();
+            LanRelicRpsOverlay.Clear();
+            LanRelicRpsSync.Reset();
             SteamBackupSession.Shutdown();
         }
         finally
@@ -79,6 +81,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
         LanCombatLog.Tick();
         LanLoanSync.Tick();
         LanProxySync.Tick();
+        LanRelicRpsSync.Tick();
         LanPlayerProfileSync.Tick(delta);
         now = RuntimeTimings.Mark("game_sync", now);
         SteamBackupSession.Tick();
@@ -114,6 +117,7 @@ internal sealed partial class LanConnectRuntimeMonitor : Node
             EasyTierConnectProgress.Tick();
             SpectatorOverlay.Tick();
             LanProxyBanner.Tick();
+            LanRelicRpsOverlay.Tick();
             now = RuntimeTimings.Mark("overlays", now);
             _ui.Visit(RefreshNode);
             RuntimeTimings.Mark("controls", now);

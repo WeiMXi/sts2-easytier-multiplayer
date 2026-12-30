@@ -132,7 +132,8 @@ Check(!guarded.Confirming(190_007, 7) && !guarded.Confirm(190_007, 1, true, 7),
     Check(!Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalSpectator &&
           !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalTeammateLoan &&
           !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalLoanTaxCurse &&
-          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy,
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalHostProxy &&
+          !Sts2LanConnect.Scripts.LanConnectConfig.ExperimentalRelicRps,
         "experimental options default to false on fresh config");
 
     // Atomic save performs exactly 1 write and normalizes taxCurse when loan is false.
@@ -179,14 +180,16 @@ Check(!guarded.Confirming(190_007, 7) && !guarded.Confirm(190_007, 1, true, 7),
         "saved experimental options round-trip across Load()");
 
     var customPing = new TeamPingOptions("走上面", ShowMarkers:false, EndTurn:"该你啦🎯");
-    Check(LanConnectConfig.TrySaveSettings(false, true, true, true, () => {}, out err, customPing),
-        "ping changes alone save");
+    Check(LanConnectConfig.TrySaveSettings(false, true, true, true, () => {}, out err, customPing, relicRps: true) &&
+          LanConnectConfig.ExperimentalRelicRps,
+        "ping and relic RPS settings save atomically");
     LanConnectConfig.Load();
-    Check(LanConnectConfig.PingOptions == customPing, "custom messages and marker preference persist");
+    Check(LanConnectConfig.PingOptions == customPing && LanConnectConfig.ExperimentalRelicRps,
+        "custom messages, marker preference, and relic RPS option persist");
     var beforeNodes = storage.ReadText("config.json");
-    Check(!LanConnectConfig.TrySaveSettings(false,true,true,true, () => throw new IOException(), out err, new TeamPingOptions())
-        && LanConnectConfig.PingOptions == customPing && storage.ReadText("config.json") == beforeNodes,
-        "failed node commit also restores ping settings");
+    Check(!LanConnectConfig.TrySaveSettings(false,true,true,true, () => throw new IOException(), out err, new TeamPingOptions(), relicRps: false)
+        && LanConnectConfig.PingOptions == customPing && LanConnectConfig.ExperimentalRelicRps && storage.ReadText("config.json") == beforeNodes,
+        "failed node commit also restores ping and relic RPS settings");
     Check(!Sts2LanConnect.Scripts.LanConnectConfig.TrySaveSettings(true, false, false, false,
             () => throw new IOException(), out err) && err.Length > 0 &&
           storage.ReadText("config.json") == beforeNodes &&

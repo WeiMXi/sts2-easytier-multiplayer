@@ -25,6 +25,8 @@ internal sealed class LanConnectConfigData
     public bool ExperimentalLoanTaxCurse { get; set; }
 
     public bool ExperimentalHostProxy { get; set; }
+
+    public bool ExperimentalRelicRps { get; set; }
     public TeamPingOptions? TeamPing { get; set; }
 }
 
@@ -205,22 +207,38 @@ internal static class LanConnectConfig
         }
     }
 
+    public static bool ExperimentalRelicRps
+    {
+        get { lock (Sync) return _data.ExperimentalRelicRps; }
+        set
+        {
+            lock (Sync)
+            {
+                if (_data.ExperimentalRelicRps == value || _loadFailed) return;
+                bool previous = _data.ExperimentalRelicRps;
+                _data.ExperimentalRelicRps = value;
+                if (!TrySaveUnsafe(out _)) _data.ExperimentalRelicRps = previous;
+            }
+        }
+    }
+
     internal static TeamPingOptions PingOptions
     {
         get { lock (Sync) return _data.TeamPing?.Clean() ?? new(); }
     }
 
     internal static bool TrySaveSettings(bool spectator, bool loan, bool taxCurse, bool hostProxy,
-        Action saveNodes, out string error, TeamPingOptions? ping = null)
+        Action saveNodes, out string error, TeamPingOptions? ping = null, bool? relicRps = null)
     {
         lock (Sync)
         {
+            bool effectiveRelicRps = relicRps ?? _data.ExperimentalRelicRps;
             var previous = (_data.ExperimentalSpectator, _data.ExperimentalTeammateLoan,
-                _data.ExperimentalLoanTaxCurse, _data.ExperimentalHostProxy);
+                _data.ExperimentalLoanTaxCurse, _data.ExperimentalHostProxy, _data.ExperimentalRelicRps);
             var oldPing = _data.TeamPing;
-            bool changed = previous != (spectator, loan, loan && taxCurse, hostProxy)
+            bool changed = previous != (spectator, loan, loan && taxCurse, hostProxy, effectiveRelicRps)
                 || (ping != null && ping.Clean() != PingOptions);
-            if (changed && !TrySaveExperimentalOptions(spectator, loan, taxCurse, hostProxy, out error, ping))
+            if (changed && !TrySaveExperimentalOptions(spectator, loan, taxCurse, hostProxy, out error, ping, effectiveRelicRps))
                 return false;
             try
             {
@@ -234,7 +252,7 @@ internal static class LanConnectConfig
                 if (changed)
                 {
                     (_data.ExperimentalSpectator, _data.ExperimentalTeammateLoan,
-                        _data.ExperimentalLoanTaxCurse, _data.ExperimentalHostProxy) = previous;
+                        _data.ExperimentalLoanTaxCurse, _data.ExperimentalHostProxy, _data.ExperimentalRelicRps) = previous;
                     _data.TeamPing = oldPing;
                     if (!TrySaveUnsafe(out _))
                         error += " 联机选项仅在内存中恢复，重启后可能生效。";
@@ -244,7 +262,8 @@ internal static class LanConnectConfig
         }
     }
 
-    internal static bool TrySaveExperimentalOptions(bool spectator, bool loan, bool taxCurse, bool hostProxy, out string error, TeamPingOptions? ping = null)
+    internal static bool TrySaveExperimentalOptions(bool spectator, bool loan, bool taxCurse, bool hostProxy,
+        out string error, TeamPingOptions? ping = null, bool? relicRps = null)
     {
         bool effectiveTaxCurse = loan && taxCurse;
         lock (Sync)
@@ -255,10 +274,13 @@ internal static class LanConnectConfig
                 return false;
             }
 
+            bool effectiveRelicRps = relicRps ?? _data.ExperimentalRelicRps;
             if (_data.ExperimentalSpectator == spectator &&
                 _data.ExperimentalTeammateLoan == loan &&
                 _data.ExperimentalLoanTaxCurse == effectiveTaxCurse &&
-                _data.ExperimentalHostProxy == hostProxy && (ping == null || ping.Clean() == PingOptions))
+                _data.ExperimentalHostProxy == hostProxy &&
+                _data.ExperimentalRelicRps == effectiveRelicRps &&
+                (ping == null || ping.Clean() == PingOptions))
             {
                 error = string.Empty;
                 return true;
@@ -268,6 +290,7 @@ internal static class LanConnectConfig
             bool prevLoan = _data.ExperimentalTeammateLoan;
             bool prevTaxCurse = _data.ExperimentalLoanTaxCurse;
             bool prevHostProxy = _data.ExperimentalHostProxy;
+            bool prevRelicRps = _data.ExperimentalRelicRps;
             var prevPing = _data.TeamPing;
             if (ping != null) _data.TeamPing = ping.Clean();
 
@@ -275,6 +298,7 @@ internal static class LanConnectConfig
             _data.ExperimentalTeammateLoan = loan;
             _data.ExperimentalLoanTaxCurse = effectiveTaxCurse;
             _data.ExperimentalHostProxy = hostProxy;
+            _data.ExperimentalRelicRps = effectiveRelicRps;
 
             if (TrySaveUnsafe(out error))
                 return true;
@@ -283,6 +307,7 @@ internal static class LanConnectConfig
             _data.ExperimentalTeammateLoan = prevLoan;
             _data.ExperimentalLoanTaxCurse = prevTaxCurse;
             _data.ExperimentalHostProxy = prevHostProxy;
+            _data.ExperimentalRelicRps = prevRelicRps;
             _data.TeamPing = prevPing;
             return false;
         }

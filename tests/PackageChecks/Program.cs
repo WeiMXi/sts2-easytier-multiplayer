@@ -90,7 +90,7 @@ using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
     if (start != 128 || directory < start || directory >= pack.BaseStream.Length)
         throw new InvalidDataException("Unexpected PCK layout");
     pack.BaseStream.Position = directory;
-    var assets = new HashSet<string> { "easytier-app-icon.png", "easytier-spire-art.webp", "network-awards.png" };
+    var assets = new HashSet<string> { "easytier-app-icon.png", "easytier-spire-art.webp", "network-awards.png", "twemoji-colr.ttf" };
     if (pack.ReadUInt32() != assets.Count) throw new InvalidDataException("Unexpected asset count");
     long next = start;
     while (assets.Count > 0)
@@ -108,6 +108,32 @@ using (var pack = new BinaryReader(File.OpenRead(Mod("pck"))))
             System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(16,4)) != 432 ||
             System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(20,4)) != 144))
             throw new InvalidDataException("Expected 6×2 grid of 72 px award icons");
+        if (file == "twemoji-colr.ttf")
+        {
+            if (data.Length < 12 || !data.AsSpan(0, 4).SequenceEqual(new byte[] { 0x00, 0x01, 0x00, 0x00 }))
+                throw new InvalidDataException("Expected TrueType sfnt header for twemoji-colr.ttf");
+            int tableCount = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(4, 2));
+            if (data.Length < 12 + tableCount * 16)
+                throw new InvalidDataException("Truncated OpenType table directory in twemoji-colr.ttf");
+            bool hasColrV0 = false, hasCpal = false;
+            for (int t = 0; t < tableCount; t++)
+            {
+                ReadOnlySpan<byte> rec = data.AsSpan(12 + t * 16, 16);
+                if (rec[..4].SequenceEqual("COLR"u8))
+                {
+                    int colrOff = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(rec.Slice(8, 4));
+                    if (colrOff >= 0 && colrOff + 2 <= data.Length &&
+                        System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(colrOff, 2)) == 0)
+                        hasColrV0 = true;
+                }
+                else if (rec[..4].SequenceEqual("CPAL"u8))
+                {
+                    hasCpal = true;
+                }
+            }
+            if (!hasColrV0 || !hasCpal)
+                throw new InvalidDataException("Expected COLR v0 + CPAL tables in twemoji-colr.ttf");
+        }
         if (pack.ReadInt64() != next - start || pack.ReadInt64() != data.Length ||
             !pack.ReadBytes(16).SequenceEqual(MD5.HashData(data)) || pack.ReadUInt32() != 0)
             throw new InvalidDataException("Unexpected PCK entry " + path);

@@ -237,6 +237,14 @@ internal static partial class EasyTierNodeSettings
             TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，房主可在局内聊天面板的「代操」页签为暂时离开或忘记结束回合的队友代点结束回合、出牌、用药水、跟投选路、选宝箱遗物、代完成挂起选牌以及篝火/事件选项；队友端会收到提示并可随时一键收回控制权。"
         };
         advanced.AddChild(hostProxy);
+        var relicRps = new CheckBox
+        {
+            Name = "ExperimentalRelicRps",
+            Text = "实验性：抢遗物手动猜拳（宝箱多人抢同一遗物时手动出拳，默认关闭）",
+            ButtonPressed = LanConnectConfig.ExperimentalRelicRps,
+            TooltipText = "实验功能（仅房主侧生效，默认关闭）。开启后，宝箱房有两名及以上玩家选择同一件遗物时，由争夺者暗选石头/剪刀/布（支持快捷键 1/2/3，每轮 10 秒超时自动随机补拳），决出胜者后再按原版手势演出颁发遗物。"
+        };
+        advanced.AddChild(relicRps);
         var packets = new OptionButton { Name = "PacketPolicy",
             TooltipText = "加入房间时决定与房主之间的弱网发包与纠错策略。节省流量单路 1.2 倍；主备双发优先双路各 1.2 倍；智能加速（推荐）每路 2 倍起步并启用跨线路 GF(256) 前向纠错（SBT5），稳定后逐档降载、断流时自动升档；高可用固定每路 1.5–3 倍（最多三条已验证线路）。所有额外流量均受额度限制。" };
         packets.AddItem("节省流量 · 单路 1.2 倍", (int)PacketPolicy.Economy120);
@@ -754,8 +762,9 @@ internal static partial class EasyTierNodeSettings
                 bool wantLoan = teammateLoan.ButtonPressed;
                 bool wantTaxCurse = wantLoan && loanTaxCurse.ButtonPressed;
                 bool wantHostProxy = hostProxy.ButtonPressed;
+                bool wantRelicRps = relicRps.ButtonPressed;
                 if (!LanConnectConfig.TrySaveSettings(wantSpectator, wantLoan, wantTaxCurse, wantHostProxy,
-                    () => EasyTierPeerCatalog.SaveCurrent(nextSelection), out string configError, ReadPings()))
+                    () => EasyTierPeerCatalog.SaveCurrent(nextSelection), out string configError, ReadPings(), wantRelicRps))
                 {
                     Status(configError);
                     return;
